@@ -51,7 +51,7 @@ class NasInstall(unittest.TestCase):
         self.assertNotIn("ports", services["postgres"])
         self.assertEqual(vane["depends_on"]["postgres"]["condition"], "service_healthy")
         self.assertEqual({p["published"]: p["target"] for p in vane["ports"]},
-                         {"10032": 10032, "20001": 20001})
+                         {"10032": 10032, "10033": 10033})
         self.assertEqual(vane["environment"]["PUID"], "1000")
         self.assertEqual(vane["environment"]["PGID"], "1000")
         self.env["VANE_BIND_ADDR"] = "192.168.1.10"
@@ -74,7 +74,7 @@ class NasInstall(unittest.TestCase):
         self.assertEqual(set(services), {"vane"})
         self.assertNotIn("secrets", rendered)
         self.assertEqual({p["published"]: p["target"] for p in services["vane"]["ports"]},
-                         {"10032": 10032, "20001": 20001})
+                         {"10032": 10032, "10033": 10033})
 
     def isolate(self, external):
         (self.root / "media").mkdir()
@@ -127,14 +127,14 @@ class NasInstall(unittest.TestCase):
                             "-v", "ON_ERROR_STOP=1", "-d", db or user, "-c", query).strip()
 
     def raw_request(self, method, target, body="", headers=""):
-        request = (f"{method} {target} HTTP/1.1\r\nHost: localhost:20001\r\n"
-                   "Origin: http://localhost:20001\r\nX-Vane-Client: browser\r\n"
+        request = (f"{method} {target} HTTP/1.1\r\nHost: localhost:10032\r\n"
+                   "Origin: http://localhost:10032\r\nX-Vane-Client: browser\r\n"
                    "Content-Type: application/json\r\nConnection: close\r\n"
                    f"{headers}Content-Length: {len(body)}\r\n\r\n{body}")
         response = subprocess.check_output(
             ["docker", "compose", "-p", self.project, "-f", str(self.spec), "exec", "-T",
              "-u", "1000:1000", "vane", "bash", "-ec",
-             "exec 3<>/dev/tcp/127.0.0.1/20001; cat >&3; cat <&3"],
+             "exec 3<>/dev/tcp/127.0.0.1/10032; cat >&3; cat <&3"],
             input=request.encode(), cwd=self.root, env=self.env, timeout=15).decode()
         head, data = response.split("\r\n\r\n", 1)
         return int(head.split()[1]), head, data
@@ -209,15 +209,15 @@ class NasInstall(unittest.TestCase):
         credentials = {"password": uuid.uuid4().hex}
         for attempt in range(2):
             self.compose("up", "-d", "--pull", "never", "--force-recreate", "--wait", "--wait-timeout", "75")
-            # Process runs as PUID 1000 (not root), :10032 & :20001 open, :20000 closed, empty /media gets Movies/TV.
+            # Process runs as PUID 1000 (not root), :10032 & :10033 open, :20000 closed, empty /media gets Movies/TV.
             self.compose("exec", "-T", "-u", "1000:1000", "vane", "bash", "-ec",
                          "test -d /media/Movies && test -d /media/TV "
                          "&& ! command -v postgres && ! command -v psql "
-                         "&& : >/dev/tcp/127.0.0.1/10032 && : >/dev/tcp/127.0.0.1/20001 "
+                         "&& : >/dev/tcp/127.0.0.1/10032 && : >/dev/tcp/127.0.0.1/10033 "
                          "&& ! (: >/dev/tcp/127.0.0.1/20000) 2>/dev/null "
                          "&& pid=$(grep -lx vane /proc/[0-9]*/comm | head -n1 | cut -d/ -f3) "
                          "&& test -n \"$pid\" && grep -q '^Uid:[[:space:]]*1000[[:space:]]' \"/proc/$pid/status\"")
-            # Embedded /p/* on :20001 is routed without admin auth and returns resolver 404 (not 401/HTML).
+            # Embedded /p/* on :10032 is routed without admin auth and returns resolver 404 (not 401/HTML).
             p_status, p_head, _ = self.raw_request("GET", "/p/115/missingkey.mkv")
             self.assertEqual(p_status, 404)
             self.assertIn("x-vane-error:", p_head.lower())

@@ -297,7 +297,7 @@ export function ServerEditor({
                 <Input
                   inputMode="numeric"
                   className="font-mono"
-                  placeholder={!server && singleZeroConfig ? `默认 ${nas.data?.proxy_port ?? 10032}（留空自动使用）` : `默认 ${nas.data?.proxy_port ?? 10032}`}
+                  placeholder={!server && singleZeroConfig ? `默认 ${nas.data?.proxy_port ?? 10033}（留空自动使用）` : `默认 ${nas.data?.proxy_port ?? 10033}`}
                   value={v.listen_port}
                   onChange={(e) =>
                     draft.set({ ...v, listen_port: e.target.value })

@@ -351,7 +351,7 @@ function DiagnosticForm({
                       className="font-mono"
                       value={proxyBase}
                       onChange={(e) => setProxyBase(e.target.value)}
-                      placeholder="http://10.0.0.60:10032"
+                      placeholder="http://10.0.0.60:10033"
                     />
                   </Field>
                   <Field>

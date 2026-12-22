@@ -4,7 +4,7 @@
 
 ## 交付范围
 
-- [安装](deployment.md)支持独立 PostgreSQL 18（零必填环境变量）或单一 `VANE_DATABASE_URL` 接入已有 PostgreSQL 15+，默认仅需 2 个端口（`10032` 播放代理 + `20001` Web 管理与局域网 `/p/` 解析）、支持标准 `PUID`/`PGID`/`UMASK` 与启动自动迁移，并保留加固双角色模式。全新项目和空库起步，旧单容器与 0.4 库无直接升级路径。
+- [安装](deployment.md)支持独立 PostgreSQL 18（零必填环境变量）或单一 `VANE_DATABASE_URL` 接入已有 PostgreSQL 15+，默认仅需 2 个端口（`10032` Web 管理与局域网 `/p/` 解析 + `10033` 播放代理）、支持标准 `PUID`/`PGID`/`UMASK` 与启动自动迁移，并保留加固双角色模式。全新项目和空库起步，旧单容器与 0.4 库无直接升级路径。
 - 新增[输出目录自检](features.md#输出目录自检)与[受管 STRM 地址迁移](features.md#受管-strm-地址迁移)，支持绑定前原子替换自检以及变更 NAS IP/端口后的一键预览与原子批量改写。
 - [入库与整理](features.md)覆盖手动、CLI、周期增量和外部触发（含免脚本生态兼容 Webhook `/api/v1/library/webhook`），支持独立输出与 `/media` 安全新建子目录、收件箱预演、授权归档（`KEEP` 与 `MOVE_TO_TRASH_DIR`、单剧与整库多季 `Season XX` 自动追加、后到独立字幕自动归位）、规则优先与可选 AI 命名，并支持可选日常入库/整理完成通知。最近实机记录中整理写入关闭，AI 未配置。
 - [播放与控制台](features.md#播放与隔离)支持 Emby、Jellyfin、单实例零 CIDR `/p/` 默认匹配、按方言校验的用户策略与 30 秒短 TTL 缓存（Emby 4.9.5.0 使用 `/emby/Sessions` + `/emby/Users/{id}`、Jellyfin 10.10.7 使用 `/Users/Me`，分权/禁用缓存窗口与节点撤权已在隔离容器实测通过）、逐节点授权、直放 302 与转码回源；Web 控制台已覆盖分域持久化 API 密钥、Webhook 凭据、独立代理授权、日常维护暂停/继续与备份恢复确认分离以及在线改密（含宿主机 `vane reset-password`）。

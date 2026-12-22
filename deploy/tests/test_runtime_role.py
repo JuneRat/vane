@@ -28,7 +28,7 @@ class RuntimeRoleDrill(unittest.TestCase):
             env.update(VANE_PG_PASSWORD="admin-role-fixture",
                        VANE_PG_RUNTIME_PASSWORD="runtime-role-fixture",
                        VANE_ADMIN_TOKEN="admin-token-fixture",
-                       VANE_INTERNAL_BASE="http://vane:20001",
+                       VANE_INTERNAL_BASE="http://vane:10032",
                        VANE_MEDIA_ROOT=str(media))
             rendered = subprocess.run(
                 ["docker", "compose", "--env-file", str(empty_env), "-p", project,
@@ -91,7 +91,7 @@ class RuntimeRoleDrill(unittest.TestCase):
                                  "server_kind": "JELLYFIN", "upstream_url": "http://fixture:8096",
                                  "api_key": "restore-api-key-fixture", "route_host": "fixture",
                                  "enabled": False}),
-                                 "http://vane:20001/api/v1/media-servers", text=True)
+                                 "http://vane:10032/api/v1/media-servers", text=True)
                 self.assertFalse(json.loads(server.stdout)["enabled"])
                 sql("CREATE TABLE preservation_probe(value text); INSERT INTO preservation_probe VALUES('preserved')")
                 compose("run", "--rm", "migrate")

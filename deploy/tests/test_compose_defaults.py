@@ -15,7 +15,7 @@ class ComposeExposureTests(unittest.TestCase):
     def config(self, overrides=None, spec="docker-compose.yml", all_services=False):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_"))}
         env.update(VANE_PG_PASSWORD="fixture", VANE_PG_RUNTIME_PASSWORD="runtime-fixture", VANE_ADMIN_TOKEN="fixture",
-                   VANE_INTERNAL_BASE="http://vane:20001", VANE_MEDIA_ROOT="/tmp/vane-fixture")
+                   VANE_INTERNAL_BASE="http://vane:10032", VANE_MEDIA_ROOT="/tmp/vane-fixture")
         env.update(overrides or {})
         with tempfile.NamedTemporaryFile() as empty_env:
             result = subprocess.run(["docker", "compose", "--env-file", empty_env.name,
@@ -42,11 +42,11 @@ class ComposeExposureTests(unittest.TestCase):
 
     def test_public_playback_bind_keeps_admin_and_resolver_on_loopback(self):
         ports = {p["target"]: p["host_ip"] for p in self.config({"VANE_BIND_ADDR": "0.0.0.0"})["ports"]}
-        self.assertEqual(ports, {10032: "0.0.0.0", 20001: "127.0.0.1"})
+        self.assertEqual(ports, {10033: "0.0.0.0", 10032: "127.0.0.1"})
 
     def test_private_admin_interface_is_explicit(self):
         ports = {p["target"]: p["host_ip"] for p in self.config({"VANE_ADMIN_BIND_ADDR": "192.168.1.10"})["ports"]}
-        self.assertEqual(ports[20001], "192.168.1.10")
+        self.assertEqual(ports[10032], "192.168.1.10")
 
     def test_app_id_is_never_forwarded_from_startup_configuration(self):
         config = self.config({"VANE_OPEN115_APP_ID": "100197369"})

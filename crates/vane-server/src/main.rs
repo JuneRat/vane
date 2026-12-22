@@ -140,9 +140,9 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/deployment.md):
     --master-key <SPEC>             hex:/base64: key or passphrase
     --internal-base <URL>           canonical base written into every .strm
     --internal-base-aliases <CSV>   historical bases still matched
-    --proxy-listen <ADDR>           playback proxy (default 0.0.0.0:10032)
+    --proxy-listen <ADDR>           playback proxy (default 0.0.0.0:10033)
     --resolver-listen <ADDR>        optional dedicated /p/ resolver (default 127.0.0.1:20000)
-    --admin-listen <ADDR>           Admin UI + LAN /p/ resolver (default 127.0.0.1:20001)
+    --admin-listen <ADDR>           Admin UI + LAN /p/ resolver (default 127.0.0.1:10032)
     --resolver-isolation-mode <MODE> shared|strict (default strict)
     --trusted-proxy-hops <N>        reverse-proxy hops in front of Vane
 
@@ -692,7 +692,7 @@ fn run_reset_password(explicit_dir: Option<std::path::PathBuf>) -> ExitCode {
 }
 
 async fn healthcheck(url: Option<&str>) -> ExitCode {
-    let url = url.unwrap_or("http://127.0.0.1:20001/healthz");
+    let url = url.unwrap_or("http://127.0.0.1:10032/healthz");
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(4))
         .build()

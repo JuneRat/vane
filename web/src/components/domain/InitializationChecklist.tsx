@@ -49,7 +49,7 @@ export function InitializationChecklist({
   const connected = active.length > 0;
   const run = task?.summary?.active_run;
   const steps = [
-    { label: "NAS 地址", done: !!nas.ip || (nas.base !== "http://vane:20001" && nas.base !== "http://vane:19798" && nas.base !== "http://vane:19799"),
+    { label: "NAS 地址", done: !!nas.ip || (nas.base !== "http://vane:10032" && nas.base !== "http://vane:20001" && nas.base !== "http://vane:19798" && nas.base !== "http://vane:19799"),
       title: "确认媒体服务器能访问的 NAS 地址", hint: "此地址将写入 STRM。请先确认 Jellyfin 或 Emby 能访问这个地址的解析端口。",
       path: "settings/nas?from=setup", action: "确认 NAS 地址" },
     {

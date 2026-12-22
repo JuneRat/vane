@@ -26,7 +26,7 @@ impl std::error::Error for CliError {}
 
 mod requests;
 
-const DEFAULT_URL: &str = "http://127.0.0.1:20001/";
+const DEFAULT_URL: &str = "http://127.0.0.1:10032/";
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 pub const HELP: &str = "vane admin — manage an existing all/core over REST
@@ -35,7 +35,7 @@ USAGE:
     vane admin [OPTIONS] COMMAND
 
 OPTIONS (before COMMAND):
-    --url <URL>          admin HTTP(S) base; VANE_ADMIN_URL or http://127.0.0.1:20001
+    --url <URL>          admin HTTP(S) base; VANE_ADMIN_URL or http://127.0.0.1:10032
     --timeout-secs <N>   each HTTP request, 1–120 seconds (default 15)
 
 COMMANDS:

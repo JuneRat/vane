@@ -13,7 +13,7 @@
    - `PUID` / `PGID` / `UMASK`：默认 `1000` / `1000` / `022`，与 NAS 媒体目录属主对齐即可读写 `./media`。
    - `VANE_SETUP_CODE`：不填时首次启动自动生成 24 位一次性初始化码并打印在容器日志中；也可手动指定至少 16 位随机字母数字串。
    - `VANE_BIND_ADDR`：默认 `0.0.0.0`（仅用于可信局域网），可限定为私网网卡地址。
-3. 运行 `docker compose up -d`。等服务健康后执行 `docker compose logs vane` 查看一次性初始化码，访问 `http://NAS_IP:20001` 设置管理密码（至少 12 个字符）。设置完成后初始化码立即失效，之后直接用密码登录，并可在「系统设置 → 安全与密码」在线修改密码或管理 API 密钥；忘记密码时在宿主机执行 `docker compose exec vane vane reset-password` 并重启容器即可重新生成初始化码。
+3. 运行 `docker compose up -d`。等服务健康后执行 `docker compose logs vane` 查看一次性初始化码，访问 `http://NAS_IP:10032` 设置管理密码（至少 12 个字符）。设置完成后初始化码立即失效，之后直接用密码登录，并可在「系统设置 → 安全与密码」在线修改密码或管理 API 密钥；忘记密码时在宿主机执行 `docker compose exec vane vane reset-password` 并重启容器即可重新生成初始化码。
 4. 首次入库前打开「系统设置 → NAS 地址」。通过局域网 IP 访问时会预填地址，确认后保存。也可填写同 Docker 网络服务名（如 `vane`）、内网主机名、Tailscale CGNAT 或 IPv6 ULA 地址。此项决定 STRM 解析地址，不改变 Docker 端口绑定。
 
 ### 端口说明
@@ -22,12 +22,12 @@
 
 | 端口 | 用途 | 说明 |
 | --- | --- | --- |
-| `10032` | 播放代理入口 | Emby / Jellyfin 客户端直连地址，支持直放 302 与转码回源 |
-| `20001` | Web 管理 + 局域网 STRM `/p/` 解析 | 管理界面与内部 `/p/` 解析默认复用同一端口；`/p/` 路由默认仅放行私网/回环直连来源，拒绝经未配置反代的公网转发请求 |
+| `10032` | Web 管理 + 局域网 STRM `/p/` 解析 | 管理界面与内部 `/p/` 解析默认复用同一端口；`/p/` 路由默认仅放行私网/回环直连来源，拒绝经未配置反代的公网转发请求 |
+| `10033` | 播放代理入口 | Emby / Jellyfin 客户端直连地址，支持直放 302 与转码回源 |
 
-- **多台媒体服务器且无域名反代**：每个额外服务器只需在控制台配置独立的「监听端口」（如 `10033`），并在 `compose.yaml` 的 `ports` 下追加对应映射（如 `- "10033:10033"`），或在 Linux 下使用 `network_mode: host`。`.strm` 内容保持与媒体服务器解耦，不混入服务器路径前缀。
+- **多台媒体服务器且无域名反代**：每个额外服务器只需在控制台配置独立的「监听端口」（如 `10034`），并在 `compose.yaml` 的 `ports` 下追加对应映射（如 `- "10034:10034"`），或在 Linux 下使用 `network_mode: host`。`.strm` 内容保持与媒体服务器解耦，不混入服务器路径前缀。
 - **单独隔离 `/p/` 端口（可选）**：如需将管理口与解析口彻底拆开，设置 `VANE_RESOLVER_LISTEN=0.0.0.0:20000`（自动启用 `:20000` 监听器）并在 `ports` 中映射 `20000:20000`；历史 `.strm` 地址通过别名机制持续兼容。
-- **修改宿主端口映射**：如使用 `30001:20001`，请在「系统设置 → NAS 地址」把 STRM 解析端口同步改为 `30001`，确认媒体服务器能访问后再入库。
+- **修改宿主端口映射**：如使用 `30032:10032`，请在「系统设置 → NAS 地址」把 STRM 解析端口同步改为 `30032`，确认媒体服务器能访问后再入库。
 
 ### 使用已有 PostgreSQL
 
@@ -67,19 +67,19 @@
 
 ### NAS 地址设置
 
-在「系统设置 → NAS 地址」保存媒体服务器可达的局域网私有 IPv4、Tailscale CGNAT、IPv6 ULA 或内网主机名/容器服务名与解析端口，默认 `20001`（若启用了独立 `:20000` 监听器则默认 `20000`）。未设时使用启动配置 `http://vane:20001`。提交带当前版本和已确认的受管视频数，冲突时先重载。新 STRM 使用新地址，最多保留 32 个历史别名。已有文件不会自动改写，可使用同页「受管 STRM 地址迁移」预览并异步批量改写，修改地址后须检查媒体服务器内部 Host 和可达性。
+在「系统设置 → NAS 地址」保存媒体服务器可达的局域网私有 IPv4、Tailscale CGNAT、IPv6 ULA 或内网主机名/容器服务名与解析端口，默认 `10032`（若启用了独立 `:20000` 监听器则默认 `20000`）。未设时使用启动配置 `http://vane:10032`。提交带当前版本和已确认的受管视频数，冲突时先重载。新 STRM 使用新地址，最多保留 32 个历史别名。已有文件不会自动改写，可使用同页「受管 STRM 地址迁移」预览并异步批量改写，修改地址后须检查媒体服务器内部 Host 和可达性。
 
 ### 接入已有 Jellyfin
 
-保留 Jellyfin 的网络和端口。将新项目的 `./media` 只读挂载到 Jellyfin 的 `/media/vane`，将实际使用的子目录加入对应媒体库。已有映射可复用。确保 Jellyfin 能访问设置页的解析地址（默认 `http://NAS_IP:20001`）。在 Vane「连接管理 → 媒体服务器」配置以下内容，`NAS_IP` 替换成实际地址。
+保留 Jellyfin 的网络和端口。将新项目的 `./media` 只读挂载到 Jellyfin 的 `/media/vane`，将实际使用的子目录加入对应媒体库。已有映射可复用。确保 Jellyfin 能访问设置页的解析地址（默认 `http://NAS_IP:10032`）。在 Vane「连接管理 → 媒体服务器」配置以下内容，`NAS_IP` 替换成实际地址。
 
 | 项目 | 示例 |
 | --- | --- |
 | 上游地址 | Jellyfin 原入口，如 `http://NAS_IP:8096` |
-| 监听端口 | `10032`（与默认播放端口相同） |
+| 监听端口 | `10033`（与默认播放端口相同） |
 | 内部解析 Host | 单实例可留空（严格模式自动匹配唯一启用的服务器）；多实例填写各自的内部解析 Host 或允许来源 CIDR |
 | 路径映射 | 媒体服务器 `/media/vane` 对应 Vane `/media` |
-| 客户端播放入口 | `http://NAS_IP:10032` |
+| 客户端播放入口 | `http://NAS_IP:10033` |
 
 其他媒体实例同样须能读到对应文件。独立媒体监听端口随路由更新，Docker 端口映射和防火墙需另行配置。基础播放、管理、解析和指标监听地址变更须重启。后续按[首部影片](guide.md#从空项目到第一部影片)操作。
 
@@ -94,7 +94,7 @@
 
 ## 其他模板
 
-根目录 [docker-compose.yml](../docker-compose.yml) 提供面向开发与安全加固场景的源码模板，配套[环境变量示例](../.env.example)：使用独立的 `migrate` 初始化容器与 `vane_runtime` 受限运行角色分离、固定 `VANE_ADMIN_TOKEN` 令牌认证、`10032` 播放端口，以及默认仅绑定宿主机回环 `127.0.0.1:20001`（可通过 `VANE_ADMIN_BIND_ADDR` 显式放开至私网网卡）。配置优先级为命令行、`VANE_*` 环境、TOML、默认值。源码用 `docker compose up -d --build`，镜像包用 `docker compose pull` 和 `docker compose up -d --no-build`。独立迁移服务场景下的整理覆盖示例见[整理候选覆盖](examples/inbox-organizer-release.compose.yml)和[授权写入覆盖](examples/inbox-organizer-write-window.compose.yml)。
+根目录 [docker-compose.yml](../docker-compose.yml) 提供面向开发与安全加固场景的源码模板，配套[环境变量示例](../.env.example)：使用独立的 `migrate` 初始化容器与 `vane_runtime` 受限运行角色分离、固定 `VANE_ADMIN_TOKEN` 令牌认证、`10033` 播放端口，以及默认仅绑定宿主机回环 `127.0.0.1:10032`（可通过 `VANE_ADMIN_BIND_ADDR` 显式放开至私网网卡）。配置优先级为命令行、`VANE_*` 环境、TOML、默认值。源码用 `docker compose up -d --build`，镜像包用 `docker compose pull` 和 `docker compose up -d --no-build`。独立迁移服务场景下的整理覆盖示例见[整理候选覆盖](examples/inbox-organizer-release.compose.yml)和[授权写入覆盖](examples/inbox-organizer-write-window.compose.yml)。
 
 ## 备份前提
 

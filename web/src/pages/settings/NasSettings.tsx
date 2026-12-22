@@ -92,7 +92,7 @@ export function NasSettings() {
     /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host : "";
   const currentSavedHost = data?.host ?? data?.ip ?? null;
   const ip = draft?.ip ?? currentSavedHost ?? suggestion;
-  const savedPort = data?.resolver_port ?? 20001;
+  const savedPort = data?.resolver_port ?? 10032;
   const port = draft?.port ?? String(savedPort);
   const stale = draft && draft.version !== data?.version;
 
@@ -141,7 +141,7 @@ export function NasSettings() {
           <Input type="number" min={1} max={65535} required value={port} disabled={busy}
             onChange={e => setDraft({ip, port: e.target.value, version: draft ? draft.version : data.version})} />
         </Field>
-        <p className="text-sm text-muted">默认复用管理端口 20001；若自定义了宿主映射（如 30001:20001）或单独启用了解析端口，请填实际宿主端口。保存不会修改 Docker 配置。</p>
+        <p className="text-sm text-muted">默认复用管理端口 10032；若自定义了宿主映射（如 30032:10032）或单独启用了解析端口，请填实际宿主端口。保存不会修改 Docker 配置。</p>
         <p className="text-sm text-secondary wrap-anywhere">当前解析地址 {data.base}</p>
         <p className="text-sm text-muted">已有 STRM 不会自动改写。修改地址后请核对媒体服务器的内部解析 Host，必要时使用下方批量迁移。</p>
         {stale && <p role="alert">地址已更新，当前草稿无法直接保存。

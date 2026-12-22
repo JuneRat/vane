@@ -2440,19 +2440,19 @@ test("mobile header keeps navigation, commands and refresh on a single row", asy
 });
 
 test("NAS address settings persist the resolver IP with its revision", async t => {
-  let saved = { ip: null, version: null, base: "http://vane:20001" };
+  let saved = { ip: null, version: null, base: "http://vane:10032" };
   const page = await consolePage(t, { handle(req) {
     if (new URL(req.url()).pathname !== "/api/v1/settings/nas") return;
     if (req.method() === "PUT") {
-      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", resolver_port: 20001, version: null });
-      saved = { ip: "192.168.1.21", version: "new", base: "http://192.168.1.21:20001" };
+      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", resolver_port: 10032, version: null });
+      saved = { ip: "192.168.1.21", version: "new", base: "http://192.168.1.21:10032" };
     }
     return { json: saved };
   }});
   await go(page, "settings/nas");
   await page.getByLabel("NAS IP").fill("192.168.1.21");
   await page.getByRole("button", { name: "保存 NAS 地址" }).click();
-  await page.getByText("当前解析地址 http://192.168.1.21:20001").waitFor();
+  await page.getByText("当前解析地址 http://192.168.1.21:10032").waitFor();
 });
 
 test("organizer inbox batches temporary skips and confirms source isolation against the current rule", async t => {
@@ -3871,10 +3871,10 @@ test("managed STRM migration previews affected files asynchronously and executes
     extra: {
       "/api/v1/settings/nas": {
         ip: "192.168.1.20",
-        resolver_port: 20001,
+        resolver_port: 10032,
         managed_videos: 12,
         version: "v1",
-        base: "http://192.168.1.20:20001",
+        base: "http://192.168.1.20:10032",
       },
     },
     handle(req) {
@@ -3890,7 +3890,7 @@ test("managed STRM migration previews affected files asynchronously and executes
               progress: { ...latestJob.progress, completed_tasks: 1, current_task_name: null, scanned: 12, already_current: 2, eligible: 8, rewritten: latestJob.dry_run ? 0 : 8, missing: 1, conflicts: 1, errors: 0 },
               report: {
                 dry_run: latestJob.dry_run,
-                target_base: "http://192.168.1.20:20001",
+                target_base: "http://192.168.1.20:10032",
                 total_scanned: 12,
                 already_current: 2,
                 eligible: 8,
@@ -3926,7 +3926,7 @@ test("managed STRM migration previews affected files asynchronously and executes
         job_id: body.dry_run ? "job-preview" : "job-exec",
         status: "running",
         dry_run: body.dry_run,
-        target_base: "http://192.168.1.20:20001",
+        target_base: "http://192.168.1.20:10032",
         progress: {
           total_tasks: 1,
           completed_tasks: 0,
@@ -4008,7 +4008,7 @@ test("single zero-config server saves in strict setup wizard without CIDR or exp
   const writes = [];
   const page = await consolePage(t, {
     extra: {
-      "/api/v1/settings/nas": { ip: "192.168.1.20", base: "http://192.168.1.20:20001", strict: true, proxy_port: 10032 },
+      "/api/v1/settings/nas": { ip: "192.168.1.20", base: "http://192.168.1.20:10032", strict: true, proxy_port: 10033 },
       "/api/v1/media-servers": [],
     },
     handle(req) {
@@ -4030,7 +4030,7 @@ test("single zero-config server saves in strict setup wizard without CIDR or exp
   await page.getByRole("button", { name: "保存服务器" }).first().click();
   await page.waitForFunction(() => location.hash.startsWith("#/overview"));
   assert.equal(writes.length, 1);
-  assert.equal(writes[0].listen_port, 10032);
+  assert.equal(writes[0].listen_port, 10033);
   assert.equal(writes[0].resolver_host, null);
   assert.deepEqual(writes[0].resolver_allow_cidrs, []);
 });
@@ -4042,11 +4042,11 @@ test("NAS setup step returns to overview after saving and hides STRM migration w
       if (new URL(req.url()).pathname === "/api/v1/settings/nas") {
         if (req.method() === "PUT") {
           saved = true;
-          return { json: { ip: "192.168.1.20", resolver_port: 20001, managed_videos: 0, version: "v1", base: "http://192.168.1.20:20001", strict: true, proxy_port: 10032 } };
+          return { json: { ip: "192.168.1.20", resolver_port: 10032, managed_videos: 0, version: "v1", base: "http://192.168.1.20:10032", strict: true, proxy_port: 10033 } };
         }
         return { json: saved
-          ? { ip: "192.168.1.20", resolver_port: 20001, managed_videos: 0, version: "v1", base: "http://192.168.1.20:20001", strict: true, proxy_port: 10032 }
-          : { ip: null, resolver_port: 20001, managed_videos: 0, version: null, base: "http://vane:20001", strict: true, proxy_port: 10032 } };
+          ? { ip: "192.168.1.20", resolver_port: 10032, managed_videos: 0, version: "v1", base: "http://192.168.1.20:10032", strict: true, proxy_port: 10033 }
+          : { ip: null, resolver_port: 10032, managed_videos: 0, version: null, base: "http://vane:10032", strict: true, proxy_port: 10033 } };
       }
     },
   });
@@ -4191,13 +4191,13 @@ test("scoped API keys can be created, shown once, and revoked under security set
 test("playback guide on overview can be dismissed and re-expanded", async t => {
   const page = await consolePage(t, {
     extra: {
-      "/api/v1/settings/nas": { ip: "192.168.1.10", base: "http://192.168.1.10:20001", strict: true, proxy_port: 10032 },
-      "/api/v1/media-servers": [server("srv-1", "家庭", { route_host: null, listen_port: 10032 })],
+      "/api/v1/settings/nas": { ip: "192.168.1.10", base: "http://192.168.1.10:10032", strict: true, proxy_port: 10033 },
+      "/api/v1/media-servers": [server("srv-1", "家庭", { route_host: null, listen_port: 10033 })],
       "/api/v1/sync-tasks": [task("a", "家庭电影")],
     },
   });
   await page.getByRole("button", { name: "已完成试播，收起" }).click();
   await page.getByRole("button", { name: "重新展开向导" }).waitFor();
   await page.getByRole("button", { name: "重新展开向导" }).click();
-  await page.getByText("http://192.168.1.10:10032", { exact: true }).waitFor();
+  await page.getByText("http://192.168.1.10:10033", { exact: true }).waitFor();
 });

@@ -225,8 +225,8 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
         assert_eq!(put(json!({"ip":"127.0.0.1"})).await.0, 400);
         let (status, first) = put(json!({"ip":"192.168.1.20"})).await;
         assert_eq!(status, 200);
-        assert_eq!(first["base"], "http://192.168.1.20:20001");
-        assert_eq!(first["resolver_port"], 20001);
+        assert_eq!(first["base"], "http://192.168.1.20:10032");
+        assert_eq!(first["resolver_port"], 10032);
         assert_eq!(put(json!({"ip":"10.0.0.5"})).await.0, 409);
         for port in [0, 65536] {
             assert_ne!(
@@ -256,7 +256,7 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
                 .cfg()
                 .internal_bases
                 .iter()
-                .any(|base| base.as_str() == "http://192.168.1.20:20001")
+                .any(|base| base.as_str() == "http://192.168.1.20:10032")
         );
         app.shutdown(Duration::from_secs(1)).await;
     })
@@ -290,8 +290,8 @@ async fn nas_strm_migration_previews_rewrites_managed_files_and_preserves_foreig
         )
         .await;
         assert_eq!(status, 200, "{first_nas}");
-        let old_base = vane_core::strm::InternalBase::new("http://192.168.1.20:20001").unwrap();
-        let new_base = vane_core::strm::InternalBase::new("http://10.0.0.5:20001").unwrap();
+        let old_base = vane_core::strm::InternalBase::new("http://192.168.1.20:10032").unwrap();
+        let new_base = vane_core::strm::InternalBase::new("http://10.0.0.5:10032").unwrap();
         let mkv = vane_core::ids::Ext::new("mkv").unwrap();
         let alpha_key = vane_core::ids::PlayKey::new("pkalpha1").unwrap();
         let old_url = vane_core::strm::build(
@@ -359,7 +359,7 @@ async fn nas_strm_migration_previews_rewrites_managed_files_and_preserves_foreig
         .await;
         assert_eq!(status, 200, "{preview}");
         assert_eq!(preview["dry_run"], true);
-        assert_eq!(preview["target_base"], "http://10.0.0.5:20001");
+        assert_eq!(preview["target_base"], "http://10.0.0.5:10032");
         assert_eq!(preview["total_scanned"], 2);
         assert_eq!(preview["eligible"], 1);
         assert_eq!(preview["rewritten"], 0);
