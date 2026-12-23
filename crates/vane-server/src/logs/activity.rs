@@ -16,8 +16,21 @@ fn file_id(entry: &Entry) -> Option<Uuid> {
 }
 
 impl Item {
-    pub(super) fn describe(node_id: NodeId, entry: Entry, names: &HashMap<Uuid, String>) -> Self {
-        let title = file_id(&entry).and_then(|id| names.get(&id).cloned());
+    pub(super) fn describe(
+        node_id: NodeId,
+        entry: Entry,
+        names: &HashMap<Uuid, String>,
+        downloads: &HashMap<Uuid, String>,
+    ) -> Self {
+        let title = if entry.message.starts_with("cloud download ") {
+            entry
+                .fields
+                .get("entity")
+                .and_then(|v| v.parse::<Uuid>().ok())
+                .and_then(|id| downloads.get(&id).cloned())
+        } else {
+            file_id(&entry).and_then(|id| names.get(&id).cloned())
+        };
         let (category, mut summary) = if entry.kind == Kind::Playback {
             (Category::Playback, playback_summary(&entry))
         } else {
@@ -26,6 +39,11 @@ impl Item {
             (category, text.to_owned())
         };
         if entry.kind == Kind::Service {
+            if entry.message.starts_with("cloud download ")
+                && let Some(count) = entry.fields.get("count")
+            {
+                summary.push_str(&format!(" · {count} 项"));
+            }
             let cause = match entry.fields.get("cause").map(String::as_str) {
                 Some("incomplete") => "探测后媒体信息仍不完整",
                 Some("storage") => "状态读写失败",
@@ -171,6 +189,29 @@ pub(super) fn group(items: &mut Vec<Item>) {
 }
 
 impl LogStore {
+    // A short-lived label for the admin page only. No URLs, provider hashes
+    // or names go through tracing or the local archive.
+    pub(crate) fn download_label(&self, name: Option<&str>) -> Uuid {
+        let id = Uuid::now_v7();
+        if let Some(label) = name
+            .filter(|s| !s.contains('@') && !s.to_ascii_lowercase().contains("magnet"))
+            .and_then(safe_title)
+            .filter(|s| {
+                !s.split(|c: char| !c.is_ascii_hexdigit())
+                    .any(|part| part.len() >= 32)
+            })
+        {
+            let mut labels = self
+                .download_titles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if labels.len() >= LOCAL_CAPACITY {
+                labels.pop_front();
+            }
+            labels.push_back((id, label));
+        }
+        id
+    }
     pub(super) async fn inventory_page(&self, query: &Query) -> Page {
         let Some(pool) = self.inventory.get() else {
             return self.page(query);
@@ -201,7 +242,7 @@ impl LogStore {
     }
 }
 
-// Display names only come from the authenticated inventory, never from
+// Display names only come from authenticated inventory and download lists, never from
 // request paths, query strings, user agents or free-form tracing fields.
 fn safe_title(name: &str) -> Option<String> {
     let lower = name.to_lowercase();

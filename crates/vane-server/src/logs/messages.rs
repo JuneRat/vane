@@ -2,6 +2,13 @@
 use super::Category;
 pub(super) fn describe(message: &str) -> Option<(Category, &'static str)> {
     Some(match message {
+        "cloud download submitted" => (Category::Cloud, "已提交云下载"),
+        "cloud download rejected" => (Category::Cloud, "云下载未被接受"),
+        "cloud download submission error" => (Category::Cloud, "云下载提交异常，请核对任务列表"),
+        "cloud download started" => (Category::Cloud, "云下载进行中"),
+        "cloud download completed" => (Category::Cloud, "云下载已完成，文件已保存到网盘"),
+        "cloud download failed" => (Category::Cloud, "云下载失败"),
+        "cloud download list unavailable" => (Category::Cloud, "云下载列表更新失败，稍后重试"),
         "activity archive unavailable" => (Category::System, "本地日志保存失败，已切换为内存记录"),
         "115 application misconfigured (check the App ID in global settings and its approval/expiry); account state left untouched" => {
             (
@@ -165,7 +172,7 @@ pub(super) fn describe(message: &str) -> Option<(Category, &'static str)> {
             (Category::Cloud, "新凭据保存失败，原凭据已失效")
         }
         "playback lookup failed" => (Category::Playback, "查询播放账号失败"),
-        "managed video ready" => (Category::Library, "STRM 已就绪"),
+        "managed video ready" => (Category::Library, "视频入库 · STRM 已就绪"),
         "media refresh receipt could not be saved" => (Category::Library, "保存刷库回执失败"),
         "prewarm confirmed" => (Category::Prewarm, "已确认时长及音视频轨完整"),
         "prewarm skipped" => (Category::Prewarm, "信息已完整或不符合预热条件，已跳过"),

@@ -190,6 +190,37 @@ async fn log_api_requires_live_admin_token_rejects_filters_and_prevents_caching(
 }
 
 #[test]
+fn download_labels_never_enter_serialized_events_or_expose_source_links() {
+    let logs = store("all");
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(logs.layer()), || {
+        for name in [
+            "任务甲.mkv",
+            "https://private/test",
+            "magnet:?xt=private",
+            "token=private",
+            "0123456789abcdef0123456789abcdef.mkv",
+        ] {
+            let entity = logs.download_label(Some(name));
+            tracing::info!(target:"vane_server::admin::offline_tasks",%entity,"cloud download completed");
+        }
+    });
+    let page = logs.page(&Query::default());
+    assert_eq!(page.items.iter().filter(|i| i.title.is_some()).count(), 1);
+    assert_eq!(
+        logs.page(&Query {
+            q: Some("任务甲".into()),
+            ..Query::default()
+        })
+        .items
+        .len(),
+        1
+    );
+    assert!(!serde_json::to_string(&page).unwrap().contains("private"));
+    let serialized = serde_json::to_string(&*logs.local.lock().unwrap()).unwrap();
+    assert!(!serialized.contains("任务甲"));
+}
+
+#[test]
 fn activity_filters_titles_and_groups_only_identical_successes_before_paging() {
     let logs = store("all");
     let file = Uuid::now_v7();

@@ -1,3 +1,6 @@
+import { OfflineQuota } from "./OfflineQuota";
+import { downloading, useDownloadFeed } from "./useDownloadFeed";
+import { toast } from "../../components/ui/Toast";
 import { formatError } from "../../lib/format";
 import { useRef, useState } from "react";
 import { ApiError } from "../../api";
@@ -6,7 +9,7 @@ import type {
   Directory,
   OfflineAddResult,
   OfflineTask,
-  OfflineTaskPage,
+  DirectoryPage,
   Task,
 } from "../../api";
 import { driverOf } from "../../lib/drivers";
@@ -47,8 +50,12 @@ export function OfflineTasks({
   const { call, seconds } = useConsole();
   const driver = driverOf(account.driver_kind);
   const path = `/api/v1/accounts/${account.id}/offline-tasks`;
-  const [page, setPage] = useState(1),
-    [auto, setAuto] = useState(true);
+  const [auto, setAuto] = useState(true);
+  const [filter, setFilter] = useState("全部");
+  const [search, setSearch] = useState("");
+  const [paths, setPaths] = useState(new Map<string, string>());
+  const [submittedPaths, setSubmittedPaths] = useState(new Map<string, string>());
+  const [resolving, setResolving] = useState("");
   const [addOpen, setAddOpen] = useState(false);
   const [draft, setDraft] = useState(""),
     [directory, setDirectory] = useState<Directory>({
@@ -71,19 +78,52 @@ export function OfflineTasks({
 
   const active = account.status === "ACTIVE";
   const inboxes = usePollingQuery<import("../storage/organizer").OrganizerRules>(
-    call, active && addOpen ? "/api/v1/organizer/rules" : null, 0, account.id,
+    call, active ? "/api/v1/organizer/rules" : null, 0, account.id,
   );
   const destinations = inboxes.data?.rules.filter(rule =>
     rule.account_id === account.id && rule.enabled !== false && !rule.retired_at
   );
-  const query = usePollingQuery<OfflineTaskPage>(
-    call,
-    active ? `${path}?page=${page}` : null,
-    seconds && auto && !busy ? Math.max(15, seconds) : 0,
-    account.token_version,
-  );
-  const snapshot = query.data,
-    tasks = snapshot?.tasks || [];
+  const polling = active && auto && !!seconds;
+  const feed = useDownloadFeed(account, call, polling && !busy);
+  const query = feed.list;
+  const snapshot = query.data;
+  const loaded = snapshot?.tasks ?? [];
+  const known = new Map(paths);
+  for (const task of syncTasks) known.set(task.remote_root_id, task.remote_root_path);
+  for (const rule of destinations ?? []) known.set(rule.source_dir_id, rule.source_dir_path);
+  known.set("0", "/");
+  function destination(task: OfflineTask) {
+    const id = task.wp_path_id;
+    return id ? known.get(id) ?? `目录 ID ${id}` : submittedPaths.get(task.info_hash) ?? "未知目录";
+  }
+  async function resolvePath(id: string) {
+    if (resolving) return;
+    setResolving(id);
+    try {
+      const params = new URLSearchParams({ parent_id: id, offset: "0", limit: "1" });
+      const { current } = await call<DirectoryPage>(`/api/v1/accounts/${account.id}/directories?${params}`);
+      if (current.id !== id || !current.path) throw new Error("未能确认保存目录");
+      setPaths(old => new Map(old).set(id, current.path));
+    } catch (e) {
+      toast(formatError(e), true);
+    } finally {
+      setResolving("");
+    }
+  }
+  async function copyPath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      toast("已复制保存目录");
+    } catch {
+      toast("请手动选中并复制保存目录", true);
+    }
+  }
+  const term = search.trim().toLowerCase();
+  const tasks = loaded.filter(t => {
+    const matches = filter === "全部" || (filter === "下载中" ? downloading(t) : statuses[t.status]?.[0] === filter);
+    return matches && (!term || [t.name, t.info_hash, t.wp_path_id, destination(t)]
+      .some(v => v?.toLowerCase().includes(term)));
+  });
   const currentSelection = selected.filter((id) =>
     tasks.some((t) => t.info_hash === id),
   );
@@ -119,12 +159,25 @@ export function OfflineTasks({
       setBatch({ urls, results: result.results });
       const accepted = result.results.filter((r) => r.success).length;
       setNotice(`已添加 ${accepted} 项，失败 ${result.results.length - accepted} 项`);
+      if (accepted > 0) {
+        feed.submitted(result.results);
+        setPaths(old => new Map(old).set(directory.id, directory.path));
+        setSubmittedPaths(old => {
+          const next = new Map(old);
+          for (const row of result.results) {
+            if (row.success && row.info_hash) next.set(row.info_hash, directory.path);
+          }
+          return next;
+        });
+        setFilter("全部");
+        setSearch("");
+      }
       if (accepted === urls.length) {
         setDraft("");
         setAddOpen(false);
       }
       setSelected([]);
-      await query.reload();
+      await feed.reload();
     } catch (e) {
       if (
         e instanceof ApiError &&
@@ -167,7 +220,7 @@ export function OfflineTasks({
         `已删除 ${hashes.length - rejected.length} 项任务记录${rejected.length ? `，${rejected.length} 项未确认删除` : ""}；网盘文件已保留`,
       );
       if (firstError) setError(firstError);
-      await query.reload();
+      await feed.reload();
     } finally {
       finish();
     }
@@ -185,7 +238,7 @@ export function OfflineTasks({
       await call(`${path}/clear`, "POST", { scope });
       setSelected([]);
       setNotice(`已清理${label}任务记录；网盘文件已保留`);
-      await query.reload();
+      await feed.reload();
     } catch (e) {
       setError(formatError(e));
     } finally {
@@ -198,12 +251,16 @@ export function OfflineTasks({
 
   return (
     <div className="space-y-4">
+      <Card>
+        <OfflineQuota query={feed.quota} active={active} refresh={feed.refreshQuota}
+          interval={polling ? (feed.downloading ? 5 : 10) : 0} />
+      </Card>
       <Card
         flush
         title="115 云下载任务"
         description={
           snapshot?.updated_at
-            ? `共 ${snapshot.count ?? tasks.length} 项 · 更新于 ${date(snapshot.updated_at)}（删除仅清记录，保留网盘源文件）`
+            ? `共 ${snapshot.count ?? loaded.length} 项 · 更新于 ${date(snapshot.updated_at)}（删除仅清记录，保留网盘源文件）`
             : "添加磁力或 ed2k 链接到 115 云下载，删除记录不删除网盘源文件"
         }
         actions={
@@ -247,14 +304,33 @@ export function OfflineTasks({
               variant="ghost"
               size="icon"
               aria-label="刷新云下载列表"
-              disabled={!active || query.loading}
-              onClick={() => void query.reload()}
+              disabled={!active || busy || query.loading}
+              onClick={() => void feed.reload()}
             >
               <RefreshCw size={14} className={query.loading ? "animate-spin" : ""} />
             </Button>
           </>
         }
       >
+        <div className="space-y-2 border-b border-line px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div role="group" aria-label="下载状态" className="flex flex-wrap gap-1">
+              {["全部", "下载中", "已完成", "失败"].map(label => (
+                <Button key={label} size="sm" variant={filter === label ? "primary" : "ghost"}
+                  aria-pressed={filter === label}
+                  onClick={() => { setFilter(label); setSelected([]); }}>{label}</Button>
+              ))}
+            </div>
+            <div className="w-full sm:w-64">
+              <Input type="search" aria-label="搜索云下载任务" placeholder="搜索任务名称、目录或哈希"
+                value={search} onChange={e => { setSearch(e.target.value); setSelected([]); }} />
+            </div>
+          </div>
+          <p className="text-xs text-muted">
+            已加载 {loaded.length} 项 · 匹配 {tasks.length} 项 · 仅筛选已加载记录
+            {polling ? ` · 每 ${feed.downloading && !stale ? "30 秒" : "5 分钟"}刷新一页` : " · 自动刷新已暂停"}
+          </p>
+        </div>
         {(error || query.error || snapshot?.error) && (
           <p
             role="alert"
@@ -285,8 +361,8 @@ export function OfflineTasks({
         ) : !tasks.length ? (
           <EmptyState
             icon={DownloadCloud}
-            title="当前页没有云下载任务"
-            description="点击右上角「添加云下载」提交磁力或 ed2k 链接。"
+            title={loaded.length ? "没有匹配的云下载任务" : "当前页没有云下载任务"}
+            description={loaded.length ? "调整分类或搜索条件，也可以继续加载历史任务。" : "点击右上角「添加云下载」提交磁力或 ed2k 链接。"}
           />
         ) : (
           <>
@@ -344,6 +420,8 @@ export function OfflineTasks({
                   {tasks.map((t) => {
                     const [label, tone] = statuses[t.status] || statuses.UNKNOWN;
                     const checked = currentSelection.includes(t.info_hash);
+                    const id = t.wp_path_id;
+                    const submittedPath = !id && submittedPaths.has(t.info_hash);
                     return (
                       <tr key={t.info_hash} className="hover:bg-subtle/40">
                         <td className="px-4 py-3 align-middle">
@@ -366,6 +444,18 @@ export function OfflineTasks({
                           </div>
                           <div className="mt-0.5 font-mono text-[11px] text-muted">
                             {t.added_at ? date(t.added_at) : t.info_hash.slice(0, 12)}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted">
+                            <span className="wrap-anywhere">{submittedPath ? "提交目录" : "保存目录"} · {destination(t)}</span>
+                            {id && !known.has(id) ? (
+                              <button disabled={!!resolving} className="cursor-pointer text-accent hover:underline"
+                                onClick={() => void resolvePath(id)}>
+                                {resolving === id ? "查询中…" : "查询路径"}
+                              </button>
+                            ) : (id || submittedPath) && (
+                              <button className="cursor-pointer text-accent hover:underline"
+                                onClick={() => void copyPath(destination(t))}>复制路径</button>
+                            )}
                           </div>
                         </td>
                         <td className="px-3 py-3 align-middle">
@@ -408,36 +498,15 @@ export function OfflineTasks({
                 </tbody>
               </table>
             </div>
-            <div className="flex items-center justify-between border-t border-line px-4 py-3 text-xs text-muted">
-              <span className="font-mono tabular-nums">
-                第 {page} 页{snapshot?.page_count ? ` / ${snapshot.page_count}` : ""}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={page <= 1 || query.loading}
-                  onClick={() => {
-                    setSelected([]);
-                    setPage((p) => Math.max(1, p - 1));
-                  }}
-                >
-                  上一页
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={!snapshot?.next_page || query.loading}
-                  onClick={() => {
-                    setSelected([]);
-                    setPage((p) => p + 1);
-                  }}
-                >
-                  下一页
-                </Button>
-              </div>
-            </div>
           </>
+        )}
+        {snapshot?.next_page && (
+          <div className="flex justify-center border-t border-line px-4 py-3">
+            <Button variant="secondary" size="sm" disabled={busy || query.loading}
+              onClick={() => { setSelected([]); void feed.more(); }}>
+              加载更多
+            </Button>
+          </div>
         )}
       </Card>
 

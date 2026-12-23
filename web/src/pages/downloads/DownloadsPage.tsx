@@ -5,7 +5,6 @@ import { useRoute, navigate, href } from "../../lib/router";
 import { resolveRoute } from "../../lib/navigation";
 import { driverOf, supportsOfflineDownload } from "../../lib/drivers";
 import { accountStatuses, accountTones } from "../../lib/labels";
-import { OfflineQuota } from "../accounts/OfflineQuota";
 import { OfflineTasks } from "../accounts/OfflineTasks";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
@@ -180,14 +179,6 @@ export function DownloadsPage() {
                 )}
               </div>
             </div>
-          </Card>
-
-          <Card>
-            <OfflineQuota
-              key={`quota:${selected.id}:${selected.token_version}:${selected.status}`}
-              account={selected}
-              standalone
-            />
           </Card>
 
           <OfflineTasks

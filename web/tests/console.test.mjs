@@ -4267,3 +4267,165 @@ test("activity logs filter and group playback, search titles and reveal technica
   await page.getByText(/探测失败，5 分钟后重试/).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
 });
+
+test("download filters include loaded pages, resolve a directory once and limit selection to matches", async t => {
+  const reads = [], lookups = [];
+  const a = offlineTask(1, "电影甲", {status:"PENDING", wp_path_id:"1234567890123456789"});
+  const b = offlineTask(2, "电影乙", {status:"COMPLETED", wp_path_id:"0"});
+  const c = offlineTask(3, "电影丙", {status:"FAILED"});
+  const page = await consolePage(t,{ viewport:{width:390,height:844}, handle(req) {
+    const url = new URL(req.url());
+    if(url.pathname.endsWith("/offline-tasks")) {
+      const index=Number(url.searchParams.get("page"));
+      reads.push(index);
+      return {json:offlinePage(index===1 ? [a,b] : [b,c],index)};
+    }
+    if(url.pathname.endsWith("/directories")){
+      const id=url.searchParams.get("parent_id");
+      lookups.push(id);
+      return {json:{current:{id,path:"/影视/待整理",name:"待整理"},directories:[],breadcrumbs:[]}};
+    }
+  }});
+  await go(page,"storage/downloads");
+  await page.getByText("保存目录 · /Movies",{exact:true}).waitFor();
+  await page.getByText("保存目录 · /",{exact:true}).waitFor();
+  const filter = text => page.getByRole("group",{name:"下载状态"}).getByRole("button",{name:text,exact:true}).click();
+  await filter("下载中");
+  await page.getByText("等待分配",{exact:true}).waitFor();
+  await filter("已完成");
+  assert.equal(await page.getByText("电影甲",{exact:true}).count(),0);
+  await filter("失败");
+  await page.getByText("没有匹配的云下载任务").waitFor();
+  await page.getByRole("button",{name:"加载更多"}).click();
+  await page.getByText("电影丙",{exact:true}).waitFor();
+  assert.deepEqual(lookups,[]);
+  await page.getByRole("button",{name:"查询路径"}).click();
+  await page.getByText("保存目录 · /影视/待整理").waitFor();
+  await filter("全部");
+  await page.getByLabel("搜索云下载任务").fill("待整理");
+  await page.getByLabel("全选本页云下载").check();
+  await page.getByText("已选 1 项").waitFor();
+  await page.getByLabel("搜索云下载任务").fill("电影");
+  await page.getByText(/已加载 3 项 · 匹配 3 项/).waitFor();
+  assert.equal(await page.getByRole("button",{name:"删除选中记录"}).count(),0);
+  assert.deepEqual(reads,[1,2]);
+  assert.deepEqual(lookups,["9007199254740997"]);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+test("download polling pauses hidden, coalesces completions and slows down when idle", async t => {
+  const quotas = [];
+  let reads = 0, done = false;
+  const page = await consolePage(t,{clock:true,handle(req){
+    const path=new URL(req.url()).pathname;
+    if (path.endsWith("/offline-quota")) {
+      quotas.push(req.method());
+      return {json:{quota:{count:"1500",used:"5",surplus:"1495",package:[]},updated_at:null,error:null}};
+    }
+    if(path.endsWith("/offline-tasks")){
+      reads++;
+      return {json:offlinePage([1,2].map(n=>offlineTask(n,"影片"+n,{status:done?"COMPLETED":"DOWNLOADING"})),1)};
+    }
+  }});
+  await page.clock.pauseAt(new Date("2026-12-06T04:00:10Z"));
+  await go(page,"storage/downloads");
+  await page.clock.runFor(50);
+  await page.getByText("影片1").waitFor();
+  await page.getByText("1495 次").waitFor();
+  const visible=async value=>page.evaluate(on=>{
+    Object.defineProperty(document,"visibilityState",{configurable:true,value:on?"visible":"hidden"});
+    document.dispatchEvent(new Event("visibilitychange"));
+  },value);
+  await page.clock.fastForward(29000);
+  assert.equal(reads,1);
+  await visible(false);
+  await page.clock.fastForward(620000);
+  assert.equal(reads,1);
+  assert.deepEqual(quotas,["GET"]);
+  const response = endpoint => page.waitForResponse(r=>new URL(r.url()).pathname.endsWith(endpoint));
+  const resumed = Promise.all([response("offline-quota"),response("offline-tasks")]);
+  await visible(true);
+  await page.clock.runFor(10);
+  await resumed;
+  await page.waitForLoadState("networkidle");
+  assert.equal(reads,2);
+  assert.deepEqual(quotas,["GET","GET"]);
+  await visible(false);
+  await visible(true);
+  done=true;
+  await page.clock.fastForward(30000);
+  await page.getByText(/每 5 分钟刷新一页/).waitFor();
+  assert.equal(reads,3);
+  await page.clock.fastForward(59000);
+  assert.equal(quotas.length,2);
+  const refreshed = response("offline-quota");
+  await page.clock.fastForward(1100);
+  await refreshed;
+  assert.deepEqual(quotas,["GET","GET","POST"]);
+  assert.equal(reads,3);
+  const idle = response("offline-tasks");
+  await page.clock.fastForward(240000);
+  await idle;
+  assert.equal(reads,4);
+  assert.equal(quotas.length,3);
+  await page.getByRole("button",{name:"暂停轮询"}).click();
+  await page.clock.fastForward(610000);
+  assert.equal(reads,4);
+  assert.equal(quotas.length,3);
+  await go(page,"overview");
+  await page.getByRole("heading", { name:"近期同步运行", exact:true }).waitFor();
+  await page.clock.fastForward(610000);
+  assert.equal(quotas.length,3);
+  assert.equal(reads,4);
+});
+
+test("download polling refreshes idle quota at ten minutes and merges accepted submissions before leaving", async t => {
+  const requests = [];
+  let added = 0;
+  const page = await consolePage(t,{clock:true,handle(req){
+    const path=new URL(req.url()).pathname;
+    if(path.endsWith("/offline-quota")){
+      requests.push(req.method());
+      return {json:{quota:{count:"9",used:String(added),surplus:String(9-added),package:[]},updated_at:null,error:null}};
+    }
+    if(path.endsWith("/offline-tasks")){
+      if(req.method()==="POST"){
+        added++;
+        return {json:{results:[{index:0,success:true,code:0,message:"已添加",info_hash:offlineTask(added).info_hash}]}};
+      }
+      const tasks=Array.from({length:added},(_,i)=>offlineTask(i+1,"已提交"+(i+1),{status:"COMPLETED",wp_path_id:null}));
+      return {json:offlinePage(tasks,1,{page_count:"1",count:String(added),next_page:null})};
+    }
+  }});
+  await page.clock.pauseAt(new Date("2026-12-06T04:00:10Z"));
+  await go(page,"storage/downloads");
+  await page.getByText(/页面可见时每 10 分钟刷新/).waitFor();
+  await page.getByText("9 次").first().waitFor();
+  await page.clock.fastForward(599000);
+  assert.deepEqual(requests,["GET"]);
+  const nextQuota=()=>page.waitForResponse(r=>r.url().endsWith("/offline-quota"));
+  const idle=nextQuota();
+  await page.clock.fastForward(1100);
+  await idle;
+  for (const id of ["abc","def"]) {
+    await page.getByRole("button",{name:"添加云下载"}).click();
+    await page.getByPlaceholder("magnet:?xt=urn:btih:...").fill("magnet:?xt=urn:btih:"+id);
+    const submitted=page.waitForResponse(r=>r.url().includes("/offline-tasks?") && r.request().method()==="GET");
+    await page.getByRole("button",{name:"提交添加（1）"}).click();
+    await submitted;
+    await page.getByRole("dialog").waitFor({state:"hidden"});
+  }
+  assert.equal(added,2);
+  await page.getByText("提交目录 · /",{exact:true}).last().waitFor();
+  await page.clock.fastForward(59000);
+  assert.deepEqual(requests,["GET","GET"]);
+  const refreshed=nextQuota();
+  await page.clock.fastForward(1100);
+  await refreshed;
+  await page.getByText("7 次").waitFor();
+  assert.deepEqual(requests,["GET","GET","POST"]);
+  await go(page,"overview");
+  await page.getByRole("heading",{name:"近期同步运行",exact:true}).waitFor();
+  await page.clock.fastForward(700000);
+  assert.equal(requests.length,3);
+});

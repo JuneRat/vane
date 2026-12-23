@@ -251,3 +251,50 @@ async fn offline_mutations_refresh_expired_tokens_and_apply_shared_rate_limit_co
         app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn offline_tasks_log_transitions_once_across_pages_without_persisting_sources() {
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::prelude::*;
+    event_cases::with_event_database(|pool|async move {
+        let (fx,wire)=fixture_with(&pool,|wire|Box::pin(mount_instant_flow(wire))).await;
+        let app=fx.app.clone();
+        let id=create_account(&app,"offline-log").await;
+        wire.reset().await;
+        let uri=format!("/api/v1/accounts/{id}/offline-tasks");
+        let dir=tempfile::tempdir().unwrap();
+        let journal=app.logs.start_archive(dir.path(),pool.clone()).await;
+        let link="https://example.com/a?signature=SECRET";
+        Mock::given(method("POST")).and(path("/open/offline/add_task_urls"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"state":true,"code":0,"data":[{"state":true,"code":0,"url":link,"info_hash":HASH}]}))).expect(1).mount(&wire).await;
+        let (code,_)=admin_call(app.clone(),"POST",&uri,Some(TOKEN),Some(json!({"urls":[link]})))
+            .with_subscriber(tracing_subscriber::registry().with(app.logs.layer())).await;
+        assert_eq!(code,200);
+        for n in [1,2] {
+            let mut body=page_body(n);
+            body["data"]["tasks"][0]["status"]=json!(n);
+            Mock::given(method("GET")).and(path("/open/offline/get_task_list")).and(query_param("page",n.to_string()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body)).expect(1).mount(&wire).await;
+            for _ in 0..2{
+                let (code,_)=admin_call(app.clone(),"GET",&format!("{uri}?page={n}"),Some(TOKEN),None)
+                    .with_subscriber(tracing_subscriber::registry().with(app.logs.layer())).await;
+                assert_eq!(code,200);
+            }
+        }
+        let (_,logs)=admin_call(app.clone(),"GET","/api/v1/logs?category=cloud",Some(TOKEN),None).await;
+        let rows=logs["items"].as_array().unwrap();
+        for message in ["cloud download submitted","cloud download started","cloud download completed"]{
+            assert_eq!(rows.iter().filter(|row| row["message"]==message).count(),1);
+        }
+        assert!(rows.iter().any(|r|r["title"]=="云下载测试" && r["message"]=="cloud download completed"));
+        journal.finish().await;
+        let archive=std::fs::read_to_string(dir.path().join("vane-activity-v1.json")).unwrap();
+        for secret in [HASH,"SECRET","example.com"]{
+            assert!(!logs.to_string().contains(secret) && !archive.contains(secret));
+        }
+        assert!(!archive.contains("云下载测试"));
+        wire.verify().await;
+        app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}

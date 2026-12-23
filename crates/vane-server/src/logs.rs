@@ -129,6 +129,7 @@ pub struct Page {
 pub struct LogStore {
     node: NodeId,
     local: Mutex<VecDeque<Entry>>,
+    download_titles: Mutex<VecDeque<(Uuid, String)>>,
     inventory: std::sync::OnceLock<sqlx::PgPool>,
     lookup: std::sync::OnceLock<tokio::sync::mpsc::Sender<(Uuid, vane_core::strm::PlayRef)>>,
     persisted: std::sync::atomic::AtomicBool,
@@ -139,6 +140,7 @@ impl LogStore {
         Arc::new(Self {
             node,
             local: Mutex::new(VecDeque::new()),
+            download_titles: Default::default(),
             inventory: Default::default(),
             lookup: Default::default(),
             persisted: Default::default(),
@@ -198,9 +200,16 @@ impl LogStore {
             .filter(|e| matches(&self.node, e))
             .cloned()
             .collect();
+        let titles: std::collections::HashMap<_, _> = self
+            .download_titles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect();
         let mut items: Vec<_> = entries
             .into_iter()
-            .map(|entry| Item::describe(self.node.clone(), entry, names))
+            .map(|entry| Item::describe(self.node.clone(), entry, names, &titles))
             .filter(matches_text)
             .collect();
         let sources = vec![Source {

@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::HashMap;
 use tokio::time::Instant;
-use vane_cloud::enums::OfflineClearScope;
+use vane_cloud::enums::{OfflineClearScope, OfflineTaskStatus};
 use vane_core::{enums::QuotaClass, ids::OfflineTaskHash};
 use vane_drivers::open115::offline_tasks::{OfflineLinks, OfflineTaskPage};
 use vane_library_adapter::Channel;
@@ -27,6 +27,54 @@ impl Default for Tasks {
 #[derive(Default)]
 struct Cached {
     pages: HashMap<u32, CachedPage>,
+    // Independent of pagination and mutation cache invalidation. A first
+    // historical terminal row is not evidence of a new completion.
+    active: std::collections::VecDeque<(String, OfflineTaskStatus)>,
+}
+impl Cached {
+    fn observe(&mut self, hash: &str, status: OfflineTaskStatus) -> bool {
+        use OfflineTaskStatus::*;
+        if status == Unknown {
+            return false;
+        }
+        let old = self
+            .active
+            .iter()
+            .position(|(key, _)| key == hash)
+            .and_then(|index| self.active.remove(index))
+            .map(|(_, status)| status);
+        if matches!(status, Pending | Downloading) {
+            if self.active.len() >= 1024 {
+                self.active.pop_front();
+            }
+            self.active.push_back((hash.to_owned(), status));
+        }
+        match status {
+            Downloading => old != Some(Downloading),
+            Completed | Failed => old.is_some(),
+            _ => false,
+        }
+    }
+    fn record(&mut self, app: &App, account: Uuid, page: &OfflineTaskPage) {
+        for task in &page.tasks {
+            if !self.observe(task.info_hash.as_str(), task.status) {
+                continue;
+            }
+            let entity = app.logs.download_label(task.name.as_deref());
+            match task.status {
+                OfflineTaskStatus::Downloading => {
+                    tracing::info!(%account,%entity,"cloud download started")
+                }
+                OfflineTaskStatus::Completed => {
+                    tracing::info!(%account,%entity,"cloud download completed")
+                }
+                OfflineTaskStatus::Failed => {
+                    tracing::warn!(%account,%entity,"cloud download failed")
+                }
+                _ => {}
+            }
+        }
+    }
 }
 struct CachedPage {
     attempted: Instant,
@@ -213,8 +261,12 @@ pub(super) async fn list(
     }
     .await;
     let snapshot = match result {
-        Ok(page) => Page::from(page),
+        Ok(page) => {
+            cached.record(app, id, &page);
+            Page::from(page)
+        }
         Err(_) => {
+            tracing::warn!(account=%id,"cloud download list unavailable");
             let mut page = cached
                 .pages
                 .get(&query.page)
@@ -300,6 +352,7 @@ pub(super) async fn add(
         .await;
     cached.pages.clear();
     let results = result
+        .inspect_err(|_| tracing::warn!(account=%id,"cloud download submission error"))
         .map_err(mutation_error)?
         .into_iter()
         .map(|r| AddResult {
@@ -314,6 +367,20 @@ pub(super) async fn add(
             },
         })
         .collect::<Vec<_>>();
+    let accepted = results.iter().filter(|r| r.success).count();
+    for hash in results
+        .iter()
+        .filter(|r| r.success)
+        .filter_map(|r| r.info_hash.as_deref())
+    {
+        cached.observe(hash, OfflineTaskStatus::Pending);
+    }
+    if accepted > 0 {
+        tracing::info!(account=%id,count=accepted,"cloud download submitted");
+    }
+    if accepted < results.len() {
+        tracing::warn!(account=%id,count=results.len()-accepted,"cloud download rejected");
+    }
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({"results":results})),
@@ -345,6 +412,7 @@ pub(super) async fn delete(
         .await;
     cached.pages.clear();
     result.map_err(mutation_error)?;
+    cached.active.retain(|(key, _)| key != hash.as_str());
     Ok((
         StatusCode::NO_CONTENT,
         [(header::CACHE_CONTROL, "no-store")],
@@ -397,6 +465,25 @@ pub(super) async fn clear(
 mod tests {
     use super::*;
 
+    #[test]
+    fn observe_only_new_transitions_and_cope_with_missing_status() {
+        use OfflineTaskStatus::*;
+        let mut cache = Cached::default();
+        assert!(!cache.observe("history", Completed));
+        assert!(!cache.observe("old", Failed));
+        assert!(!cache.observe("a", Pending));
+        assert!(cache.observe("a", Downloading));
+        assert!(!cache.observe("a", Downloading));
+        assert!(!cache.observe("a", Unknown));
+        assert!(cache.observe("a", Completed));
+        assert!(!cache.observe("a", Completed));
+        assert!(!cache.observe("a", Pending));
+        assert!(cache.observe("a", Failed));
+        for i in 0..1100 {
+            cache.observe(&i.to_string(), Pending);
+        }
+        assert_eq!(cache.active.len(), 1024);
+    }
     #[tokio::test(start_paused = true)]
     async fn offline_page_expires_exactly_ten_seconds_after_attempt() {
         let attempted = Instant::now();

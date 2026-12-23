@@ -1,9 +1,4 @@
-import { formatError } from "../../lib/format";
-import { useState } from "react";
-import type { Account } from "../../api";
-import { useConsole } from "../../lib/console";
 import { date } from "../../lib/format";
-import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { Button } from "../../components/ui/Button";
 import { RefreshCw } from "lucide-react";
 
@@ -12,7 +7,7 @@ type Counts = {
   used: string | null;
   surplus: string | null;
 };
-type Snapshot = {
+export type QuotaSnapshot = {
   quota:
     | null
     | (Counts & {
@@ -55,24 +50,18 @@ function Counters({ quota }: { quota: Counts | null | undefined }) {
   );
 }
 
-export function OfflineQuota({
-  account,
-  standalone = false,
-}: {
-  account: Account;
-  standalone?: boolean;
+export function OfflineQuota({ query, refresh, active, interval }: {
+  query: { data?: QuotaSnapshot; loading: boolean; error: string };
+  refresh: () => void;
+  active: boolean;
+  interval: number;
 }) {
-  const { call } = useConsole();
-  const path = `/api/v1/accounts/${account.id}/offline-quota`;
-  const query = usePollingQuery<Snapshot>(call, path);
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
   const quota = query.data?.quota;
 
   return (
     <section
       aria-label="115 云下载配额"
-      className={standalone ? "space-y-3" : "space-y-3 border-t border-line pt-4"}
+      className="space-y-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
@@ -81,26 +70,16 @@ export function OfflineQuota({
             {query.data?.updated_at
               ? `更新于 ${date(query.data.updated_at)}`
               : "独立于网盘空间与接口限额"}
+            {interval > 0 && ` · 页面可见时每 ${interval} 分钟刷新`}
           </p>
         </div>
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          loading={busy || query.loading}
-          disabled={account.status !== "ACTIVE"}
-          onClick={async () => {
-            setBusy(true);
-            setError("");
-            try {
-              await call<Snapshot>(path, "POST");
-              await query.reload();
-            } catch (e) {
-              setError(formatError(e));
-            } finally {
-              setBusy(false);
-            }
-          }}
+          loading={query.loading}
+          disabled={!active || query.loading}
+          onClick={refresh}
         >
           <RefreshCw size={12} />
           刷新配额
@@ -141,9 +120,9 @@ export function OfflineQuota({
         </details>
       )}
 
-      {(error || query.error || query.data?.error) && (
+      {(query.error || query.data?.error) && (
         <p role="alert" className="text-xs text-warn">
-          {error || query.error || query.data?.error}
+          {query.error || query.data?.error}
           {quota && "；显示上次快照"}
         </p>
       )}
