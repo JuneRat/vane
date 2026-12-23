@@ -26,7 +26,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use vane_core::{
     config::{ConfigError, ConfigLayer, EnvSource, StaticConfig},
-    crypto::{CryptoError, KeySource, MasterKey, resolve_master_key},
+    crypto::{CryptoError, MasterKey, load_existing_master_key, resolve_master_key},
     ids::TaskId,
     path::{LocalRoot, normalize_local_root},
 };
@@ -87,8 +87,6 @@ pub struct App {
     pub(crate) admin_http: reqwest::Client,
     /// Master key.
     pub key: Arc<MasterKey>,
-    /// Where the master key came from.
-    pub key_source: KeySource,
     /// Concrete 115 adapter (device flow is not part of `StorageDriver`).
     pub open115: Arc<Open115Driver>,
     /// Drivers by kind.
@@ -278,18 +276,26 @@ impl App {
             combined_auth,
             browser_sessions,
         } = deps;
-        let key_material =
-            resolve_master_key(cfg.master_key.as_ref().map(|k| k.expose()), &cfg.data_dir)?;
-        for w in &key_material.warnings {
-            tracing::warn!(warning = %w, "master key notice");
-        }
-        tracing::info!(source = ?key_material.source, "master key ready");
 
         let pool = vane_db::pool::connect_runtime(cfg.database_url.expose()).await?;
         let recovery_lease = vane_db::repos::recovery::RuntimeLease::acquire(&pool).await?;
         let (major, minor) = vane_db::pool::assert_server_capabilities(&pool).await?;
         vane_db::migrate(&pool).await?;
-        vane_db::repos::recovery::bind_master_key(&pool, &key_material.key).await?;
+        let bound = vane_db::repos::recovery::master_key_bound(&pool).await?;
+        let key = if bound {
+            let key = load_existing_master_key(&cfg.data_dir)?;
+            vane_db::repos::recovery::verify_master_key(&pool, &key).await?;
+            key
+        } else {
+            let (key, generated) = resolve_master_key(&cfg.data_dir)?;
+            if generated {
+                tracing::warn!("generated master.key; back up the data directory");
+            }
+            vane_db::repos::recovery::bind_master_key(&pool, &key).await?;
+            key
+        };
+        let key = Arc::new(key);
+        tracing::info!("master key ready");
         tracing::info!(major, minor, "PostgreSQL ready, migrations applied");
 
         let locks = vane_db::PgLockManager::new(&pool);
@@ -309,7 +315,6 @@ impl App {
         }
         let governor =
             governor.unwrap_or_else(|| Arc::new(QuotaGovernor::new(SystemClock::shared())));
-        let key = Arc::new(key_material.key);
         let (revision, table, overrides) = load_server_snapshot(&pool, &key).await?;
         let operator = crate::operator::Runtime::new(cfg.clone());
         let cfg = overrides.effective(&cfg);
@@ -400,7 +405,6 @@ impl App {
             pool,
             locks,
             key,
-            key_source: key_material.source,
             open115,
             drivers,
             governor,

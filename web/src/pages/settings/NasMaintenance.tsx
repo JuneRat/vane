@@ -11,7 +11,7 @@ const backup = [
   "在 NAS 项目目录准备部署包里的 deploy/backup.py 和 backup_data.py、Python 3.9+ 和 Docker Compose。保留原镜像、配置和项目名。停止其他写入者，单独备份 media 目录。",
   'umask 077\nimage=$(docker compose images -q vane)\ndocker compose stop vane\nmkdir ./vane-data-snapshot\ndocker compose cp vane:/data/. ./vane-data-snapshot',
   "保持 PostgreSQL 在线。使用已有 PG 时，在 create 后加 --external。每次使用全新快照目录。",
-  'bundle=$(python3 deploy/backup.py create ./backups --data-snapshot ./vane-data-snapshot --key-mode file)\npython3 deploy/backup.py drill "$bundle" --image "$image"',
+  'bundle=$(python3 deploy/backup.py create ./backups --data-snapshot ./vane-data-snapshot)\npython3 deploy/backup.py drill "$bundle" --image "$image"',
   "私密保存备份目录、媒体副本和镜像 ID。仅做备份时，演练通过后运行 docker compose start vane。",
 ];
 const restore = [
@@ -164,7 +164,7 @@ export function NasMaintenance({
         )}
       </div>
     </Card>
-    <Card title="NAS 升级与备份" description="仅适用于默认文件密钥和标准挂载。请在停服前下载步骤，页面不会操作 Docker。">
+    <Card title="NAS 升级与备份" description="仅适用于标准挂载。备份须包含 master.key。请在停服前下载步骤，页面不会操作 Docker。">
     <div className="space-y-4 text-sm wrap-anywhere">
       <p>当前版本 · {version || "读取中"}</p>
       <div className="flex flex-wrap gap-2">{["停服备份","版本升级","隔离恢复"].map(name =>

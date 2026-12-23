@@ -104,7 +104,7 @@ class RuntimeRoleDrill(unittest.TestCase):
                 backup_env = dict(env, COMPOSE_FILE=str(spec), COMPOSE_PROJECT_NAME=project,
                                   COMPOSE_ENV_FILES=str(empty_env), COMPOSE_DISABLE_ENV_FILE="1")
                 backup = subprocess.run(["python3", str(ROOT / "deploy/backup.py"), "create", str(root / "backups"),
-                                        "--data-snapshot", str(snapshot), "--key-mode", "file"],
+                                        "--data-snapshot", str(snapshot)],
                                         env=backup_env, cwd=root, capture_output=True, text=True,
                                         check=True, timeout=60)
                 bundle = Path(backup.stdout.strip())

@@ -115,7 +115,7 @@ USAGE:
     vane reset-password           clear the stored admin password file (requires VANE_DATA_DIR
                                   or --data-dir); next login uses VANE_SETUP_CODE to set a new one
     vane verify-restore           check restored credentials offline (VANE_DATABASE_URL,
-                                  VANE_DATA_DIR and optional VANE_MASTER_KEY)
+                                  VANE_DATA_DIR with master.key)
     vane migrate                  apply schema migrations; optionally provision vane_runtime
                                   with VANE_PG_RUNTIME_PASSWORD (initializer login only)
                                   or grant to VANE_PG_EXISTING_ROLE without changing its password
@@ -137,7 +137,6 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/deployment.md):
     --data-dir <DIR>                data directory (master key lives here)
     --database-url <URL>            PostgreSQL 15+ connection string
     --admin-token <TOKEN>           admin bearer token
-    --master-key <SPEC>             hex:/base64: key or passphrase
     --internal-base <URL>           canonical base written into every .strm
     --internal-base-aliases <CSV>   historical bases still matched
     --proxy-listen <ADDR>           playback proxy (default 0.0.0.0:10033)
@@ -260,9 +259,6 @@ impl Cli {
                 "--admin-token" => {
                     cli.layer.admin_token = Some(vane_core::secret::SecretString::new(&value()?))
                 }
-                "--master-key" => {
-                    cli.layer.master_key = Some(vane_core::secret::SecretString::new(&value()?))
-                }
                 "--internal-base" => cli.layer.internal_base = Some(value()?),
                 "--internal-base-aliases" => {
                     cli.layer.internal_base_aliases = Some(
@@ -289,6 +285,9 @@ impl Cli {
                 }
                 "--trusted-proxy-hops" => {
                     cli.layer.trusted_proxy_hops = Some(parsed("--trusted-proxy-hops", value()?)?)
+                }
+                other if other.starts_with("--master-key=") => {
+                    return Err(CliError("unknown argument --master-key".into()));
                 }
                 other => return Err(CliError(format!("unknown argument {other:?}"))),
             }

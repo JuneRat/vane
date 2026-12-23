@@ -63,7 +63,7 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 ## 备份与恢复
 
-当前 [format 3 成套备份](deployment.md#备份前提)要求完整、静止、独立的 /data 快照及显式 key mode。数据库 dump、全部当前库存、凭据审计引用和文件清单必须匹配，旧 schema、format 1/2 和 key-only bundle 明确拒绝。
+当前 [format 3 成套备份](deployment.md#备份前提)要求完整、静止、独立的 /data 快照，必须包含与数据库配对的 `master.key`。数据库 dump、全部当前库存、凭据审计引用和文件清单必须匹配，旧 schema、format 1/2 和 key-only bundle 明确拒绝。
 
 只读恢复入口先核对精确 schema，再读取当前账号、策略、节点授权与入库/整理/预热配置，不执行迁移、重放或派发。实际恢复前运行 `vane prepare-recovery` 开启维护暂停，按[恢复顺序](deployment.md#恢复顺序)核对绑定后在控制台或 CLI 解除暂停。源码和镜像验证见[验证索引](validation/README.md)。
 

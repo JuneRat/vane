@@ -185,7 +185,7 @@ class NasInstall(unittest.TestCase):
         tool = [sys.executable, str(SPEC.parents[1] / "backup.py")]
         env = dict(self.env, COMPOSE_FILE=str(self.spec), COMPOSE_PROJECT_NAME=self.project)
         bundle = subprocess.check_output(tool + ["create", str(self.root / "backups"),
-            "--data-snapshot", str(snapshot), "--key-mode", "file"] + (["--external"] if external else []),
+            "--data-snapshot", str(snapshot)] + (["--external"] if external else []),
             cwd=self.root, env=env, text=True, timeout=90).strip()
         self.assertTrue((Path(bundle) / "data/admin.phc").is_file())
         output = subprocess.check_output(tool + ["drill", bundle, "--image", IMAGE],
@@ -193,7 +193,9 @@ class NasInstall(unittest.TestCase):
         self.assertIn("Master key verified", output)
         self.assertIn(f"0 accounts, {0 if empty else 1} media servers", output)
         if empty:
-            self.rejected("master key check failed", "-e", "VANE_MASTER_KEY=hex:" + "11" * 32,
+            wrong = self.root / "wrong-key"
+            wrong.write_bytes(b"x" * 32)
+            self.rejected("master key check failed", "-v", f"{wrong}:/data/master.key:ro",
                           "vane", "verify-restore")
             self.compose("up", "-d", "--no-recreate", "--wait", "--no-deps", "vane")
 

@@ -47,12 +47,13 @@ class CurrentBackupTests(unittest.TestCase):
         self.assertIn("snapshot-id", commands[0])
         self.assertEqual(len(commands), 1)
 
-    def test_complete_data_snapshot_and_key_mode_are_required(self):
+    def test_complete_data_snapshot_and_file_key_are_required(self):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaisesRegex(ValueError, "snapshot is required"):
                 backup.create(Path(root))
-            with self.assertRaisesRegex(ValueError, "key mode"):
-                backup.create(Path(root), Path(root), None)
+            for length in (0, 16, 31, 33):
+                with self.assertRaisesRegex(ValueError, "master.key"):
+                    backup.require_master_key([{"path": "master.key", "kind": "file", "size": str(length)}])
 
     def test_old_backup_formats_fail_before_docker_or_key_access(self):
         with tempfile.TemporaryDirectory() as root:

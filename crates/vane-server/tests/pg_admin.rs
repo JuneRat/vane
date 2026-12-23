@@ -158,14 +158,13 @@ async fn fixture_with_sessions<F>(
 where
     F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
 {
-    build_fixture(pool, setup, sessions, "", None).await
+    build_fixture(pool, setup, sessions, None).await
 }
 
 async fn build_fixture<F>(
     pool: &PgPool,
     setup: F,
     sessions: Option<vane_server::combined_auth::Sessions>,
-    key: &str,
     clock: Option<Arc<dyn vane_cloud::quota::Clock>>,
 ) -> (Fixture, Arc<MockServer>)
 where
@@ -182,12 +181,7 @@ where
     let url = pool.connect_options().to_url_lossy();
     let env = test_env(dir.path(), url.as_str());
     // A test can restart against the same database with a fresh data directory.
-    // Keep its key stable while allowing backup drills to supply their own.
-    if key.is_empty() {
-        env.set("VANE_MASTER_KEY", &format!("hex:{}", "07".repeat(32)));
-    } else {
-        env.set("VANE_MASTER_KEY", key);
-    }
+    std::fs::write(dir.path().join("master.key"), [7; 32]).unwrap();
     let events = Arc::new(vane_server::events::EventService::with_client(
         vane_drivers::open115::events::EventClient::with_bases(
             &wire.uri(),
@@ -224,7 +218,6 @@ async fn fixture_with_clock(pool: &PgPool, clock: Arc<dyn vane_cloud::quota::Clo
         pool,
         |wire| Box::pin(mount_instant_flow(wire)),
         None,
-        "",
         Some(clock),
     )
     .await

@@ -6,6 +6,15 @@ use vane_core::crypto::{MasterKey, RowAad};
 
 const CHECK: &[u8] = b"vane/master-key-check/v1";
 
+/// Existing installations must never generate replacement key material.
+pub async fn master_key_bound(pool: &PgPool) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.master_key_check)")
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
 /// Only core startup can establish a binding. Concurrent starters must verify
 /// the winning record, including when they supplied different keys.
 pub async fn bind_master_key(pool: &PgPool, key: &MasterKey) -> Result<()> {

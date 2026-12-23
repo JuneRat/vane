@@ -7,7 +7,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 mod master_key;
-pub use master_key::{bind_master_key, verify_master_key};
+pub use master_key::{bind_master_key, master_key_bound, verify_master_key};
 
 // Separate from the bounded business-lock lanes. Every core holds a shared
 // session lease; offline preparation takes the exclusive form of this key.

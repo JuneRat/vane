@@ -53,7 +53,7 @@ mod task_id {
 async fn boot(c: &Config) -> Arc<App> {
     std::fs::create_dir_all(c.root.join("data")).unwrap();
     let env = common::test_env(&c.root.join("data"), &c.database);
-    env.set("VANE_MASTER_KEY", &format!("hex:{}", "09".repeat(32)));
+    std::fs::write(c.root.join("data/master.key"), [9; 32]).unwrap();
     env.set("VANE_PROXY_LISTEN", "127.0.0.1:0");
     let cfg = StaticConfig::load_with(&Default::default(), &env, &[]).unwrap();
     let app = App::bootstrap_with(

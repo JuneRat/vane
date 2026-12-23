@@ -284,7 +284,7 @@ async fn check_database(
         runtime.connect_options().to_url_lossy().as_str(),
     );
 
-    env.set("VANE_MASTER_KEY", &format!("hex:{}", "07".repeat(32)));
+    std::fs::write(root.path().join("master.key"), [7; 32]).unwrap();
 
     let mock = wiremock::MockServer::start().await;
 

@@ -9,7 +9,7 @@ use std::{
 use tempfile::tempdir;
 use uuid::Uuid;
 use vane_core::{
-    crypto::{Argon2Params, MasterKey, RowAad, parse_high_entropy},
+    crypto::{MasterKey, RowAad},
     ids::{AccountId, MediaServerId},
 };
 
@@ -29,7 +29,6 @@ fn success(cmd: &mut Command) -> Vec<u8> {
 struct Project<'a> {
     dir: &'a Path,
     name: String,
-    spec: &'a str,
 }
 
 impl Project<'_> {
@@ -69,8 +68,7 @@ impl Project<'_> {
                     env!("CARGO_MANIFEST_DIR"),
                     "/../../deploy/tests/compose.yml"
                 ),
-            )
-            .env("VANE_MASTER_KEY", self.spec);
+            );
         cmd
     }
 
@@ -327,130 +325,97 @@ fn seed_policies(project: &Project, key: &MasterKey) {
 
 #[test]
 #[ignore = "requires Docker Compose and VANE_TEST_BACKUP_IMAGE"]
-fn three_key_modes_restore_real_records_without_running_jobs() {
+fn file_key_restores_real_records_without_running_jobs() {
     let Ok(image) = std::env::var("VANE_TEST_BACKUP_IMAGE") else {
         return;
     };
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/backup.py");
-    let hex = format!("hex:{}", "42".repeat(32));
-    for spec in ["", hex.as_str(), "drill passphrase"] {
-        let dir = tempdir().unwrap();
-        let project = Project {
-            dir: dir.path(),
-            name: format!("vane-test-{}", Uuid::now_v7().simple()),
-            spec,
-        };
-        success(
-            project
-                .compose()
-                .args(["up", "-d", "--wait", "--wait-timeout", "90"]),
-        );
-        let key = if spec.is_empty() {
-            MasterKey::from_high_entropy(project.key_bytes("/data/master.key").try_into().unwrap())
-        } else if let Some(bytes) = parse_high_entropy(spec).unwrap() {
-            MasterKey::from_high_entropy(bytes)
-        } else {
-            MasterKey::from_passphrase(
-                spec,
-                &project.key_bytes("/data/master.salt").try_into().unwrap(),
-                Argon2Params::default(),
-            )
-            .unwrap()
-        };
-        seed(&project, &key, true);
-        seed_settings_and_identity(&project);
-        seed_policies(&project, &key);
-        seed_library_requests(&project, true);
-        seed_subtree_reviews(&project);
-        cleanup::seed(&project);
-        success(project.compose().args(["cp", "vane:/data", "snapshot"]));
-        let mode = if spec.is_empty() {
-            "file"
-        } else if spec.starts_with("hex:") {
-            "env"
-        } else {
-            "passphrase"
-        };
-        let backup = String::from_utf8(success(project.command(script).args([
-            "create",
-            "backups",
-            "--data-snapshot",
-            "snapshot",
-            "--key-mode",
-            mode,
-        ])))
-        .unwrap();
-        let bundle = dir.path().join(backup.trim());
-        let manifest_path = bundle.join("manifest.json");
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-        for table in ["account_event_sources", "task_event_jobs", "task_prewarm"] {
-            assert_eq!(manifest["inventory"][table], 1, "{table}");
-        }
-        assert_eq!(
-            manifest["inventory"]["application_settings"]["open115_app_id"],
-            "18446744073709551615"
-        );
-        assert!(
-            manifest["inventory"]["application_settings"]["notifications"]
-                .as_str()
-                .unwrap()
-                .starts_with("sealed:1:")
-        );
-        assert!(
-            !manifest.to_string().contains("PRIVATE")
-                && !manifest.to_string().contains("private-recipient")
-        );
-        let run = || {
-            let mut cmd = project.command(script);
-            cmd.arg("drill").arg(&bundle).args(["--image", &image]);
-            cmd
-        };
-        assert_eq!(manifest["inventory"]["account_115_identities"], 1);
-        assert_eq!(manifest["inventory"]["library_retries"], 1);
-        assert_eq!(manifest["inventory"]["cleanup_observations"], 6);
-        assert_eq!(manifest["inventory"]["observations"]["library_missing"], 2);
-        let report = String::from_utf8(success(&mut run())).unwrap();
-        assert!(
-            report.contains("1 accounts, 1 media servers")
-                && report.contains("1 event sources")
-                && report.contains("1 notification settings")
-                && report.contains("1 event jobs")
-                && report.contains("1 prewarm records")
-                && report.contains("1 tasks")
-                && report.contains("'PENDING': 1"),
-            "{report}"
-        );
-        project.verify_prewarm_backup(&bundle);
-        if spec == "drill passphrase" {
-            for table in [
-                "account_event_sources",
-                "task_event_jobs",
-                "task_prewarm",
-                "cleanup_observations",
-            ] {
-                let mut altered = manifest.clone();
-                altered["inventory"][table] = serde_json::json!(0);
-                std::fs::write(&manifest_path, serde_json::to_vec(&altered).unwrap()).unwrap();
-                let mismatch = run().output().unwrap();
-                assert!(!mismatch.status.success(), "{table}");
-                assert!(String::from_utf8_lossy(&mismatch.stderr).contains("record counts differ"));
-            }
-            std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-            let wrong = run()
-                .env("VANE_MASTER_KEY", "wrong test passphrase")
-                .output()
-                .unwrap();
-            assert!(!wrong.status.success());
-            let error = String::from_utf8_lossy(&wrong.stderr);
-            assert!(error.contains("master key check failed"));
-            assert!(!error.contains("drill-refresh") && !error.contains("wrong test passphrase"));
-            std::fs::write(bundle.join("vane.dump"), b"damaged test archive").unwrap();
-            let damaged = run().output().unwrap();
-            assert!(!damaged.status.success());
-            assert!(String::from_utf8_lossy(&damaged.stderr).contains("checksum mismatch"));
-        }
+    let dir = tempdir().unwrap();
+    let project = Project {
+        dir: dir.path(),
+        name: format!("vane-test-{}", Uuid::now_v7().simple()),
+    };
+    success(
+        project
+            .compose()
+            .args(["up", "-d", "--wait", "--wait-timeout", "90"]),
+    );
+    let key =
+        MasterKey::from_high_entropy(project.key_bytes("/data/master.key").try_into().unwrap());
+    seed(&project, &key, true);
+    seed_settings_and_identity(&project);
+    seed_policies(&project, &key);
+    seed_library_requests(&project, true);
+    seed_subtree_reviews(&project);
+    cleanup::seed(&project);
+    success(project.compose().args(["cp", "vane:/data", "snapshot"]));
+    let backup = String::from_utf8(success(project.command(script).args([
+        "create",
+        "backups",
+        "--data-snapshot",
+        "snapshot",
+    ])))
+    .unwrap();
+    let bundle = dir.path().join(backup.trim());
+    let manifest_path = bundle.join("manifest.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    for table in ["account_event_sources", "task_event_jobs", "task_prewarm"] {
+        assert_eq!(manifest["inventory"][table], 1, "{table}");
     }
+    assert_eq!(
+        manifest["inventory"]["application_settings"]["open115_app_id"],
+        "18446744073709551615"
+    );
+    assert!(
+        manifest["inventory"]["application_settings"]["notifications"]
+            .as_str()
+            .unwrap()
+            .starts_with("sealed:1:")
+    );
+    assert!(
+        !manifest.to_string().contains("PRIVATE")
+            && !manifest.to_string().contains("private-recipient")
+    );
+    let run = || {
+        let mut cmd = project.command(script);
+        cmd.arg("drill").arg(&bundle).args(["--image", &image]);
+        cmd
+    };
+    assert_eq!(manifest["inventory"]["account_115_identities"], 1);
+    assert_eq!(manifest["inventory"]["library_retries"], 1);
+    assert_eq!(manifest["inventory"]["cleanup_observations"], 6);
+    assert_eq!(manifest["inventory"]["observations"]["library_missing"], 2);
+    let report = String::from_utf8(success(&mut run())).unwrap();
+    assert!(
+        report.contains("1 accounts, 1 media servers")
+            && report.contains("1 event sources")
+            && report.contains("1 notification settings")
+            && report.contains("1 event jobs")
+            && report.contains("1 prewarm records")
+            && report.contains("1 tasks")
+            && report.contains("'PENDING': 1"),
+        "{report}"
+    );
+    project.verify_prewarm_backup(&bundle);
+    for table in [
+        "account_event_sources",
+        "task_event_jobs",
+        "task_prewarm",
+        "cleanup_observations",
+    ] {
+        let mut altered = manifest.clone();
+        altered["inventory"][table] = serde_json::json!(0);
+        std::fs::write(&manifest_path, serde_json::to_vec(&altered).unwrap()).unwrap();
+        let mismatch = run().output().unwrap();
+        assert!(!mismatch.status.success(), "{table}");
+        assert!(String::from_utf8_lossy(&mismatch.stderr).contains("record counts differ"));
+    }
+    std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    std::fs::write(bundle.join("vane.dump"), b"damaged test archive").unwrap();
+    let damaged = run().output().unwrap();
+    assert!(!damaged.status.success());
+    assert!(String::from_utf8_lossy(&damaged.stderr).contains("checksum mismatch"));
 }
 
 fn seed_library_requests(project: &Project, with_retry: bool) {

@@ -354,8 +354,8 @@ function Reference() {
     ],
     [
       "停写备份",
-      <>仅适用于独立 PostgreSQL 服务。先停止所有写入者，准备与数据库配套的独立 /data 快照，保持停写至备份结束。以下示例适用于文件密钥，使用环境密钥或口令时请改用 env 或 passphrase 并另存密钥材料。
-        <code className="mt-2 block font-mono text-ink">python3 deploy/backup.py create /私有备份目录 --data-snapshot /独立快照目录 --key-mode file</code>
+      <>仅适用于独立 PostgreSQL 服务。先停止所有写入者，准备与数据库配套的独立 /data 快照，保持停写至备份结束。快照必须包含自动生成的 master.key，请妥善保管整套备份。
+        <code className="mt-2 block font-mono text-ink">python3 deploy/backup.py create /私有备份目录 --data-snapshot /独立快照目录</code>
       </>,
     ],
     [

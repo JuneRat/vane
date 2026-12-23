@@ -24,7 +24,6 @@ services:
       # Base URL written into every .strm; must be reachable from the Emby/Jellyfin containers.
       VANE_INTERNAL_BASE: ${VANE_INTERNAL_BASE:?set VANE_INTERNAL_BASE in .env}
       # Optional; when unset the data dir key file (generated on first start) is used.
-      VANE_MASTER_KEY: ${VANE_MASTER_KEY:-}
       VANE_METRICS_UNAUTHENTICATED: ${VANE_METRICS_UNAUTHENTICATED:-false}
       VANE_ALERT_WEBHOOK_URL: ${VANE_ALERT_WEBHOOK_URL:-}
       VANE_ALERT_FORMAT: ${VANE_ALERT_FORMAT:-webhook}

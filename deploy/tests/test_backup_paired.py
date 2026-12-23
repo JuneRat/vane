@@ -45,48 +45,46 @@ class PairedBackupTests(unittest.TestCase):
                         backup.drill(bundle, "fixture")
 
     def test_create_preserves_the_complete_snapshot_without_inspecting_a_live_core(self):
-        for mode in ["file", "env", "passphrase"]:
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
-                source = Path(directory) / "source"
-                source.mkdir()
-                (source / "nested").mkdir(mode=0o700)
-                for name, content in [("admin.phc", b"argon2-fixture"), ("empty.dat", b"")]:
-                    file = source / "nested" / name
-                    file.write_bytes(content)
-                    file.chmod(0o600)
-                if mode in backup.KEY_FILES:
-                    name, length = backup.KEY_FILES[mode]
-                    (source / name).write_bytes(b"k" * length)
-                    (source / name).chmod(0o600)
-
-                def dump(archive):
-                    archive.write_bytes(b"fixture database snapshot")
-                    return {"migrations": dict.fromkeys(backup.SCHEMA_VERSIONS, "fixture"), "recovery": []}
-
-                output = io.StringIO()
-                with patch.object(backup, "dump_snapshot", dump), patch.object(backup.sp, "check_output", side_effect=AssertionError("must not inspect live core")), contextlib.redirect_stdout(output):
-                    backup.create(Path(directory) / "backups", source, mode)
-                bundle = Path(output.getvalue().strip())
-                manifest = json.loads((bundle / "manifest.json").read_text())
-                self.assertEqual(manifest["format"], 3)
-                self.assertEqual(manifest["key_mode"], mode)
-                self.assertEqual(manifest["inventory"]["recovery"], [])
-                with backup.Snapshot(source) as original, backup.Snapshot(bundle / "data") as copied:
-                    self.assertEqual(original.inspect(), copied.inspect())
-                    copied.verify(manifest["data_snapshot"]["entries"])
-                self.assertFalse((bundle / "manifest.tmp").exists())
-
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"
+            source.mkdir()
+            (source / "nested").mkdir(mode=0o700)
+            for name, content in [("admin.phc", b"argon2-fixture"), ("empty.dat", b"")]:
+                file = source / "nested" / name
+                file.write_bytes(content)
+                file.chmod(0o600)
+            (source / "master.key").write_bytes(b"k" * 32)
+            (source / "master.key").chmod(0o600)
+            def dump(archive):
+                archive.write_bytes(b"fixture database snapshot")
+                return {"migrations": dict.fromkeys(backup.SCHEMA_VERSIONS, "fixture"), "recovery": []}
+            output = io.StringIO()
+            with patch.object(backup, "dump_snapshot", dump), patch.object(backup.sp, "check_output", side_effect=AssertionError("must not inspect live core")), contextlib.redirect_stdout(output):
+                backup.create(Path(directory) / "backups", source)
+            bundle = Path(output.getvalue().strip())
+            manifest = json.loads((bundle / "manifest.json").read_text())
+            self.assertEqual(manifest["format"], 3)
+            self.assertEqual(manifest["key_mode"], "file")
+            for unsupported in ("env", "passphrase"):
+                (bundle / "manifest.json").write_text(json.dumps(dict(manifest, key_mode=unsupported)))
+                with patch.object(backup.sp, "check_output", side_effect=AssertionError("no Docker")):
+                    with self.assertRaisesRegex(ValueError, "file-key"):
+                        backup.drill(bundle, "fixture")
+            self.assertEqual(manifest["inventory"]["recovery"], [])
+            with backup.Snapshot(source) as original, backup.Snapshot(bundle / "data") as copied:
+                self.assertEqual(original.inspect(), copied.inspect())
+                copied.verify(manifest["data_snapshot"]["entries"])
+            self.assertFalse((bundle / "manifest.tmp").exists())
     def test_invalid_snapshot_options_fail_before_creating_any_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source"
             source.mkdir()
             parent = Path(directory) / "not-created"
-            for snapshot, mode in [(source, None), (source, "bad"), (None, "file")]:
-                with self.assertRaises(ValueError):
-                    backup.create(parent, snapshot, mode)
-                self.assertFalse(parent.exists())
+            with self.assertRaises(ValueError):
+                backup.create(parent, None)
+            self.assertFalse(parent.exists())
             with self.assertRaisesRegex(ValueError, "outside"):
-                backup.create(source / "must-not-create", source, "file")
+                backup.create(source / "must-not-create", source)
             self.assertEqual(list(source.iterdir()), [])
 
     def test_drill_requires_exact_inventory_and_snapshot_before_readonly_verification(self):
@@ -95,6 +93,7 @@ class PairedBackupTests(unittest.TestCase):
                 bundle = Path(directory)
                 keys = bundle / "data"
                 keys.mkdir()
+                (keys / "master.key").write_bytes(b"k" * 32)
                 file = keys / "retained"
                 file.write_bytes(b"retained encrypted record")
                 archive = bundle / "vane.dump"
@@ -107,7 +106,7 @@ class PairedBackupTests(unittest.TestCase):
                 inventory = dict(base, **values)
                 if failure == "omitted-recovery":
                     del inventory["recovery"]
-                manifest = {"format": 3, "key_mode": "env", "inventory": inventory,
+                manifest = {"format": 3, "key_mode": "file", "inventory": inventory,
                             "dump_sha256": backup.checksum(archive), "recovery_preparation_required": True,
                             "data_snapshot": {"entries": entries}}
                 (bundle / "manifest.json").write_text(json.dumps(manifest))
@@ -133,12 +132,13 @@ class PairedBackupTests(unittest.TestCase):
                     commands.append(command)
                     if "verify-restore" in command:
                         self.assertIn(str(keys) + ":/data:ro", command)
+                        self.assertNotIn("VANE_MASTER_KEY", command)
                         self.assertEqual(command[command.index("--network") + 1], "container:isolated-paired-fixture")
                         if failure == "changed-after-verify":
                             file.write_bytes(b"changed after verifier")
                     return subprocess.CompletedProcess(command, 0)
 
-                with patch.object(backup, "recovery_env", return_value={}), patch.object(backup.sp, "check_output", output), patch.object(backup.sp, "run", run), contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(backup.sp, "check_output", output), patch.object(backup.sp, "run", run), contextlib.redirect_stdout(io.StringIO()):
                     if failure is None:
                         backup.drill(bundle, "fixed-fixture-image")
                     else:
@@ -157,7 +157,7 @@ class PairedBackupTests(unittest.TestCase):
             (source / "unmanaged").write_bytes(b"keep original")
             parent = Path(directory) / "backups"
             with self.assertRaisesRegex(ValueError, "required key"):
-                backup.create(parent, source, "file")
+                backup.create(parent, source)
             bundles = list(parent.iterdir())
             self.assertEqual(len(bundles), 1)
             self.assertFalse((bundles[0] / "manifest.json").exists())
@@ -180,7 +180,7 @@ class PairedBackupTests(unittest.TestCase):
             parent = Path(directory) / "backups"
             with patch.object(backup, "dump_snapshot", failed_dump):
                 with self.assertRaisesRegex(ValueError, "dump failure"):
-                    backup.create(parent, source, "file")
+                    backup.create(parent, source)
             bundle, = parent.iterdir()
             self.assertEqual(foreign.read_bytes(), b"keep foreign")
             self.assertEqual((bundle / "foreign-file").read_bytes(), b"keep injected")

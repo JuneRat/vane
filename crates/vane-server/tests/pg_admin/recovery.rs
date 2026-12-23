@@ -609,3 +609,42 @@ async fn routine_maintenance_pause_and_resume_preserve_root_identities_missing_a
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn bound_database_never_generates_a_replacement_master_key() {
+    with_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let open115 = fx.app.open115.clone();
+        fx.app.shutdown(Duration::from_secs(2)).await;
+        drop(fx);
+        let dir = tempfile::tempdir().unwrap();
+        let env = test_env(dir.path(), pool.connect_options().to_url_lossy().as_str());
+        let cfg =
+            vane_core::config::StaticConfig::load_with(&Default::default(), &env, &[]).unwrap();
+        let result = vane_server::App::bootstrap_with(
+            cfg,
+            vane_server::ReloadSource {
+                cli: Default::default(),
+                env: Box::new(env),
+                default_paths: vec![],
+            },
+            vane_server::BootstrapDeps {
+                open115,
+                storage_overrides: vec![],
+                events: None,
+                combined_auth: None,
+                browser_sessions: None,
+            },
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(vane_server::BootError::Crypto(
+                vane_core::crypto::CryptoError::MissingKey
+            ))
+        ));
+        assert!(!dir.path().join("master.key").exists());
+    })
+    .await;
+}

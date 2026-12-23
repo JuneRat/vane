@@ -2,7 +2,6 @@
 """Back up a running Vane Compose deployment and rehearse recovery in isolation."""
 import argparse
 import datetime
-import getpass
 import hashlib
 import json
 import os
@@ -44,7 +43,6 @@ RECOVERY_INVENTORY = "SELECT COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM recove
 CRON_INVENTORY = "SELECT count(*) FROM library_cron_cursors"
 EVENT_REQUEST_INVENTORY = "SELECT jsonb_build_object('requests',(SELECT count(*) FROM library_requests WHERE source='event_batch'),'claims',(SELECT count(*) FROM task_event_jobs WHERE library_request_id IS NOT NULL))"
 RETRY_INVENTORY = "SELECT count(*) FROM library_request_retries"
-KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
 MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
 SETTINGS_INVENTORY = "SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) FROM public.application_settings"
@@ -116,32 +114,31 @@ def dump_snapshot(archive, pg=PG):
     return inventory
 
 
-def create(parent, data_snapshot=None, key_mode=None, *, external=False):
+def require_master_key(entries):
+    if not any(e["path"] == "master.key" and e["kind"] == "file" and e["size"] == "32" for e in entries):
+        raise ValueError("data snapshot lacks the required key file (32-byte master.key)")
+
+
+def create(parent, data_snapshot=None, *, external=False):
     if data_snapshot is None:
         raise ValueError("an explicit quiescent data snapshot is required")
-    if key_mode not in ("file", "env", "passphrase"):
-        raise ValueError("an explicit key mode is required with a data snapshot")
     with Snapshot(data_snapshot) as snapshot:
         if os.path.commonpath([snapshot.path.resolve(), parent.resolve()]) == str(snapshot.path.resolve()):
             raise ValueError("backup parent must be outside the data snapshot")
-        return create_bundle(parent, snapshot, key_mode, external=external)
+        return create_bundle(parent, snapshot, external=external)
 
 
-def create_bundle(parent, snapshot, key_mode, *, external=False):
+def create_bundle(parent, snapshot, *, external=False):
     parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     bundle = Path(tempfile.mkdtemp(prefix=f"vane-backup-{stamp}-", dir=parent))
     try:
         keys = bundle / "data"
         entries = snapshot.copy(keys)
-        mode = key_mode
-        if mode in KEY_FILES:
-            name, length = KEY_FILES[mode]
-            if not any(e["path"] == name and e["kind"] == "file" and e["size"] == str(length) for e in entries):
-                raise ValueError("data snapshot lacks the required key or salt file")
+        require_master_key(entries)
         archive = bundle / "vane.dump"
         inventory = dump_snapshot(archive, EXTERNAL_PG) if external else dump_snapshot(archive)
-        manifest = {"format": 3, "key_mode": mode, "inventory": inventory,
+        manifest = {"format": 3, "key_mode": "file", "inventory": inventory,
                     "recovery_preparation_required": True,
                     "dump_sha256": checksum(archive)}
         snapshot.inspect()
@@ -170,29 +167,7 @@ def create_bundle(parent, snapshot, key_mode, *, external=False):
         # prove that every child still belongs to us after a concurrent change.
         print(f"Incomplete backup retained at {bundle}", file=sys.stderr)
         raise
-    if mode != "file":
-        print("Keep the original VANE_MASTER_KEY separately for recovery.", file=sys.stderr)
     print(bundle)
-
-
-def recovery_env(mode, keys):
-    env = os.environ.copy()
-    if mode == "file":
-        env.pop("VANE_MASTER_KEY", None)
-    elif mode in ("env", "passphrase"):
-        spec = env.get("VANE_MASTER_KEY")
-        if not spec and sys.stdin.isatty():
-            spec = getpass.getpass("Original VANE_MASTER_KEY: ")
-        if not spec or spec.startswith(("hex:", "base64:")) != (mode == "env"):
-            raise ValueError("supply the original VANE_MASTER_KEY matching the backup mode")
-        env["VANE_MASTER_KEY"] = spec
-    else:
-        raise ValueError("unknown key mode")
-    if mode in KEY_FILES:
-        name, length = KEY_FILES[mode]
-        if (keys / name).stat().st_size != length:
-            raise ValueError(f"invalid {name} length")
-    return env
 
 
 def drill(bundle, image):
@@ -217,8 +192,8 @@ def drill_bundle(bundle, image, stack):
     archive = bundle / "vane.dump"
     if not isinstance(manifest, dict) or type(manifest.get("format")) is not int or manifest["format"] != 3 or checksum(archive) != manifest.get("dump_sha256"):
         raise ValueError("backup format or archive checksum mismatch")
-    if manifest.get("key_mode") not in ("file", "env", "passphrase") or not isinstance(manifest.get("inventory"), dict) or not isinstance(manifest["inventory"].get("migrations"), dict):
-        raise ValueError("invalid backup key mode or inventory")
+    if manifest.get("key_mode") != "file" or not isinstance(manifest.get("inventory"), dict) or not isinstance(manifest["inventory"].get("migrations"), dict):
+        raise ValueError("file-key backup with valid inventory required")
     validate_schema(manifest["inventory"])
     if set(manifest) != {"format", "key_mode", "inventory", "recovery_preparation_required", "dump_sha256", "data_snapshot"} or manifest["recovery_preparation_required"] is not True:
         raise ValueError("invalid paired backup manifest")
@@ -227,7 +202,7 @@ def drill_bundle(bundle, image, stack):
     keys = (bundle / "data").absolute()
     snapshot = stack.enter_context(Snapshot(keys))
     snapshot.verify(manifest["data_snapshot"]["entries"])
-    env = recovery_env(manifest["key_mode"], keys)
+    require_master_key(manifest["data_snapshot"]["entries"])
     # Fresh anonymous volume, no published ports, no external route or production mounts.
     pg = sp.check_output(["docker", "create", "--network", "none", "--log-driver", "none",
                           "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:18-alpine"],
@@ -256,8 +231,8 @@ def drill_bundle(bundle, image, stack):
         sp.run(["docker", "run", "--rm", "--no-healthcheck", "--network", f"container:{pg}",
                 "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{keys}:/data:ro",
                 "-e", "VANE_DATABASE_URL=postgres://postgres@127.0.0.1/postgres",
-                "-e", "VANE_DATA_DIR=/data", "-e", "VANE_MASTER_KEY",
-                image, "verify-restore"], env=env, check=True)
+                "-e", "VANE_DATA_DIR=/data",
+                image, "verify-restore"], check=True)
         snapshot.verify(manifest["data_snapshot"]["entries"])
         print(f"Restore verified: migrations {', '.join(sorted(restored['migrations'], key=int))}, "
               f"{restored['sync_tasks']} tasks, {restored['account_event_sources']} event sources, "
@@ -274,14 +249,14 @@ def main():
     creation.add_argument("parent", type=Path)
     creation.add_argument("--external", action="store_true", help="use the external NAS template's pgtools client")
     creation.add_argument("--data-snapshot", type=Path, required=True, help="quiescent, independent /data snapshot; never stop or modify the source")
-    creation.add_argument("--key-mode", required=True, choices=("file", "env", "passphrase"), help="required with --data-snapshot; no live core inspection")
+
     restore = commands.add_parser("drill", help="verify a backup in a disposable PostgreSQL 18 instance")
     restore.add_argument("bundle", type=Path)
     restore.add_argument("--image", default="vane:local", help="Vane image containing verify-restore")
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == "create":
-        create(args.parent, args.data_snapshot, args.key_mode, external=args.external)
+        create(args.parent, args.data_snapshot, external=args.external)
     else:
         drill(args.bundle, args.image)
 

@@ -100,11 +100,13 @@
 
 ## 备份前提
 
-下列命令针对 NAS 单文件模板和默认文件密钥，需 Python 3.9+、Docker Compose、[backup.py](../deploy/backup.py) 及 [backup_data.py](../deploy/backup_data.py)。系统设置可下载离线步骤，网页不会操作 Docker。使用其他模板时须按实际服务和身份调整，单独迁移模式升级也要同步更新 `migrate`。
+下列命令针对 NAS 单文件模板，需 Python 3.9+、Docker Compose、[backup.py](../deploy/backup.py) 及 [backup_data.py](../deploy/backup_data.py)。系统设置可下载离线步骤，网页不会操作 Docker。使用其他模板时须按实际服务和身份调整，单独迁移模式升级也要同步更新 `migrate`。
 
 format 3 要求原版本、精确迁移历史、同一快照的 `vane.dump` 与凭据审计引用、完整独立的静止 `data/` 及 `manifest.json`。禁止只复制密钥。保留日志、未决副本与空目录。拒绝软硬链接、特殊文件、超过 16384 项或 64 层的目录树。媒体单独快照。
 
-`file` 保存快照中的 32 字节 `master.key`，`passphrase` 保存 16 字节 `master.salt`，原口令单独保管，`env` 的原 `hex:` / `base64:` 主密钥也单独保管。drill 使用原 `VANE_MASTER_KEY` 环境值或终端隐式输入口令，清单不保存环境密钥或口令。密钥模式由操作者明确指定，不能从停写快照推断在线配置。
+首次启动时，core/all 自动在数据目录生成 32 字节的 `master.key`，后续启动和恢复必须使用与数据库配对的原文件。已绑定数据库缺少文件时，服务停止启动。备份脚本从完整快照读取该文件，清单固定为 `key_mode=file`，演练只读挂载快照。请限制备份访问权限，拿到整套备份的人也能读取其中的凭据。
+
+源码开发版已移除 `VANE_MASTER_KEY`、TOML 的 `master_key`、启动参数 `--master-key` 和备份参数 `--key-mode`。旧环境密钥或口令实例请保留原版本、原配置和密钥材料，使用匹配的旧版工具恢复。没有自动转换流程。使用新版本重新部署时，另建空库和独立数据目录，重新授权。Web 管理密码仍单独保存哈希。
 
 ## 停服备份
 
@@ -121,7 +123,7 @@ docker compose cp vane:/data/. ./vane-data-snapshot
 默认部署使用独立的 postgres 服务。外部库在下列 `create` 后加 `--external`，工具通过模板里的临时 pgtools 客户端连接原库，使用同一导出快照读取清单并执行 pg_dump。两种模式都用临时 PostgreSQL 18 演练。
 
 ```sh
-bundle=$(python3 deploy/backup.py create ./backups --data-snapshot ./vane-data-snapshot --key-mode file)
+bundle=$(python3 deploy/backup.py create ./backups --data-snapshot ./vane-data-snapshot)
 python3 deploy/backup.py drill "$bundle" --image "$image"
 ```
 

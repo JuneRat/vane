@@ -68,7 +68,7 @@ pub(super) const MESSAGES: &[&str] = &[
     "manual sync run failed",
     "manual sync run finished",
     "marking the account REAUTH_REQUIRED failed",
-    "master key notice",
+    "generated master.key; back up the data directory",
     "master key ready",
     "materialising file failed",
     "media server api key cannot be decrypted with the running master key; its routes are disabled",

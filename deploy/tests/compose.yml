@@ -21,7 +21,6 @@ services:
       VANE_DATABASE_URL: postgres://fixture@postgres/source
       VANE_ADMIN_TOKEN: fixture
       VANE_INTERNAL_BASE: http://vane:10032
-      VANE_MASTER_KEY: ${VANE_MASTER_KEY:-}
     healthcheck:
       test: ["CMD", "vane", "healthcheck"]
       interval: 1s

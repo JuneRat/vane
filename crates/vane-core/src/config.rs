@@ -25,7 +25,6 @@ pub const ENV_CONFIG: &str = "VANE_CONFIG";
 pub const ENV_DATABASE_URL: &str = "VANE_DATABASE_URL";
 pub const ENV_DATA_DIR: &str = "VANE_DATA_DIR";
 pub const ENV_ADMIN_TOKEN: &str = "VANE_ADMIN_TOKEN";
-pub const ENV_MASTER_KEY: &str = "VANE_MASTER_KEY";
 pub const ENV_LOG_LEVEL: &str = "VANE_LOG_LEVEL";
 pub const ENV_PROXY_LISTEN: &str = "VANE_PROXY_LISTEN";
 pub const ENV_RESOLVER_LISTEN: &str = "VANE_RESOLVER_LISTEN";
@@ -169,14 +168,11 @@ pub struct ConfigLayer {
     pub resolver_enabled: Option<bool>,
     /// `VANE_DATABASE_URL` (redacted in `Debug`).
     pub database_url: Option<DatabaseUrl>,
-    /// Persistent data directory (master key / salt live here).
+    /// Persistent data directory containing `master.key`.
     pub data_dir: Option<PathBuf>,
     /// Admin API bearer token.
     #[serde(rename = "admin_token", deserialize_with = "de_secret")]
     pub admin_token: Option<SecretString>,
-    /// Raw `VANE_MASTER_KEY` specification; resolved by [`crate::crypto`].
-    #[serde(rename = "master_key", deserialize_with = "de_secret")]
-    pub master_key: Option<SecretString>,
     /// `trace|debug|info|warn|error`.
     pub log_level: Option<LogLevel>,
     /// `:8097` Emby/Jellyfin reverse-proxy listener.
@@ -254,6 +250,15 @@ impl ConfigLayer {
             key,
             reason: format!("{v:?} is not a valid value"),
         };
+        if env
+            .get("VANE_MASTER_KEY")
+            .is_some_and(|value| !value.is_empty())
+        {
+            return Err(ConfigError::EnvVar {
+                key: "VANE_MASTER_KEY",
+                reason: "unsupported; restore the matching data/master.key file".into(),
+            });
+        }
         let opt = |key: &'static str| env.get(key);
         // Booleans are strict: only `true` / `false` (any ASCII case) count, so
         // a typo can never silently read as `false`.
@@ -288,7 +293,6 @@ impl ConfigLayer {
             database_url: opt(ENV_DATABASE_URL).map(DatabaseUrl::new),
             data_dir: opt(ENV_DATA_DIR).map(PathBuf::from),
             admin_token: opt(ENV_ADMIN_TOKEN).map(SecretString::new),
-            master_key: opt(ENV_MASTER_KEY).map(SecretString::new),
             log_level: opt(ENV_LOG_LEVEL)
                 .map(|v| LogLevel::parse(&v).map_err(|_| invalid(ENV_LOG_LEVEL, &v)))
                 .transpose()?,
@@ -399,7 +403,6 @@ impl ConfigLayer {
             database_url,
             data_dir,
             admin_token,
-            master_key,
             log_level,
             proxy_listen,
             resolver_listen,
@@ -499,9 +502,6 @@ pub struct StaticConfig {
     pub data_dir: PathBuf,
     /// Admin API bearer token.
     pub admin_token: SecretString,
-    /// Raw master key spec (`hex:` / `base64:` / passphrase) if supplied; otherwise
-    /// the key file in `data_dir` is used.
-    pub master_key: Option<SecretString>,
     /// Log level.
     pub log_level: LogLevel,
     /// `:8097` reverse-proxy listener.
@@ -550,7 +550,6 @@ impl fmt::Display for StaticConfig {
             .field("config_file", &self.config_file)
             .field("data_dir", &self.data_dir)
             .field("admin_token", &self.admin_token)
-            .field("master_key", &self.master_key)
             .field("log_level", &self.log_level)
             .field("proxy_listen", &self.proxy_listen)
             .field("resolver_listen", &self.resolver_listen)
@@ -709,7 +708,6 @@ impl StaticConfig {
             database_url,
             data_dir,
             admin_token,
-            master_key: layer.master_key.filter(|k| !k.is_empty()),
             log_level: layer.log_level.unwrap_or_default(),
             proxy_listen: layer
                 .proxy_listen
@@ -1214,7 +1212,6 @@ trusted_proxy_hops = 2
         assert_eq!(cfg.proxy_listen, "0.0.0.0:9000".parse().unwrap());
         assert_eq!(cfg.trusted_proxy_hops, 2);
         assert_eq!(cfg.resolver_listen, "127.0.0.1:20000".parse().unwrap()); // default
-        assert!(cfg.master_key.is_none());
     }
 
     #[test]
@@ -1433,10 +1430,16 @@ trusted_proxy_hops = 2
     }
 
     #[test]
+    fn removed_master_key_setting_fails_without_echoing_the_value() {
+        let err =
+            ConfigLayer::from_env(&map(&[("VANE_MASTER_KEY", "private-fixture")])).unwrap_err();
+        assert!(!format!("{err:?} {err}").contains("private-fixture"));
+    }
+
+    #[test]
     fn secrets_never_leak_through_debug_or_display() {
         let env = map(&[
             (ENV_ADMIN_TOKEN, "s3cret-admin"),
-            (ENV_MASTER_KEY, "hex:abcd"),
             (ENV_DATA_DIR, "/data"),
             (ENV_INTERNAL_BASE, "http://vane:19798"),
             (ENV_DATABASE_URL, "postgres://u:p@h/db"),
@@ -1447,12 +1450,7 @@ trusted_proxy_hops = 2
         let cfg = StaticConfig::load_with(&ConfigLayer::default(), &env, &[]).unwrap();
         assert!(!format!("{cfg:?}").contains("s3cret-admin"));
         assert!(!format!("{cfg:?}").contains("wh-s3cret"));
-        assert!(!format!("{cfg}").contains("abcd"));
-        assert!(!format!("{cfg}").contains("wh-s3cret"));
-        assert_eq!(
-            cfg.master_key.as_ref().map(SecretString::expose),
-            Some("hex:abcd")
-        );
+        assert!(!format!("{cfg}").contains("s3cret-admin"));
     }
 
     #[test]
