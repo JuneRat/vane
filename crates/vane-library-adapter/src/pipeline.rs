@@ -287,6 +287,7 @@ pub(crate) struct RunCtx<'a> {
     pub pool: PgPool,
     pub task: SyncTask,
     pub account_id: AccountId,
+    pub user_id: vane_core::ids::UserIdentity,
     pub driver_kind: DriverKind,
     pub driver: Arc<dyn StorageDriver>,
     /// Quota class of this run's listings: full scans are P2, incremental
@@ -1442,6 +1443,8 @@ impl LibraryRuntime {
         let task_id = task.id();
         let driver_kind = driver.kind();
         let account_id = task.account_id();
+        let user_id =
+            vane_db::repos::account_auth::required_identity(&self.pool, account_id).await?;
         self.governor
             .configure_versioned(account_id, quota_revision, limits);
         // Capture before the read; an incident during it or an unconfirmed
@@ -1527,6 +1530,7 @@ impl LibraryRuntime {
             pool: self.pool.clone(),
             task,
             account_id,
+            user_id,
             driver_kind,
             driver,
             class: if directory_request.is_some() {

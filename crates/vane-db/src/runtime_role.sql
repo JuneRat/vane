@@ -41,5 +41,7 @@ BEGIN
     EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO %I', runtime);
     EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON public._sqlx_migrations FROM %I', runtime);
     EXECUTE format('REVOKE UPDATE, DELETE ON public.master_key_check FROM %I', runtime);
+    EXECUTE format('REVOKE UPDATE, DELETE ON public.account_115_identities FROM %I', runtime);
+    EXECUTE format('GRANT UPDATE(last_auth_session_id, updated_at) ON public.account_115_identities TO %I', runtime);
 END
 $vane$;

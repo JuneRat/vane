@@ -3,7 +3,7 @@
 //!
 //! Only rewrites regular files under verified `dirfd` (`O_NOFOLLOW`) handles
 //! whose on-disk bytes match the strong managed-STRM fingerprint (canonical
-//! URL or a historical alias base with the exact same `/p/{driver}/{play_key}.{ext}`
+//! URL or a historical alias base with the exact same `/p/{driver}/{user_id}/{play_key}.{ext}`
 //! tail). Foreign files, user edits, and symlinks are always preserved untouched.
 
 use std::sync::Arc;
@@ -292,6 +292,9 @@ impl LibraryRuntime {
 
         let fsync = task.fsync_files();
         let outcome = fsops::with_task_lock(guard, async {
+            let user_id =
+                vane_db::repos::account_auth::required_identity(&self.pool, task.account_id())
+                    .await?;
             let mut after = None;
             loop {
                 let page = media_files::catalog_page(
@@ -314,7 +317,9 @@ impl LibraryRuntime {
 
                 let mut batch = Vec::with_capacity(page.len());
                 for row in &page {
-                    if let Some(candidate) = candidate_for_row(row, target_base) {
+                    if row.account_id() == task.account_id()
+                        && let Some(candidate) = candidate_for_row(row, target_base, &user_id)
+                    {
                         batch.push(candidate);
                     }
                 }
@@ -374,7 +379,11 @@ impl LibraryRuntime {
     }
 }
 
-fn candidate_for_row(row: &MediaFile, target_base: &InternalBase) -> Option<FileCandidate> {
+fn candidate_for_row(
+    row: &MediaFile,
+    target_base: &InternalBase,
+    user_id: &vane_core::ids::UserIdentity,
+) -> Option<FileCandidate> {
     let local_rel_path = row.local_rel_path()?;
     let play_key = row.play_key()?;
     let remote_name = row
@@ -383,7 +392,7 @@ fn candidate_for_row(row: &MediaFile, target_base: &InternalBase) -> Option<File
         .next()
         .unwrap_or(row.remote_rel_path());
     let ext = strm::ext_from_remote_name(remote_name)?;
-    let expected = strm::build(target_base, row.driver_kind(), play_key, &ext);
+    let expected = strm::build(target_base, row.driver_kind(), user_id, play_key, &ext);
     Some(FileCandidate {
         local_rel_path: local_rel_path.to_owned(),
         expected,
@@ -466,6 +475,7 @@ mod tests {
             strm::build(
                 base,
                 DriverKind::Open115,
+                &vane_core::ids::UserIdentity::parse("42").unwrap(),
                 &PlayKey::new(key).unwrap(),
                 &Ext::new("mkv").unwrap(),
             )
@@ -559,6 +569,41 @@ mod tests {
             FileAction::Conflict
         ));
 
+        let changed = movies.join("changed.strm");
+        for unexpected in [
+            old_url.as_str().replace("/42/", "/43/"),
+            old_url.as_str().replace("/42/", "/"),
+            format!("{}\n", old_url.as_str()),
+        ] {
+            fs::write(&changed, old_url.as_bytes()).unwrap();
+            assert!(matches!(
+                process_one(
+                    root.file(),
+                    "Movies/changed.strm",
+                    &new_url,
+                    &bases,
+                    true,
+                    false
+                )
+                .unwrap(),
+                FileAction::Eligible
+            ));
+            fs::write(&changed, &unexpected).unwrap();
+            assert!(matches!(
+                process_one(
+                    root.file(),
+                    "Movies/changed.strm",
+                    &new_url,
+                    &bases,
+                    false,
+                    false
+                )
+                .unwrap(),
+                FileAction::Conflict
+            ));
+            assert_eq!(fs::read(&changed).unwrap(), unexpected.as_bytes());
+        }
+
         // Execute rewrites only the managed outdated STRM and leaves foreign/symlink/missing untouched.
         assert!(matches!(
             process_one(
@@ -611,6 +656,13 @@ mod tests {
         assert!(!movies.join("missing.strm").exists());
 
         // Re-running after migration is idempotent.
+        let modified = || {
+            fs::metadata(movies.join("old.strm"))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        let before = modified();
         assert!(matches!(
             process_one(
                 root.file(),
@@ -623,5 +675,6 @@ mod tests {
             .unwrap(),
             FileAction::AlreadyCurrent
         ));
+        assert_eq!(before, modified());
     }
 }

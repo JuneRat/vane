@@ -242,22 +242,36 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
     )
     .unwrap();
 
-    // Shared mode: two accounts own the key → refused, no link fetched.
-    let err = resolver
-        .resolve(ResolveRequest {
-            driver: DriverKind::Open115,
-            play_key: &PlayKey::new(&pk).unwrap(),
-            media_server_id: None,
-            allowed_tasks: None,
-            user_agent: "Lavf/61.7.100",
-            client_ip: None,
-            class: vane_core::enums::QuotaClass::Playback,
-        })
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&err, ResolveError::Ambiguous { accounts } if accounts.len() == 2),
-        "{err:?}"
+    let uid = |account: &Account| {
+        vane_core::ids::UserIdentity::parse(&account.id().as_uuid().as_u64_pair().1.to_string())
+            .unwrap()
+    };
+    let play_key = PlayKey::new(&pk).unwrap();
+    let shared = |user_id| ResolveRequest {
+        driver: DriverKind::Open115,
+        user_id,
+        play_key: &play_key,
+        media_server_id: None,
+        allowed_tasks: None,
+        user_agent: "Lavf/61.7.100",
+        client_ip: None,
+        class: vane_core::enums::QuotaClass::Playback,
+    };
+    for a in [&a1, &a2] {
+        assert!(
+            vane_db::repos::account_auth::bind_identity(&pool, a.id(), 1, uid(a).as_str())
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        resolver
+            .resolve(shared(
+                vane_core::ids::UserIdentity::parse("000000000000000").unwrap()
+            ))
+            .await
+            .unwrap_err(),
+        ResolveError::NotFound
     );
     assert!(driver.download_calls().is_empty());
 
@@ -281,6 +295,7 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
     let scoped = HashSet::from([t1]);
     let link = resolver
         .resolve(ResolveRequest {
+            user_id: uid(&a1),
             driver: DriverKind::Open115,
             play_key: &PlayKey::new(&pk).unwrap(),
             media_server_id: Some(server.id()),
@@ -293,6 +308,11 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
         .unwrap();
     assert_eq!(link.location, "https://cdn.example/pg.mkv");
     assert_eq!(driver.download_calls().len(), 1);
+
+    // Same key, UA and IP must share a cache only within one verified UID.
+    resolver.resolve(shared(uid(&a1))).await.unwrap();
+    resolver.resolve(shared(uid(&a2))).await.unwrap();
+    assert_eq!(driver.download_calls().len(), 2);
 
     // Directory writes land in account_quota_states / accounts.
     directory
@@ -308,6 +328,10 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
         .set_status(a1.id(), AccountStatus::ReauthRequired)
         .await
         .unwrap();
+    assert_eq!(
+        resolver.resolve(shared(uid(&a1))).await.unwrap_err(),
+        ResolveError::NotFound
+    );
     assert_eq!(
         directory.info(a1.id()).await.unwrap().status(),
         AccountStatus::ReauthRequired

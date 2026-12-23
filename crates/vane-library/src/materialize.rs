@@ -95,6 +95,7 @@ impl StagedFile {
 
 #[derive(Debug, Clone)]
 pub struct MaterializationPolicy {
+    pub user_id: vane_core::ids::UserIdentity,
     pub internal_base: InternalBase,
     pub internal_base_aliases: Vec<InternalBase>,
 }
@@ -864,6 +865,7 @@ fn strm_content<P: Ports>(
     Ok(strm::build(
         &ctx.policy.internal_base,
         ctx.driver_kind,
+        &ctx.policy.user_id,
         &key,
         &video_ext(&item.remote_rel_path)?,
     ))
@@ -885,6 +887,7 @@ pub fn fingerprint_for_row<E>(
         Ok(Fingerprint::Strm(strm::build(
             &policy.internal_base,
             row.driver_kind(),
+            &policy.user_id,
             row.play_key().ok_or_else(|| {
                 MaterializationError::Inconsistent("video without play_key".into())
             })?,

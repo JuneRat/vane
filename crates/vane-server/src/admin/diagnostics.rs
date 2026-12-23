@@ -315,6 +315,8 @@ pub(super) async fn run(
         }
         return Ok(Json(report));
     };
+    let uid =
+        vane_db::repos::account_auth::required_identity(&state.app.pool, task.account_id()).await?;
     let sample_path = sample.local_rel_path().unwrap_or_default();
     let root = state
         .app
@@ -334,7 +336,7 @@ pub(super) async fn run(
         .chain(cfg.internal_base_aliases.iter().cloned())
         .collect();
     let url = match content {
-        Ok(Ok(text)) if same_source(&bases, &text, &sample) => Some(text),
+        Ok(Ok(text)) if same_source(&uid, &bases, &text, &sample) => Some(text),
         _ => None,
     };
     report.add(
@@ -416,7 +418,7 @@ pub(super) async fn run(
                 let source = sources.iter().find(|s| {
                     s["Path"]
                         .as_str()
-                        .is_some_and(|p| same_source(&bases, p, &sample))
+                        .is_some_and(|p| same_source(&uid, &bases, p, &sample))
                 })?;
                 let source_id = source["Id"]
                     .as_str()
@@ -478,9 +480,18 @@ fn safe_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
-fn same_source(bases: &[vane_core::strm::InternalBase], value: &str, file: &MediaFile) -> bool {
-    vane_proxy::mapping::extract_managed(bases, value).is_some_and(|(driver, key, _)| {
-        driver == file.driver_kind() && file.play_key() == Some(&key)
+fn same_source(
+    uid: &vane_core::ids::UserIdentity,
+    bases: &[vane_core::strm::InternalBase],
+    value: &str,
+    file: &MediaFile,
+) -> bool {
+    vane_proxy::mapping::extract_managed(bases, value).is_some_and(|r| {
+        r.user_id == *uid
+            && r.driver == file.driver_kind()
+            && file.play_key() == Some(&r.play_key)
+            && vane_core::strm::ext_from_remote_name(file.remote_rel_path()).as_ref()
+                == Some(&r.ext)
     })
 }
 fn read_strm(root: &RootDir, rel: &str) -> std::io::Result<String> {

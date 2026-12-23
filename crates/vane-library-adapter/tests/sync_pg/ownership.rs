@@ -73,7 +73,7 @@ async fn current_ownership_guards_updates_and_moves() {
                 assert_eq!(report.stats.updated, 1, "{report:?}");
                 assert_eq!(
                     read(&dir.path().join(if moving { "B.strm" } else { "A.strm" })),
-                    strm_url("pcb", "mkv").as_bytes()
+                    strm_url(&t, "pcb", "mkv").as_bytes()
                 );
             } else {
                 assert_preserved(&path, kind);
@@ -96,7 +96,7 @@ async fn current_ownership_guards_updates_and_moves() {
                 }
                 // Restoring the registered bytes permits a later retry.
                 fs::remove_file(&path).unwrap();
-                fs::write(&path, strm_url("pca", "mkv").as_bytes()).unwrap();
+                fs::write(&path, strm_url(&t, "pca", "mkv").as_bytes()).unwrap();
                 let retry = run(&engine, &t).await;
                 assert_eq!(retry.stats.updated, 1, "{retry:?}");
             }

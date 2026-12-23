@@ -615,6 +615,7 @@ async fn snapshot(State(state): State<Arc<CoreSidecar>>, req: Request) -> Respon
 struct ResolveWire {
     version: u8,
     driver: String,
+    user_id: String,
     play_key: String,
     media_server_id: Option<uuid::Uuid>,
     allowed_tasks: Option<Vec<uuid::Uuid>>,
@@ -643,8 +644,9 @@ async fn resolve(
     auth: Option<Extension<NodeAuth>>,
     Json(wire): Json<ResolveWire>,
 ) -> Response {
-    let (Ok(driver), Ok(key), Ok(class)) = (
+    let (Ok(driver), Ok(user_id), Ok(key), Ok(class)) = (
         wire.driver.parse::<DriverKind>(),
+        vane_core::ids::UserIdentity::parse(&wire.user_id),
         PlayKey::new(&wire.play_key),
         wire.class.parse::<QuotaClass>(),
     ) else {
@@ -680,6 +682,7 @@ async fn resolve(
         .resolver
         .resolve(ResolveRequest {
             driver,
+            user_id,
             play_key: &key,
             media_server_id: wire.media_server_id.map(MediaServerId::from_uuid),
             allowed_tasks: tasks.as_ref(),
@@ -867,6 +870,7 @@ impl RemoteLinkResolver {
         let wire = ResolveWire {
             version: 2,
             driver: req.driver.as_str().into(),
+            user_id: req.user_id.as_str().into(),
             play_key: req.play_key.as_str().into(),
             media_server_id: req.media_server_id.map(|id| id.as_uuid()),
             allowed_tasks: req
@@ -1273,7 +1277,7 @@ mod tests {
             ("limited", 503, "rate_limited"),
             ("upstream", 502, "upstream"),
         ] {
-            let body = serde_json::json!({"version":2,"media_server_id":null,"driver":"115","play_key":key,"allowed_tasks":null,"user_agent":"private-user-agent","client_ip":null,"class":QuotaClass::Playback.as_str()});
+            let body = serde_json::json!({"version":2,"media_server_id":null,"driver":"115","user_id":"42","play_key":key,"allowed_tasks":null,"user_agent":"private-user-agent","client_ip":null,"class":QuotaClass::Playback.as_str()});
             let req = Request::builder()
                 .method("POST")
                 .uri("/internal/v1/proxy/resolve")

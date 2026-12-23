@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn oracle_response_parsing_is_strict_per_dialect() {
         use crate::ServerKind::{Emby, Jellyfin};
-        let ok = parse_lookup(Emby, r#"{"TotalRecordCount":1,"Items":[{"Id":"3279","Path":"/media/strm/影视/电影/VaneSpike (2026)/VaneSpike.strm","MediaSources":[{"Id":"mediasource_3277","Path":"http://vane.lan:19798/p/115/dtctprlmfkl4exiok.mkv"}]}]}"#.as_bytes()).unwrap();
+        let ok = parse_lookup(Emby, r#"{"TotalRecordCount":1,"Items":[{"Id":"3279","Path":"/media/strm/影视/电影/VaneSpike (2026)/VaneSpike.strm","MediaSources":[{"Id":"mediasource_3277","Path":"http://vane.lan:19798/p/115/42/dtctprlmfkl4exiok.mkv"}]}]}"#.as_bytes()).unwrap();
         assert!(ok.visible);
         assert_eq!(ok.sources.len(), 1);
         assert_eq!(ok.sources[0].id.as_deref(), Some("mediasource_3277"));
@@ -232,20 +232,20 @@ mod tests {
         // Jellyfin's single-item oracle: the bare object is the visible answer,
         // and only a non-empty string `Id` counts — `{"Id": null}` / `{"Id": ""}`
         // (a half-error body that still parses) and error bodies are not.
-        let jf = parse_lookup(Jellyfin, br#"{"Id":"73b0af66","Path":"/media/strm/vane-e2e/Movie (2024).strm","MediaSources":[{"Id":"73b0af66","Path":"http://vane.lan:19798/p/115/evl9ry.mkv"}]}"#).unwrap();
+        let jf = parse_lookup(Jellyfin, br#"{"Id":"73b0af66","Path":"/media/strm/vane-e2e/Movie (2024).strm","MediaSources":[{"Id":"73b0af66","Path":"http://vane.lan:19798/p/115/42/evl9ry.mkv"}]}"#).unwrap();
         assert!(
             jf.visible
                 && jf.sources.len() == 1
                 && jf.sources[0]
                     .path
                     .as_deref()
-                    .is_some_and(|p| p.ends_with("/p/115/evl9ry.mkv"))
+                    .is_some_and(|p| p.ends_with("/p/115/42/evl9ry.mkv"))
         );
         for body in [
             r#"{"Id":null,"Path":"/x.strm"}"#,
             r#"{"Id":"","Path":"/x.strm"}"#,
             r#"{"Id":42,"Path":"/x.strm"}"#,
-            r#"{"Path":"/x.strm","MediaSources":[{"Id":"ms1","Path":"/p/115/x.mkv"}]}"#,
+            r#"{"Path":"/x.strm","MediaSources":[{"Id":"ms1","Path":"/p/115/42/x.mkv"}]}"#,
             r#"{"error":"not found"}"#,
         ] {
             let lookup = parse_lookup(Jellyfin, body.as_bytes()).unwrap();

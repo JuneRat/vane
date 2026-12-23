@@ -140,7 +140,7 @@ async fn downurl(
 }
 fn item(s: &MockState, i: usize) -> Value {
     json!({"Id":i.to_string(),"Path":s.data.local_root.join(s.data.local(i,0)),
-        "MediaSources":[{"Id":format!("source-{i}"),"Path":format!("http://vane.lan:19798/p/115/{}.mkv",dataset::Dataset::key(i,0)),"MediaStreams":[]}]})
+        "MediaSources":[{"Id":format!("source-{i}"),"Path":format!("http://vane.lan:19798/p/115/42/{}.mkv",dataset::Dataset::key(i,0)),"MediaStreams":[]}]})
 }
 async fn items(
     State(s): State<MockState>,

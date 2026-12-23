@@ -86,6 +86,18 @@ const TOKEN: &str = "test-token";
 
 /// Device flow that is confirmed immediately and yields `AT-NEW`/`RT-NEW`.
 async fn mount_instant_flow(wire: &MockServer) {
+    mount_flow_for(wire, "12345").await;
+}
+
+async fn mount_flow_for(wire: &MockServer, uid: &str) {
+    Mock::given(method("GET"))
+        .and(path("/open/user/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state":true,"code":0,"data":{"user_id":uid}
+        })))
+        .with_priority(100)
+        .mount(wire)
+        .await;
     Mock::given(method("POST"))
         .and(path("/open/authDeviceCode"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -220,7 +232,7 @@ async fn fixture_with_clock(pool: &PgPool, clock: Arc<dyn vane_cloud::quota::Clo
 }
 
 impl Fixture {
-    /// For tests which need a persisted account without a device session or 115 identity.
+    /// For tests which need a persisted account without a device session.
     async fn insert_account(&self, name: &str) -> AccountId {
         let account = vane_cloud::account::Account::register(
             name,
@@ -231,6 +243,12 @@ impl Fixture {
         accounts::insert(&self.app.pool, &account, &self.app.key)
             .await
             .unwrap();
+        let uid = account.id().as_uuid().as_u64_pair().1.to_string();
+        assert!(
+            vane_db::repos::account_auth::bind_identity(&self.app.pool, account.id(), 1, &uid)
+                .await
+                .unwrap()
+        );
         account.id()
     }
 
@@ -507,6 +525,9 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
     // scanned → confirmed → tokens (two exchanges: create + re-authorize).
     let (fx, _wire) = fixture_with(&pool, |wire| {
         Box::pin(async move {
+            Mock::given(method("GET")).and(path("/open/user/info"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":true,"data":{"user_id":"00012345"}})))
+                .expect(2).mount(wire).await;
             Mock::given(method("POST"))
                 .and(path("/open/authDeviceCode"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -613,6 +634,7 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
         .unwrap();
     assert_eq!(creds.credentials().access_token().expose(), "AT-NEW");
     assert_eq!(creds.token_version(), 1);
+    assert_eq!(vane_db::repos::account_auth::required_identity(&pool, AccountId::from_uuid(id.parse().unwrap())).await.unwrap().as_str(), "00012345");
 
     // Re-authorization targets the same row: REAUTH_REQUIRED → ACTIVE, version 2.
     accounts::set_status(

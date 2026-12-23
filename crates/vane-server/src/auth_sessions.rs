@@ -17,7 +17,10 @@ use vane_cloud::{account::Account, credentials::Credentials};
 use vane_core::{crypto::MasterKey, enums::DriverKind, ids::AccountId};
 use vane_db::{
     DbError,
-    repos::accounts::{self, Reauth},
+    repos::{
+        account_auth::{self, Expected, Saved, Write},
+        accounts,
+    },
 };
 use vane_drivers::{
     DriverError, ErrorKind, Open115Driver, StorageDriver,
@@ -350,106 +353,67 @@ impl Poller {
                 return;
             }
         };
-        let state = match session.target_account_id {
-            Some(target) => {
-                use vane_db::repos::account_auth::{self, Expected, Saved, Write};
-                match account_auth::identity(&self.pool, target).await {
-                    Ok(Some(user)) => {
-                        let outcome = async {
-                            let actual = self
-                                .driver
-                                .probe(&creds)
-                                .await
-                                .map_err(|_| "无法验证 OpenAPI 身份，请稍后重试")?;
-                            if vane_cloud::account::verify_identity(&user, &actual.user_id).is_err()
-                            {
-                                return Err("扫码账号与原账号不一致，未保存凭据");
-                            }
-                            let expected = Expected {
-                                token_version: session.target_version.ok_or("原账号版本不可用")?,
-                                event_generation: None,
-                            };
-                            let saved = account_auth::save(
-                                &self.pool,
-                                &self.key,
-                                Write::Existing {
-                                    id: target,
-                                    credentials: &creds,
-                                    expected: &expected,
-                                },
-                                &user,
-                                None,
-                                Uuid::parse_str(id).map_err(|_| "授权会话无效")?,
-                            )
-                            .await
-                            .map_err(|_| "保存 OpenAPI 授权失败")?;
-                            if saved != Saved::Applied {
-                                return Err("账号已被其他操作修改，请重新授权");
-                            }
-                            Ok(())
-                        }
-                        .await;
-                        self.sessions.set_state(
-                            id,
-                            match outcome {
-                                Ok(()) => SessionState::Exchanged {
-                                    account_id: target.as_uuid(),
-                                },
-                                Err(error) => SessionState::Failed {
-                                    error: error.into(),
-                                },
-                            },
-                        );
-                        return;
-                    }
-                    Err(_) => {
-                        self.sessions.set_state(
-                            id,
-                            SessionState::Failed {
-                                error: "无法读取账号身份，请稍后重试".into(),
-                            },
-                        );
-                        return;
-                    }
-                    Ok(None) => {}
-                }
-                match accounts::reauthorize(&self.pool, target, &creds, &self.key).await {
-                    Ok(Reauth::Applied) => SessionState::Exchanged {
-                        account_id: target.as_uuid(),
+        let outcome = self.save_authorization(&session, &creds).await;
+        self.sessions.set_state(
+            id,
+            match outcome {
+                Ok(account_id) => SessionState::Exchanged {
+                    account_id: account_id.as_uuid(),
+                },
+                Err(error) => SessionState::Failed {
+                    error: error.to_owned(),
+                },
+            },
+        );
+    }
+
+    async fn save_authorization(
+        &self,
+        session: &Session,
+        creds: &Credentials,
+    ) -> Result<AccountId, &'static str> {
+        // Verify the newly issued credentials before opening a transaction.
+        let user = self
+            .driver
+            .probe(creds)
+            .await
+            .map_err(|_| "无法验证 OpenAPI 身份，请稍后重试")?
+            .user_id;
+        let sid = Uuid::parse_str(&session.id).map_err(|_| "授权会话无效")?;
+        let new;
+        let expected;
+        let (id, write) = match session.target_account_id {
+            Some(id) => {
+                expected = Expected {
+                    token_version: session.target_version.ok_or("原账号版本不可用")?,
+                    event_generation: None,
+                };
+                (
+                    id,
+                    Write::Existing {
+                        id,
+                        credentials: creds,
+                        expected: &expected,
                     },
-                    Ok(Reauth::NotFound) => SessionState::Failed {
-                        error: format!("account {target} vanished"),
-                    },
-                    Err(e) => SessionState::Failed {
-                        error: e.to_string(),
-                    },
-                }
+                )
             }
             None => {
-                let account =
-                    match Account::register(&session.account_name, DriverKind::Open115, creds) {
-                        Ok(a) => a,
-                        Err(e) => {
-                            self.sessions.set_state(
-                                id,
-                                SessionState::Failed {
-                                    error: e.to_string(),
-                                },
-                            );
-                            return;
-                        }
-                    };
-                match accounts::insert(&self.pool, &account, &self.key).await {
-                    Ok(_) => SessionState::Exchanged {
-                        account_id: account.id().as_uuid(),
-                    },
-                    Err(e) => SessionState::Failed {
-                        error: e.to_string(),
-                    },
-                }
+                new = Account::register(&session.account_name, DriverKind::Open115, creds.clone())
+                    .map_err(|_| "账号信息无效")?;
+                (new.id(), Write::New(&new))
             }
         };
-        tracing::info!(account = ?session.target_account_id, name = %session.account_name, "115 authorization complete");
-        self.sessions.set_state(id, state);
+        // Retry only the idempotent database write after a lost COMMIT reply.
+        let save = || account_auth::save(&self.pool, &self.key, write.clone(), &user, None, sid);
+        let saved = match save().await {
+            Ok(saved) => saved,
+            Err(_) => save().await.map_err(|_| "保存 OpenAPI 授权失败")?,
+        };
+        match saved {
+            Saved::Applied => Ok(id),
+            Saved::IdentityMismatch => Err("扫码账号与原账号不一致，未保存凭据"),
+            Saved::AlreadyRegistered => Err("此 115 账号已添加，请选择原账号更新授权"),
+            Saved::Stale => Err("账号已被其他操作修改，请重新授权"),
+        }
     }
 }

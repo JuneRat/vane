@@ -57,7 +57,10 @@ impl ManagedVideo {
         &self.local_path
     }
     pub fn matches_ref(&self, reference: &PlayRef) -> bool {
-        self.driver == reference.driver && self.play_key == reference.play_key
+        self.driver == reference.driver
+            && self.play_key == reference.play_key
+            && vane_core::strm::ext_from_remote_name(&self.remote_path).as_ref()
+                == Some(&reference.ext)
     }
 }
 

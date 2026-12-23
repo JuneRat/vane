@@ -1753,13 +1753,8 @@ async fn independent_strm_outputs_share_listing_and_isolate_failed_root() {
         let main =
             std::fs::read_to_string(format!("{}/library/Movie/Movie.strm", fx.root())).unwrap();
         let private = std::fs::read_to_string(format!("{dir}/Movie.strm")).unwrap();
-        assert_ne!(main, private);
-        assert!(
-            main.contains("vane_")
-                && private.contains("vane_")
-                && !main.contains("pcr1")
-                && !private.contains("pcr1")
-        );
+        assert_eq!(main, private);
+        assert!(main.ends_with("/p/115/12345/pcr1.mkv"));
         for file in ["Movie.nfo", "poster.jpg", "Movie.srt"] {
             assert_eq!(std::fs::read(format!("{dir}/{file}")).unwrap(), b"foreign");
         }
@@ -1772,35 +1767,25 @@ async fn independent_strm_outputs_share_listing_and_isolate_failed_root() {
         .unwrap();
         assert!(private.contains(&key));
         let key = vane_core::ids::PlayKey::new(&key).unwrap();
-        assert_eq!(
-            vane_db::repos::media_files::provider_key(&pool, file, &key)
-                .await
-                .unwrap()
-                .as_str(),
-            "pcr1"
-        );
-        assert!(
-            vane_db::repos::media_files::resolve_candidates(
-                &pool,
-                vane_core::enums::DriverKind::Open115,
-                &key,
-                Some(&[source])
-            )
+        assert_eq!(key.as_str(), "pcr1");
+        let identity = vane_db::repos::account_auth::required_identity(&pool, account)
             .await
-            .unwrap()
-            .is_empty()
-        );
+            .unwrap();
+        let hits = vane_db::repos::media_files::resolve_candidates(
+            &pool,
+            vane_core::enums::DriverKind::Open115,
+            &identity,
+            &key,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(hits.len(), 2);
         assert!(
-            vane_db::repos::media_files::resolve_candidates(
-                &pool,
-                vane_core::enums::DriverKind::Open115,
-                &key,
-                None
-            )
-            .await
-            .unwrap()
-            .is_empty()
+            hits.iter()
+                .any(|hit| hit.id == file && hit.task_id == child.as_uuid())
         );
+        assert!(hits.iter().any(|hit| hit.task_id == source.as_uuid()));
         let status: String = sqlx::query_scalar(
             "SELECT status FROM sync_runs WHERE source_run_id=$1 AND task_id=$2",
         )

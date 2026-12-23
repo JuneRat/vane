@@ -1223,22 +1223,43 @@ async fn resolve_candidates_fail_closed_across_accounts() {
     }
 
     let pk = PlayKey::new(&shared_key).unwrap();
-    // Shared :19798 mode → both accounts → ambiguous, never guessed.
-    let hits = media_files::resolve_candidates(&pool, DriverKind::Open115, &pk, None)
-        .await
-        .unwrap();
-    assert_eq!(hits.len(), 2);
-    match fail_closed_select(hits) {
-        ResolveOutcome::Ambiguous { accounts } => {
-            assert_eq!(accounts.len(), 2);
-            assert!(accounts.contains(&a1.id().as_uuid()) && accounts.contains(&a2.id().as_uuid()));
-        }
-        other => panic!("expected ambiguity, got {other:?}"),
+    let uid = |a: &Account| {
+        vane_core::ids::UserIdentity::parse(&a.id().as_uuid().as_u64_pair().1.to_string()).unwrap()
+    };
+    for (a, f) in [(&a1, &f1), (&a2, &f2)] {
+        assert!(
+            vane_db::repos::account_auth::bind_identity(&pool, a.id(), 1, uid(a).as_str())
+                .await
+                .unwrap()
+        );
+        let hits = media_files::resolve_candidates(&pool, DriverKind::Open115, &uid(a), &pk, None)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, f.id().as_uuid());
     }
-    // Scoped to task 1 (:8097 with an inferred task) → single, correct file.
-    let hits = media_files::resolve_candidates(&pool, DriverKind::Open115, &pk, Some(&[t1.id()]))
+    assert!(
+        media_files::resolve_candidates(
+            &pool,
+            DriverKind::Open115,
+            &uid(&a2),
+            &pk,
+            Some(&[t1.id()])
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .is_empty()
+    );
+    // Scoped to task 1 (:8097 with an inferred task) → single, correct file.
+    let hits = media_files::resolve_candidates(
+        &pool,
+        DriverKind::Open115,
+        &uid(&a1),
+        &pk,
+        Some(&[t1.id()]),
+    )
+    .await
+    .unwrap();
     match fail_closed_select(hits) {
         ResolveOutcome::Single(h) => assert_eq!(h.id, f1.id().as_uuid()),
         other => panic!("expected single hit, got {other:?}"),
@@ -1247,6 +1268,7 @@ async fn resolve_candidates_fail_closed_across_accounts() {
     let hits = media_files::resolve_candidates(
         &pool,
         DriverKind::Open115,
+        &uid(&a1),
         &pk,
         Some(&[TaskId::generate()]),
     )
@@ -1271,6 +1293,7 @@ async fn resolve_candidates_fail_closed_across_accounts() {
     .bind(DriverKind::Open115.as_str())
     .bind(pk.as_str())
     .bind(vec![t1.id().as_uuid()])
+    .bind(uid(&a1).as_str())
     .fetch_one(&mut *tx)
     .await
     .unwrap();
@@ -1286,6 +1309,7 @@ async fn resolve_candidates_fail_closed_across_accounts() {
     ))
     .bind(DriverKind::Open115.as_str())
     .bind(pk.as_str())
+    .bind(uid(&a1).as_str())
     .fetch_one(&mut *tx)
     .await
     .unwrap();
@@ -2300,7 +2324,7 @@ async fn current_baseline_and_schema_rejection_preserve_current_rows() {
         vane_db::verify_schema(&pool).await.unwrap();
         let account = account(&pool, &key()).await;
         let before = accounts::get(&pool, account.id()).await.unwrap().unwrap();
-        sqlx::query("UPDATE _sqlx_migrations SET version=40 WHERE version=2026121201")
+        sqlx::query("UPDATE _sqlx_migrations SET version=2026121201 WHERE version=2026122301")
             .execute(&pool)
             .await
             .unwrap();
@@ -2332,4 +2356,120 @@ async fn concurrent_migrate_on_empty_database_serializes_cleanly() {
         vane_db::verify_schema(&pool).await.unwrap();
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn concurrent_scans_pin_one_exact_uid_and_reject_stale_reauthorization() {
+    use vane_db::repos::account_auth::{self, Expected, Saved, Write};
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let uid = format!("{:032}", Uuid::now_v7().as_u128() % 10u128.pow(30));
+    let name = tag();
+    let register = || Account::register(&name, DriverKind::Open115, creds(&tag())).unwrap();
+    let (a, b) = (register(), register());
+    let save = |write, session| account_auth::save(&pool, &key, write, &uid, None, session);
+    let (s, t) = (Uuid::now_v7(), Uuid::now_v7());
+    let (left, right) = tokio::join!(save(Write::New(&a), s), save(Write::New(&b), t));
+    let (winner, session, loser) = match (left.unwrap(), right.unwrap()) {
+        (Saved::Applied, Saved::AlreadyRegistered) => (&a, s, &b),
+        (Saved::AlreadyRegistered, Saved::Applied) => (&b, t, &a),
+        result => panic!("unexpected registration result {result:?}"),
+    };
+    assert!(accounts::get(&pool, loser.id()).await.unwrap().is_none());
+    assert_eq!(
+        save(Write::New(winner), session).await.unwrap(),
+        Saved::Applied
+    );
+    let id = winner.id();
+    assert_eq!(
+        account_auth::required_identity(&pool, id)
+            .await
+            .unwrap()
+            .as_str(),
+        uid
+    );
+    let before = accounts::get(&pool, id).await.unwrap().unwrap();
+    let expected = Expected {
+        token_version: before.token_version,
+        event_generation: None,
+    };
+    let credentials = creds(&tag());
+    let update = Write::Existing {
+        id,
+        credentials: &credentials,
+        expected: &expected,
+    };
+    assert_eq!(
+        account_auth::save(&pool, &key, update.clone(), "1", None, Uuid::now_v7())
+            .await
+            .unwrap(),
+        Saved::IdentityMismatch
+    );
+    assert_eq!(
+        accounts::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .credentials_enc,
+        before.credentials_enc
+    );
+    assert_eq!(
+        save(update.clone(), Uuid::now_v7()).await.unwrap(),
+        Saved::Applied
+    );
+    assert_eq!(save(update, Uuid::now_v7()).await.unwrap(), Saved::Stale);
+    assert_eq!(
+        accounts::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .token_version,
+        before.token_version + 1
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn reject_foreign_or_dirty_database_without_initializing_or_repairing_history() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        sqlx::query("CREATE TABLE foreign_data AS SELECT 77 AS n")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(migrate(&pool).await, Err(DbError::NotDedicated)));
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(
+                "SELECT n FROM foreign_data WHERE to_regclass('public._sqlx_migrations') IS NULL"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            77
+        );
+    })
+    .await;
+    for mutation in [
+        "UPDATE _sqlx_migrations SET success=false",
+        "UPDATE _sqlx_migrations SET checksum='invalid'",
+    ] {
+        with_scratch_database(|pool| async move {
+            migrate(&pool).await.unwrap();
+            sqlx::query(mutation).execute(&pool).await.unwrap();
+            let history = || {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT row_to_json(m)::text FROM _sqlx_migrations m",
+                )
+                .fetch_all(&pool)
+            };
+            let before = history().await.unwrap();
+            assert!(migrate(&pool).await.is_err());
+            assert!(vane_db::verify_schema(&pool).await.is_err());
+            assert_eq!(before, history().await.unwrap());
+        })
+        .await;
+    }
 }

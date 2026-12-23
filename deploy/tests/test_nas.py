@@ -218,10 +218,10 @@ class NasInstall(unittest.TestCase):
                          "&& pid=$(grep -lx vane /proc/[0-9]*/comm | head -n1 | cut -d/ -f3) "
                          "&& test -n \"$pid\" && grep -q '^Uid:[[:space:]]*1000[[:space:]]' \"/proc/$pid/status\"")
             # Embedded /p/* on :10032 is routed without admin auth and returns resolver 404 (not 401/HTML).
-            p_status, p_head, _ = self.raw_request("GET", "/p/115/missingkey.mkv")
+            p_status, p_head, _ = self.raw_request("GET", "/p/115/42/missingkey.mkv")
             self.assertEqual(p_status, 404)
             self.assertIn("x-vane-error:", p_head.lower())
-            self.assertEqual(sql("SELECT to_regclass('output_play_keys')"), "output_play_keys")
+            self.assertEqual(sql("SELECT to_regclass('output_play_keys') IS NULL"), "t")
             logs = self.compose("logs", "vane")
             if attempt == 0:
                 match = re.search(r"VANE_SETUP_CODE\):\s*([0-9a-f]{24})", logs)

@@ -152,6 +152,7 @@ CREATE TABLE public.account_115_identities (
     last_auth_session_id uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT account_115_identities_user_id_key UNIQUE (user_id),
     CONSTRAINT account_115_identities_user_id_check CHECK (((user_id)::text ~ '^[0-9]{1,32}$'::text))
 );
 
@@ -602,14 +603,6 @@ CREATE TABLE public.organizer_task_claims (
     task_id uuid NOT NULL
 );
 
-CREATE TABLE public.output_play_keys (
-    alias text DEFAULT ('vane_'::text || replace((gen_random_uuid())::text, '-'::text, ''::text)) NOT NULL,
-    task_id uuid NOT NULL,
-    file_id text NOT NULL,
-    provider_key text NOT NULL,
-    CONSTRAINT output_play_keys_provider_key_check CHECK ((provider_key ~ '^[A-Za-z0-9_-]{1,128}$'::text))
-);
-
 CREATE TABLE public.pending_deletes (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -660,6 +653,7 @@ CREATE TABLE public.recovery_admission (
     held boolean DEFAULT false NOT NULL,
     prepared_at timestamp with time zone,
     admitted_at timestamp with time zone,
+    mode text NOT NULL DEFAULT 'maintenance' CONSTRAINT recovery_admission_mode_check CHECK (mode IN ('maintenance', 'recovery')),
     CONSTRAINT recovery_admission_singleton_check CHECK (singleton)
 );
 
@@ -709,6 +703,7 @@ CREATE TABLE public.sync_runs (
 );
 
 CREATE TABLE public.sync_tasks (
+    needs_output_catchup boolean NOT NULL DEFAULT false,
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -935,12 +930,6 @@ ALTER TABLE ONLY public.organizer_checks
 ALTER TABLE ONLY public.organizer_task_claims
     ADD CONSTRAINT organizer_task_claims_pkey PRIMARY KEY (execution_id, task_id);
 
-ALTER TABLE ONLY public.output_play_keys
-    ADD CONSTRAINT output_play_keys_pkey PRIMARY KEY (alias);
-
-ALTER TABLE ONLY public.output_play_keys
-    ADD CONSTRAINT output_play_keys_task_id_file_id_provider_key_key UNIQUE (task_id, file_id, provider_key);
-
 ALTER TABLE ONLY public.pending_deletes
     ADD CONSTRAINT pending_deletes_pkey PRIMARY KEY (id);
 
@@ -998,13 +987,17 @@ ALTER TABLE ONLY public.task_media_servers
 ALTER TABLE ONLY public.task_prewarm
     ADD CONSTRAINT task_prewarm_pkey PRIMARY KEY (task_id);
 
+CREATE INDEX sync_tasks_output_catchup_idx
+    ON public.sync_tasks USING btree (id)
+    WHERE (source_task_id IS NOT NULL AND enabled AND retired_at IS NULL AND needs_output_catchup);
+
 CREATE INDEX idx_media_files_task_play_key ON public.media_files USING btree (task_id, play_key) WHERE (play_key IS NOT NULL);
 
 CREATE INDEX idx_media_files_task_sha1_size ON public.media_files USING btree (task_id, sha1, size_bytes) WHERE (sha1 IS NOT NULL);
 
 CREATE INDEX idx_media_files_task_status ON public.media_files USING btree (task_id, status);
 
-CREATE INDEX idx_media_resolve_active ON public.media_files USING btree (driver_kind, play_key) INCLUDE (id, account_id, task_id, file_category, size_bytes) WHERE ((status)::text = 'ACTIVE'::text);
+CREATE INDEX idx_media_resolve_active ON public.media_files USING btree (account_id, driver_kind, play_key) INCLUDE (id, task_id, file_category, size_bytes) WHERE ((status)::text = 'ACTIVE'::text);
 
 CREATE INDEX library_clients_task_idx ON public.library_clients USING btree (task_id, id);
 
@@ -1243,9 +1236,6 @@ ALTER TABLE ONLY public.organizer_checks
 
 ALTER TABLE ONLY public.organizer_task_claims
     ADD CONSTRAINT organizer_task_claims_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.sync_tasks(id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.output_play_keys
-    ADD CONSTRAINT output_play_keys_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.sync_tasks(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.pending_deletes
     ADD CONSTRAINT pending_deletes_media_file_id_fkey FOREIGN KEY (media_file_id) REFERENCES public.media_files(id) ON DELETE CASCADE;

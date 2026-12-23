@@ -146,10 +146,15 @@ pub(super) async fn detail(
                     .open_task_root(task.id(), task.local_root().as_str())
                     .await;
                 let policy = app.engine.policy();
+                let identity =
+                    vane_db::repos::account_auth::required_identity(&app.pool, file.account_id())
+                        .await;
                 let (inspected, guard) = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let result = root.map_or(LocalFileState::Unavailable, |root| {
-                        inspect_local(&root, &file, &policy)
+                        identity.map_or(LocalFileState::Unavailable, |uid| {
+                            inspect_local(&root, &file, &policy, &uid)
+                        })
                     });
                     (result, guard)
                 })

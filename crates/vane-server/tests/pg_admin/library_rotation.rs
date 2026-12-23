@@ -247,7 +247,7 @@ async fn library_rotation_rejects_stale_exclusion_decisions_and_preserves_queued
 async fn library_rotation_interleaves_tasks_using_their_latest_attempt() {
     event_cases::with_event_database(|pool| async move {
         let (fx, first, _, _) = setup(&pool).await;
-        let other_account = create_account(&fx.app, "rotation-other").await;
+        let other_account = fx.insert_account("rotation-other").await;
         let (other, _) = create_task(&fx.app, other_account, format!("{}/other", fx.root()), None).await;
         let first_binding = set_exclusions(&fx, first, &[]).await;
         let (other_binding, _) = repo::binding(&pool, other.as_uuid(), vane_server::library::revision_for_test(&fx.app)).await.unwrap();

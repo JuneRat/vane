@@ -97,7 +97,7 @@ impl DbError {
         match self {
             Self::UnsupportedServer => "PG_VERSION: use PostgreSQL 15 or newer",
             Self::NotDedicated => {
-                "PG_TARGET: configure a dedicated empty database or the existing Vane database"
+                "PG_TARGET: use a dedicated empty database or an exact current Vane installation"
             }
             Self::InvalidRuntimeRole => ROLE_HINT,
             Self::MasterKeyMismatch => {

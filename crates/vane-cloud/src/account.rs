@@ -123,33 +123,8 @@ impl AccountInfo {
     }
 }
 
-/// Exact provider user identity. It remains a string even above integer precision.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserIdentity(String);
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum IdentityError {
-    #[error("provider user identity is invalid")]
-    Invalid,
-    #[error("provider user identity changed")]
-    Changed,
-}
-impl UserIdentity {
-    pub fn parse(value: &str) -> Result<Self, IdentityError> {
-        if value.is_empty() || value.len() > 32 || !value.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(IdentityError::Invalid);
-        }
-        Ok(Self(value.to_owned()))
-    }
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-    pub fn verify(&self, observed: &str) -> Result<(), IdentityError> {
-        if *self != Self::parse(observed)? {
-            return Err(IdentityError::Changed);
-        }
-        Ok(())
-    }
-}
+pub use vane_core::ids::{IdentityError, UserIdentity};
+
 /// Reauthorization must retain a previously pinned identity.
 pub fn verify_identity(expected: &str, observed: &str) -> Result<(), IdentityError> {
     UserIdentity::parse(expected)?.verify(observed)

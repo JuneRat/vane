@@ -122,7 +122,34 @@ impl FromStr for FileId {
     }
 }
 
-/// Opaque playback key (`/p/{driver}/{play_key}`): `^[A-Za-z0-9_-]{1,128}$`,
+/// Exact provider user identity. It remains a string even above integer precision.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UserIdentity(String);
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+pub enum IdentityError {
+    #[error("provider user identity is invalid")]
+    Invalid,
+    #[error("provider user identity changed")]
+    Changed,
+}
+impl UserIdentity {
+    pub fn parse(value: &str) -> Result<Self, IdentityError> {
+        if value.is_empty() || value.len() > 32 || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(IdentityError::Invalid);
+        }
+        Ok(Self(value.to_owned()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn verify(&self, observed: &str) -> Result<(), IdentityError> {
+        if *self != Self::parse(observed)? {
+            return Err(IdentityError::Changed);
+        }
+        Ok(())
+    }
+}
+/// Opaque playback key (`/p/{driver}/{user_id}/{play_key}`): `^[A-Za-z0-9_-]{1,128}$`,
 /// never containing a dot, slash or whitespace.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PlayKey(Box<str>);
@@ -157,7 +184,7 @@ impl FromStr for PlayKey {
     }
 }
 
-/// Lower-case source extension (`{ext}` in `/p/{driver}/{play_key}.{ext}`):
+/// Lower-case source extension (`{ext}` in `/p/{driver}/{user_id}/{play_key}.{ext}`):
 /// `^[a-z0-9]{1,8}$`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ext(Box<str>);
@@ -197,6 +224,9 @@ impl Default for Ext {
 #[must_use]
 pub fn is_play_key(s: &str) -> bool {
     !s.is_empty()
+        && !s.strip_prefix("vane_").is_some_and(|suffix| {
+            suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+        })
         && s.len() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')

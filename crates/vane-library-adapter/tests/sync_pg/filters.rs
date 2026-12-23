@@ -206,12 +206,12 @@ async fn excluded_crash_intents_resume_only_after_policy_reincludes_them() {
     };
     fs::write(
         dir.path().join("Writing.strm"),
-        strm_url("writing", "mkv").as_bytes(),
+        strm_url(&original, "writing", "mkv").as_bytes(),
     )
     .unwrap();
     fs::write(
         dir.path().join("Moved.strm"),
-        strm_url("moving", "mkv").as_bytes(),
+        strm_url(&original, "moving", "mkv").as_bytes(),
     )
     .unwrap();
     let writing = insert_intent(
@@ -276,7 +276,7 @@ async fn excluded_crash_intents_resume_only_after_policy_reincludes_them() {
         assert_eq!(current.pending_target_path(), None);
         assert_eq!(
             read(&dir.path().join(path)),
-            strm_url(expected.play_key().unwrap().as_str(), "mkv").as_bytes()
+            strm_url(&original, expected.play_key().unwrap().as_str(), "mkv").as_bytes()
         );
     }
 }

@@ -173,6 +173,9 @@ async fn account_profiles_are_authenticated_coalesced_cached_and_invalidated_by_
         let app = vane_server::App::bootstrap_with(cfg, vane_server::ReloadSource { cli: Default::default(), env: Box::new(env), default_paths: vec![] }, vane_server::BootstrapDeps {
             open115: Arc::new(Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap()), storage_overrides: vec![], events: None, combined_auth: None, browser_sessions: None,
         }).await.unwrap();
+        Mock::given(method("GET")).and(path("/open/user/info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"state":true,"data":{"user_id":"9223372036854775807"}})))
+            .up_to_n_times(1).mount(&wire).await;
         let id = create_account(&app, "profile-alias").await;
         let uri = format!("/api/v1/accounts/{id}/profile");
         Mock::given(method("GET")).and(path("/open/user/info"))
@@ -297,12 +300,14 @@ async fn nas_strm_migration_previews_rewrites_managed_files_and_preserves_foreig
         let old_url = vane_core::strm::build(
             &old_base,
             vane_core::enums::DriverKind::Open115,
+            &vane_core::ids::UserIdentity::parse("12345").unwrap(),
             &alpha_key,
             &mkv,
         );
         let new_url = vane_core::strm::build(
             &new_base,
             vane_core::enums::DriverKind::Open115,
+            &vane_core::ids::UserIdentity::parse("12345").unwrap(),
             &alpha_key,
             &mkv,
         );

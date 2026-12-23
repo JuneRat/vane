@@ -406,13 +406,13 @@ async fn passthrough(
                 let Some(path) = s.get("Path").and_then(serde_json::Value::as_str) else {
                     continue;
                 };
-                let Some((_, play_key, _)) = extract_managed(&cfg.internal_bases, path) else {
+                let Some(reference) = extract_managed(&cfg.internal_bases, path) else {
                     continue;
                 };
                 // The client asked how to play this item: mark it active so a
                 // transcode that follows on :19798 is promoted to P0.
-                state.playback().record(&play_key);
-                hint.get_or_insert(play_key);
+                state.playback().record(&reference.play_key);
+                hint.get_or_insert(reference.play_key);
                 // Jellyfin Web directly opens an Http source's Path, even
                 // when it names a Docker-only resolver. File protocol makes
                 // it construct /Videos/{id}/stream with Static=true, the
@@ -565,7 +565,16 @@ async fn intercept(
         let mut decision = slot.lock().await;
         match result {
             Ok(lookup) => {
-                let grant = Arc::new(authorized_item(&cfg, server, &lookup));
+                let Some(item_grant) = authorized_item(&cfg, server, &lookup) else {
+                    decision.apply(ticket, None);
+                    return note(
+                        plain(StatusCode::NOT_FOUND, "invalid managed source"),
+                        Action::Reject,
+                        "invalid_source",
+                        None,
+                    );
+                };
+                let grant = Arc::new(item_grant);
                 if !state
                     .auth_cache
                     .get(&auth_key)
@@ -727,6 +736,7 @@ async fn intercept(
         .resolver
         .resolve(ResolveRequest {
             driver: m.driver,
+            user_id: m.user_id.clone(),
             play_key: &m.play_key,
             media_server_id: Some(server.id),
             allowed_tasks: Some(&allowed),
@@ -1056,7 +1066,7 @@ fn authorized_item(
     cfg: &crate::ProxyConfig,
     server: &MediaServerRoute,
     lookup: &ItemLookup,
-) -> AuthorizedItem {
+) -> Option<AuthorizedItem> {
     let task = infer_task(server, lookup);
     let mut sources = std::collections::HashMap::new();
     let mut first: Option<ManagedSource> = None;
@@ -1064,14 +1074,21 @@ fn authorized_item(
         let Some(path) = src.path() else {
             continue;
         };
-        let managed = extract_managed(&cfg.internal_bases, path).map(|(driver, play_key, ext)| {
-            ManagedSource {
-                driver,
-                play_key,
-                ext,
-                task,
-                raw_url: path.to_owned(),
-            }
+        let reference = extract_managed(&cfg.internal_bases, path);
+        if reference.is_none()
+            && cfg.internal_bases.iter().any(|base| {
+                path.strip_prefix(base.as_str())
+                    .is_some_and(|tail| tail.starts_with("/p/"))
+            })
+        {
+            return None;
+        }
+        let managed = reference.map(|r| ManagedSource {
+            driver: r.driver,
+            user_id: r.user_id,
+            play_key: r.play_key,
+            ext: r.ext,
+            task,
         });
         if let Some(id) = src.id() {
             sources.insert(Some(id.to_owned()), managed.clone());
@@ -1081,7 +1098,7 @@ fn authorized_item(
         }
     }
     sources.insert(None, first);
-    AuthorizedItem { task, sources }
+    Some(AuthorizedItem { task, sources })
 }
 
 fn cors_preflight(headers: &HeaderMap) -> Response {

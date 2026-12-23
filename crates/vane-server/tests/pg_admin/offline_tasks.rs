@@ -60,7 +60,7 @@ async fn offline_tasks_validate_authorization_inputs_and_cache_each_account_vers
         assert_eq!(admin_call(app.clone(),"GET",&uri,Some(TOKEN),None).await,left);
         wire.verify().await; wire.reset().await;
         mount_instant_flow(&wire).await;
-        let other=create_account(&app,"offline-other").await;
+        let other=fx.insert_account("offline-other").await;
         wire.reset().await;
         Mock::given(path("/open/offline/get_task_list")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"state":true,"code":0,"data":{"page":1,"page_count":0,"count":0,"tasks":[]}}))).expect(1).mount(&wire).await;
         let isolated=admin_call(app.clone(),"GET",&format!("/api/v1/accounts/{other}/offline-tasks"),Some(TOKEN),None).await;

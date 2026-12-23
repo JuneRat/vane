@@ -55,6 +55,9 @@ pub(super) async fn run() -> Result<(), &'static str> {
         ai_naming_count,
     );
     for account in accounts {
+        vane_db::repos::account_auth::required_identity(&pool, AccountId::from_uuid(account.id))
+            .await
+            .map_err(|_| "account has no valid verified 115 identity")?;
         account
             .into_domain(&key)
             .map_err(|_| "account credential or record is invalid")?;

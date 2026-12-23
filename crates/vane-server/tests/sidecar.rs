@@ -289,6 +289,7 @@ async fn resolve_version_mismatch_never_retries_with_legacy_scope() {
     let key = PlayKey::new("fixture_key").unwrap();
     let result = remote
         .resolve(ResolveRequest {
+            user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
             driver: DriverKind::Open115,
             play_key: &key,
             media_server_id: Some(server),
@@ -481,6 +482,7 @@ async fn dedicated_auth_etag_validated_refresh_and_sanitized_errors() {
     );
     task.abort();
     let req = ResolveRequest {
+        user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
         driver: DriverKind::Open115,
         play_key: &f.key,
         media_server_id: None,
@@ -505,7 +507,7 @@ async fn both_dialects_direct_play_scope_transcode_and_cross_node_activity() {
         } else {
             ""
         };
-        let item = serde_json::json!({"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/sidecar_play_key.mkv"}]});
+        let item = serde_json::json!({"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/42/sidecar_play_key.mkv"}]});
         let (oracle, visible, hidden) = if kind == ServerKind::Emby {
             (
                 "/emby/Items",
@@ -586,7 +588,7 @@ async fn both_dialects_direct_play_scope_transcode_and_cross_node_activity() {
         pending.report(&remote).await.unwrap();
         assert!(f.core.playback().is_active(&f.key));
         let p = client
-            .get(format!("{p_url}/p/115/{}.mkv", f.key))
+            .get(format!("{p_url}/p/115/42/{}.mkv", f.key))
             .header("user-agent", "Lavf/60")
             .send()
             .await
@@ -609,6 +611,7 @@ async fn both_dialects_direct_play_scope_transcode_and_cross_node_activity() {
         assert_eq!(
             remote
                 .resolve(ResolveRequest {
+                    user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
                     driver: DriverKind::Open115,
                     play_key: &f.key,
                     media_server_id: Some(f.core.servers().servers()[0].id),
@@ -708,7 +711,7 @@ async fn proxy_subprocess_needs_no_database_and_reports_activity_to_core() {
     let media = MockServer::start().await;
     crate::common::allow_playback(&media).await;
     let f = fixture(&media.uri(), ServerKind::Emby);
-    Mock::given(method("GET")).and(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"TotalRecordCount":1,"Items":[{"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/sidecar_play_key.mkv"}]}]}))).mount(&media).await;
+    Mock::given(method("GET")).and(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"TotalRecordCount":1,"Items":[{"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/42/sidecar_play_key.mkv"}]}]}))).mount(&media).await;
     let (core_url, core_task) = serve(
         CoreSidecar::new(
             f.core.clone(),
@@ -833,7 +836,7 @@ async fn proxy_subprocess_needs_no_database_and_reports_activity_to_core() {
     let (p_url, p_task) = serve(f.core.p_router(vane_proxy::PRouteScope::Configured)).await;
     assert_eq!(
         client
-            .get(format!("{p_url}/p/115/{}.mkv", f.key))
+            .get(format!("{p_url}/p/115/42/{}.mkv", f.key))
             .header("user-agent", "Lavf/60")
             .send()
             .await
@@ -903,6 +906,7 @@ async fn two_proxies_share_one_core_singleflight_and_upstream_changes_drop_cache
     let b = RemoteLinkResolver::new(bootstrap(&url)).unwrap();
     let tasks = HashSet::from([f.task]);
     let request = || ResolveRequest {
+        user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
         driver: DriverKind::Open115,
         play_key: &f.key,
         media_server_id: Some(f.core.servers().servers()[0].id),
@@ -914,7 +918,7 @@ async fn two_proxies_share_one_core_singleflight_and_upstream_changes_drop_cache
     let (one, two) = tokio::join!(a.resolve(request()), b.resolve(request()));
     assert_eq!(one.unwrap(), two.unwrap());
     assert_eq!(f.driver.download_calls().len(), 1);
-    Mock::given(method("GET")).and(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"TotalRecordCount":1,"Items":[{"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/sidecar_play_key.mkv"}]}]}))).mount(&media).await;
+    Mock::given(method("GET")).and(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"TotalRecordCount":1,"Items":[{"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/42/sidecar_play_key.mkv"}]}]}))).mount(&media).await;
     let sync = SnapshotSync::bootstrap(a).await.unwrap();
     let (edge_url, edge_task) = serve(sync.proxy().proxy_router(8097)).await;
     let client = reqwest::Client::builder()

@@ -371,6 +371,8 @@ impl LibraryRuntime {
             report.left_pending += executable.len();
             return Ok(report);
         }
+        let user_id =
+            vane_db::repos::account_auth::required_identity(pool, task.account_id()).await?;
         let mut remaining = executable.into_iter();
         while let Some((p, file, snapshot, directory, subtree_root)) = remaining.next() {
             recheck.subtree_root = subtree_root;
@@ -424,7 +426,7 @@ impl LibraryRuntime {
                 report.left_pending += 1 + remaining.count();
                 break;
             }
-            unlink_owned(&self.blocking_fs, &root, &recheck.policy, &fresh).await?;
+            unlink_owned(&self.blocking_fs, &root, &recheck.policy, &user_id, &fresh).await?;
             match pending_deletes::approve_together(
                 pool,
                 PendingDeleteId::from_uuid(p.id),

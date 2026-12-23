@@ -17,6 +17,7 @@ use vane_core::{
 pub struct ResolveRequest<'a> {
     /// Driver family from the `/p/` path.
     pub driver: DriverKind,
+    pub user_id: vane_core::ids::UserIdentity,
     /// Opaque play key.
     pub play_key: &'a PlayKey,
     /// Instance selected by the trusted proxy router. Required for task scope;
@@ -67,6 +68,6 @@ pub enum ResolveError {
 
 #[async_trait]
 pub trait LinkResolver: Send + Sync {
-    /// Resolve `(driver, play_key)` inside `allowed_tasks` for `user_agent`.
+    /// Resolve `(driver, user_id, play_key)` inside `allowed_tasks` for `user_agent`.
     async fn resolve(&self, req: ResolveRequest<'_>) -> Result<ResolvedLink, ResolveError>;
 }

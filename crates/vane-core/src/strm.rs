@@ -1,4 +1,4 @@
-//! Canonical `.strm` URLs and `/p/{driver}/{segment}` parsing (architecture.md §2).
+//! Canonical `.strm` URLs and `/p/{driver}/{user_id}/{segment}` parsing (architecture.md §2).
 //!
 //! Invariants enforced here:
 //! - a [`StrmUrl`] is pure ASCII, single line, no BOM, no trailing newline — so
@@ -13,7 +13,7 @@ use std::fmt;
 use crate::{
     enums::DriverKind,
     error::EnumParseError,
-    ids::{self, Ext, IdError, PlayKey},
+    ids::{self, Ext, IdError, IdentityError, PlayKey, UserIdentity},
 };
 
 /// `.strm` / `/p/` construction and parsing failures.
@@ -24,12 +24,14 @@ pub enum StrmError {
         "invalid internal_base {0:?}: expected http(s)://host[:port][/prefix] without trailing slash, query or fragment"
     )]
     InvalidBase(String),
-    /// The path does not have the `/p/{driver}/{segment}` shape.
-    #[error("not a /p/{{driver}}/{{segment}} path: {0:?}")]
+    /// The path does not have the `/p/{driver}/{user_id}/{segment}` shape.
+    #[error("invalid managed playback path")]
     NotPPath(String),
     /// Driver segment failed the grammar or is unknown.
     #[error("invalid driver segment: {0}")]
     BadDriver(#[from] EnumParseError),
+    #[error("invalid 115 user ID")]
+    BadIdentity(#[from] IdentityError),
     /// Play key failed its grammar.
     #[error("invalid play_key: {0}")]
     BadPlayKey(#[from] IdError),
@@ -127,12 +129,18 @@ pub fn validate_http_base(raw: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Build `{internal_base}/p/{driver}/{play_key}.{ext}`.
+/// Build `{internal_base}/p/{driver}/{user_id}/{play_key}.{ext}`.
 #[must_use]
-pub fn build(base: &InternalBase, driver: DriverKind, play_key: &PlayKey, ext: &Ext) -> StrmUrl {
+pub fn build(
+    base: &InternalBase,
+    driver: DriverKind,
+    user_id: &UserIdentity,
+    play_key: &PlayKey,
+    ext: &Ext,
+) -> StrmUrl {
     // Every component is already validated, so the concatenation is ASCII and
     // contains exactly one '.' inside the segment.
-    StrmUrl(format!("{base}/p/{driver}/{play_key}.{ext}").into())
+    StrmUrl(format!("{base}/p/{driver}/{}/{play_key}.{ext}", user_id.as_str()).into())
 }
 
 /// Strong fingerprint used by the "safe adoption" rule (architecture.md §6.5):
@@ -146,7 +154,7 @@ pub fn is_exact_strm_content(bytes: &[u8], expected: &StrmUrl) -> bool {
 /// Strong fingerprint for the "safe adoption" rule (architecture.md §6.5) across
 /// `internal_base` migrations: existing `.strm` bytes are Vane's own iff they
 /// equal the canonical URL **or** are a managed URL under any historical alias
-/// base with exactly the same `/p/{driver}/{play_key}.{ext}` tail.
+/// base with exactly the same `/p/{driver}/{user_id}/{play_key}.{ext}` tail.
 #[must_use]
 pub fn is_adoptable_strm_content(
     bytes: &[u8],
@@ -160,10 +168,11 @@ pub fn is_adoptable_strm_content(
         return false;
     };
     let expected_tail = expected.as_str().rsplit_once("/p/").map_or("", |(_, t)| t);
-    let Some((_, tail)) = text.rsplit_once("/p/") else {
-        return false;
-    };
-    expected_tail == tail && looks_like_managed_url(text, bases)
+    bases.iter().any(|base| {
+        text.strip_prefix(base.as_str())
+            .and_then(|path| path.strip_prefix("/p/"))
+            == Some(expected_tail)
+    })
 }
 
 /// Whether `url` starts with any of the given bases followed by `/p/` — the
@@ -176,47 +185,41 @@ pub fn looks_like_managed_url(url: &str, bases: &[&InternalBase]) -> bool {
         .any(|b| url.starts_with(b.as_str()) && url[b.as_str().len()..].starts_with("/p/"))
 }
 
-/// A parsed `/p/{driver}/{segment}` reference.
+/// A parsed `/p/{driver}/{user_id}/{segment}` reference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayRef {
     /// Driver family named in the path.
     pub driver: DriverKind,
+    pub user_id: UserIdentity,
     /// Opaque playback key.
     pub play_key: PlayKey,
-    /// Optional lowercase extension hint.
-    pub ext: Option<Ext>,
+    pub ext: Ext,
 }
 
-/// Parse an Axum `{segment}` capture: literal `split_once('.')`, then strict
-/// grammar validation of both halves (the extension is optional but, when
-/// present, must be valid).
-pub fn parse_segment(segment: &str) -> Result<(PlayKey, Option<Ext>), StrmError> {
-    if segment.is_empty() {
-        return Err(StrmError::EmptySegment);
-    }
-    let (key, ext) = segment
-        .split_once('.')
-        .map_or((segment, None), |(k, e)| (k, Some(e)));
-    let play_key = PlayKey::new(key)?;
-    let ext = match ext {
-        None | Some("") => None,
-        Some(e) => Some(Ext::new(e).map_err(|_| StrmError::BadExt(e.to_owned()))?),
-    };
-    Ok((play_key, ext))
+/// Only accept a real provider key with a canonical lowercase extension.
+pub fn parse_segment(segment: &str) -> Result<(PlayKey, Ext), StrmError> {
+    let (key, ext) = segment.split_once('.').ok_or(StrmError::EmptySegment)?;
+    Ok((
+        PlayKey::new(key)?,
+        Ext::new(ext).map_err(|_| StrmError::BadExt(ext.to_owned()))?,
+    ))
 }
 
-/// Parse a full `/p/{driver}/{segment}` path.
+/// Validate the raw path before any decoding or normalization.
 pub fn parse_p_path(path: &str) -> Result<PlayRef, StrmError> {
-    let rest = path
+    let (driver, rest) = path
         .strip_prefix("/p/")
-        .ok_or_else(|| StrmError::NotPPath(path.to_owned()))?;
-    let (driver, segment) = rest
-        .split_once('/')
+        .and_then(|p| p.split_once('/'))
         .ok_or_else(|| StrmError::NotPPath(path.to_owned()))?;
     let driver = ids::parse_driver_segment(driver)?;
+    let (uid, segment) = rest
+        .split_once('/')
+        .ok_or_else(|| StrmError::NotPPath(path.to_owned()))?;
+    let user_id = UserIdentity::parse(uid)?;
     let (play_key, ext) = parse_segment(segment)?;
     Ok(PlayRef {
         driver,
+        user_id,
         play_key,
         ext,
     })
@@ -246,13 +249,14 @@ mod tests {
         let url = build(
             &base(),
             DriverKind::Open115,
+            &UserIdentity::parse("0042").unwrap(),
             &PlayKey::new("dtctprlmfkl4exiok").unwrap(),
             &Ext::new("mkv").unwrap(),
         );
         let bytes = url.as_bytes();
         assert_eq!(
             url.as_str(),
-            "http://vane.lan:19798/p/115/dtctprlmfkl4exiok.mkv"
+            "http://vane.lan:19798/p/115/0042/dtctprlmfkl4exiok.mkv"
         );
         assert!(bytes.is_ascii());
         assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
@@ -260,7 +264,7 @@ mod tests {
         assert_eq!(url.as_str().lines().count(), 1);
         assert!(is_exact_strm_content(bytes, &url));
         assert!(!is_exact_strm_content(
-            b"http://vane.lan:19798/p/115/dtctprlmfkl4exiok.mkv\n",
+            b"http://vane.lan:19798/p/115/0042/dtctprlmfkl4exiok.mkv\n",
             &url
         ));
     }
@@ -295,34 +299,40 @@ mod tests {
     }
 
     #[test]
-    fn parse_p_path_accepts_bare_and_suffixed_keys() {
-        let r = parse_p_path("/p/115/dtctprlmfkl4exiok.mkv").unwrap();
+    fn parse_p_path_requires_exact_identity_and_extension() {
+        let r = parse_p_path("/p/115/0042/dtctprlmfkl4exiok.mkv").unwrap();
         assert_eq!(r.driver, DriverKind::Open115);
+        assert_eq!(r.user_id.as_str(), "0042");
         assert_eq!(r.play_key.as_str(), "dtctprlmfkl4exiok");
-        assert_eq!(r.ext.as_ref().map(Ext::as_str), Some("mkv"));
-
-        let r = parse_p_path("/p/115/dtctprlmfkl4exiok").unwrap();
-        assert_eq!(r.ext, None);
-
-        // trailing dot → treated as "no extension"; key still validated
-        let r = parse_p_path("/p/115/abc.").unwrap();
-        assert_eq!((r.play_key.as_str(), r.ext), ("abc", None));
+        assert_eq!(r.ext.as_str(), "mkv");
+        for path in [
+            "/p/115/abc.mkv",
+            "/p/115/0042/abc",
+            "/p/115/0042/abc.",
+            "/p/115//abc.mkv",
+            "/p/115/%34/abc.mkv",
+            "/p/115/0042/vane_0123456789abcdef0123456789abcdef.mkv",
+            "/p/115/0042/abc.mkv?x=1",
+            "/p/115/0042/abc.mkv#x",
+        ] {
+            assert!(parse_p_path(path).is_err());
+        }
     }
 
     #[test]
     fn parse_p_path_rejects_injection_and_bad_segments() {
         for bad in [
-            "/p/115/a.b.mkv",       // dot inside play_key
-            "/p/115/..%2Fetc.mkv",  // percent / dots
-            "/p/115/a b.mkv",       // whitespace
-            "/p/115/中文.mkv",      // non-ASCII
-            "/p/115/abc.MKV",       // uppercase ext
-            "/p/115/",              // empty segment
-            "/p/115",               // missing segment
-            "/p/P115/abc.mkv",      // driver grammar
-            "/p/123/abc.mkv",       // unknown driver
-            "/api/115/abc.mkv",     // wrong namespace
-            "/p/115/abc.mkv/extra", // extra slash inside segment
+            "/p/115/0042/a.b.mkv",       // dot inside play_key
+            "/p/115/0042/..%2Fetc.mkv",  // percent / dots
+            "/p/115/0042/a b.mkv",       // whitespace
+            "/p/115/0042/中文.mkv",      // non-ASCII
+            "/p/115/0042/abc.MKV",       // uppercase ext
+            "/p/115/0042/",              // empty segment
+            "/p/115",                    // missing segment
+            "/p/P115/abc.mkv",           // driver grammar
+            "/p/123/abc.mkv",            // unknown driver
+            "/api/115/abc.mkv",          // wrong namespace
+            "/p/115/0042/abc.mkv/extra", // extra slash inside segment
         ] {
             assert!(parse_p_path(bad).is_err(), "{bad} should be rejected");
         }
@@ -334,8 +344,8 @@ mod tests {
     fn long_play_key_boundary() {
         let k128 = "x".repeat(128);
         let k129 = "x".repeat(129);
-        assert!(parse_p_path(&format!("/p/115/{k128}.mkv")).is_ok());
-        assert!(parse_p_path(&format!("/p/115/{k129}.mkv")).is_err());
+        assert!(parse_p_path(&format!("/p/115/0042/{k128}.mkv")).is_ok());
+        assert!(parse_p_path(&format!("/p/115/0042/{k129}.mkv")).is_err());
     }
 
     #[test]
@@ -346,6 +356,7 @@ mod tests {
         let expected = build(
             &canonical,
             DriverKind::Open115,
+            &UserIdentity::parse("0042").unwrap(),
             &PlayKey::new("dtctprlmfkl4exiok").unwrap(),
             &Ext::new("mkv").unwrap(),
         );
@@ -355,7 +366,7 @@ mod tests {
             &bases
         ));
         assert!(is_adoptable_strm_content(
-            b"http://192.168.1.10:19798/p/115/dtctprlmfkl4exiok.mkv",
+            b"http://192.168.1.10:19798/p/115/0042/dtctprlmfkl4exiok.mkv",
             &expected,
             &bases
         ));
@@ -369,15 +380,25 @@ mod tests {
         );
         assert!(
             !is_adoptable_strm_content(
-                b"http://192.168.1.10:19798/p/115/dtctprlmfkl4exiok.mp4",
+                b"http://192.168.1.10:19798/p/115/0042/dtctprlmfkl4exiok.mp4",
                 &expected,
                 &bases
             ),
             "different ext"
         );
+        for tail in [
+            "42/dtctprlmfkl4exiok.mkv",
+            "0042/extra/p/115/0042/dtctprlmfkl4exiok.mkv",
+        ] {
+            assert!(!is_adoptable_strm_content(
+                format!("{alias}/p/115/{tail}").as_bytes(),
+                &expected,
+                &bases
+            ));
+        }
         assert!(
             !is_adoptable_strm_content(
-                b"http://other:19798/p/115/dtctprlmfkl4exiok.mkv",
+                b"http://other:19798/p/115/0042/dtctprlmfkl4exiok.mkv",
                 &expected,
                 &bases
             ),
@@ -385,7 +406,7 @@ mod tests {
         );
         assert!(
             !is_adoptable_strm_content(
-                b"http://vane.lan:19798/p/115/dtctprlmfkl4exiok.mkv\n",
+                b"http://vane.lan:19798/p/115/0042/dtctprlmfkl4exiok.mkv\n",
                 &expected,
                 &bases
             ),
@@ -398,7 +419,7 @@ mod tests {
         let b = base();
         let bases = [&b];
         assert!(looks_like_managed_url(
-            "http://vane.lan:19798/p/115/abc.mkv",
+            "http://vane.lan:19798/p/115/0042/abc.mkv",
             &bases
         ));
         assert!(!looks_like_managed_url(
@@ -406,7 +427,7 @@ mod tests {
             &bases
         ));
         assert!(!looks_like_managed_url(
-            "http://vane.lan.evil:19798/p/115/abc.mkv",
+            "http://vane.lan.evil:19798/p/115/0042/abc.mkv",
             &bases
         ));
         assert!(!looks_like_managed_url(

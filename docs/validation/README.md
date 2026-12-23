@@ -5,13 +5,30 @@
 | 范围 | 证据 |
 | --- | --- |
 | 部署 | [Beta 7 预发布](nas-postgres.md#beta-7-预发布) · [Beta 5 预发布](nas-postgres.md#beta-5-预发布) · [Beta 4 与 511237a](nas-postgres.md) · [通知与发布](release-notification-2026-12-17.md) · [ba808dd](nas-candidate-ba808dd.md) · [旧单镜像](nas-single-image.md) · [Beta 1](#nas-beta-1) |
-| 版本与迁移 | [2026-12-12 新基线](current-architecture-migration-2026-12-12.md) · [本地镜像切换](local-image-switch-2026-12-11.md) · [固定候选](mainline-candidate-2026-12-11.md)（[数据](mainline-candidate-2026-12-11.json)） · [真实入库与播放](mainline-e2e-2026-12-11.md) · [早期交付](redesign-delivery.md) |
+| 版本与迁移 | [2026-12-23 UID 基线](#uid-基线与受管-strm) · [2026-12-12 新基线](current-architecture-migration-2026-12-12.md) · [本地镜像切换](local-image-switch-2026-12-11.md) · [固定候选](mainline-candidate-2026-12-11.md)（[数据](mainline-candidate-2026-12-11.json)） · [真实入库与播放](mainline-e2e-2026-12-11.md) · [早期交付](redesign-delivery.md) |
 | 真实环境 | [人工反馈](manual-acceptance.md) · [客户端记录与模板](client-acceptance.md) · [媒体发现](media-discovery-prewarm-2026-12-12.md) · [节点隔离与重启](proxy-node-restart-2026-12-12.md) |
 | 115 | [接口事实](../api/115.md) · [事件](../api/115-events.md) · [受控缺失样本](open115-missing-controlled-2026-12-10.json) · [接续证明](open115-missing-controlled-2026-12-10-proof.json) |
 | 媒体协议 | [Emby 与双端预热](../api/emby.md) · [Jellyfin](../api/jellyfin.md) |
 | 目录核对 | [轮转](library-rotation-verification-2026-12-11.md) · [子树](library-subtree-reconciliation-2026-12-10.md) · [清理门控](library-cleanup-unification-2026-12-11.md) · [子树恢复](recovery-library-subtree-candidate-2026-12-10.md) · [清理恢复](recovery-library-cleanup-candidate-2026-12-11.md) |
 | 整理 | [真实 KEEP](organizer-live-handoff-2026-12-12.md) · [多视频与字幕](organizer-multi-video-handoff-2026-12-12.md) · [双媒体刷新](organizer-library-media-handoff-2026-12-12.md) · [AI 命名](organizer-ai-naming-2026-12-12.md) · [兼容修复](organizer-ai-compatibility-2026-12-12.md) |
 | 容量 | [基线与失败样本](capacity-baseline.md) · [当前架构](capacity-current-2026-12-12.md) · [物化准备](materialization-performance-2026-12-12.md) · [吞吐](materialization-throughput-2026-12-12.md) · [查询与短窗](backend-queries-2026-12-14.md) · [调度复测](scheduled-playback-2026-12-14.md) · [原始 JSON](evidence) |
+
+## UID 基线与受管 STRM
+
+2026-12-23，在 `bfa7a91` 上开发，macOS arm64、OrbStack、隔离 PostgreSQL 18，网盘与媒体 HTTP 使用离线 Mock。仅适用于 [2026122301 基线](../database.md#迁移与版本边界)。现有发布版、NAS 和网盘源文件未切换。
+
+| 检查 | 可复测证据 |
+| --- | --- |
+| 建库与拒绝 | [pg_integration](../../crates/vane-db/tests/pg_integration.rs) 以 16 个并发调用初始化同一空库并复验迁移历史。模拟旧版本后明确拒绝，账号密文、版本、配额未变。无关表保留原值且未创建迁移表。失败标记、校验和异常时拒绝，逐行比对历史不变 |
+| 身份 | 同一测试集的 `concurrent_scans_pin_one_exact_uid_and_reject_stale_reauthorization` 用带前导零的 32 位 UID 并发注册，只留一条账号记录。重放原会话幂等，换号不改密文，迟到版本被拒 |
+| 输出与取链 | [多输出](../../crates/vane-server/tests/pg_admin/library.rs) 对照同一来源两个输出的字节与登记。[改址测试](../../crates/vane-library-adapter/src/strm_migrate.rs) 核对预览后变更、异号、旧格式、符号链接与重复执行的修改时间。[解析测试](../../crates/vane-server/tests/pg_server.rs) 在同键、同 UA 下分别取链，未知 UID 未调用驱动，账号要求重新授权后缓存不可用 |
+| 恢复 | [受限角色](../../crates/vane-server/tests/pg_runtime_role.rs) 与 [快照恢复](../../crates/vane-server/tests/pg_restore_snapshot.rs) 传入独立容器名运行。实际 pg_dump、pg_restore 后重新授权，原密钥通过、错误密钥被拒，按恢复的 UID 和任务查得原文件 ID。配置、未决请求、退役登记及恢复保护随快照验证 |
+
+格式、Clippy、工作区默认测试（715 项）和依赖门禁通过。`--ignored` 报告 433 项通过，其中 5 项在主进程缺少专用环境时直接返回。密码子测试由父测试实际调用，两个恢复用例和三种密钥模式的 Compose 备份演练均单独提供环境执行通过。真实媒体授权用例缺少设备配置，未执行。浏览器端到端使用真实后端和模拟外部服务。
+
+Docker Hub 获取构建组件及基础镜像元数据超时。隔离演练使用 Rust 的 `x86_64-unknown-linux-musl` 目标交叉编译，以本地 `vane:0.5.0-beta.1-1aa80c5` 的 Linux 运行层为基础，换入本次程序、入口脚本和运行配置。临时镜像的 revision 取开发补丁内容摘要，不代表发布提交。设置测试镜像后，Python 部署测试 100 项全部通过，含内置 PostgreSQL、外接库与双角色部署演练。未验证标准多阶段构建或多架构发布。
+
+第一阶段仍使用任务退役字段、按媒体实例的 Host 与 CIDR、独立代理及其授权表。此批未验证脱离任务取链、旧库升级、真实扫码或真实媒体客户端。
 
 ## 恢复演练
 

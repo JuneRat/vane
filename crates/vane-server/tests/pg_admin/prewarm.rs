@@ -64,7 +64,7 @@ async fn bind(app: &Arc<vane_server::App>, task: TaskId, up: &MockServer, kind: 
     assert_eq!(code, 200, "{body}");
 }
 fn item(root: &str, ready: bool) -> Value {
-    json!({"Id":"item1","Path":format!("{root}/lib/A.strm"),"MediaSources":[{"Id":"source1","Path":"http://vane.lan:19798/p/115/pca.mkv","MediaStreams":if ready {json!([{"Type":"Video","Codec":"h264","Width":640,"Height":360},{"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}])} else {json!([])}}]})
+    json!({"Id":"item1","Path":format!("{root}/lib/A.strm"),"MediaSources":[{"Id":"source1","Path":std::fs::read_to_string(format!("{root}/lib/A.strm")).unwrap(),"MediaStreams":if ready {json!([{"Type":"Video","Codec":"h264","Width":640,"Height":360},{"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}])} else {json!([])}}]})
 }
 async fn fake_server(
     up: &MockServer,

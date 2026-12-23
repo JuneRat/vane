@@ -33,6 +33,7 @@ fn req<'a>(
     allowed: Option<&'a std::collections::HashSet<TaskId>>,
 ) -> ResolveRequest<'a> {
     ResolveRequest {
+        user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
         driver: vane_core::enums::DriverKind::Open115,
         play_key: pk,
         media_server_id: allowed
@@ -909,4 +910,35 @@ async fn immediate_cache_hit_skips_redundant_lookup_while_waited_paths_revalidat
             .unwrap_err(),
         ResolveError::NotFound
     );
+}
+
+#[tokio::test]
+async fn account_disabled_while_fetching_never_receives_the_link() {
+    let acct = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(acct)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    f.driver.queue_download(Download::Delay(
+        Duration::from_millis(300),
+        Box::new(Download::Ok {
+            url: "https://cdn.example/disabled.mkv",
+            expires_in_secs: Some(7200),
+        }),
+    ));
+    let disable = async {
+        wait_for(|| !f.driver.download_calls().is_empty()).await;
+        let mut accounts = f.dir.accounts.lock().unwrap();
+        accounts[0] = accounts[0].clone().with_status(AccountStatus::Disabled);
+    };
+    let (result, ()) = tokio::join!(f.resolver.resolve(req(&f.key, "UA", None)), disable);
+    assert_eq!(result.unwrap_err(), ResolveError::NotFound);
+    assert_eq!(
+        f.resolver
+            .resolve(req(&f.key, "UA", None))
+            .await
+            .unwrap_err(),
+        ResolveError::NotFound
+    );
+    assert_eq!(f.driver.download_calls().len(), 1);
 }

@@ -75,9 +75,7 @@ const MIGRATE_LOCK_KEY: i64 = 0x5641_4e45_4d49_4752; // "VANEMIGR"
 /// [`assert_server_capabilities`].
 pub async fn migrate(pool: &PgPool) -> Result<()> {
     // A provisioned runtime role only needs SELECT on the migration history.
-    // Skip SQLx's CREATE TABLE IF NOT EXISTS when the schema is already exact.
-    // Missing, dirty, extra or changed migrations still go through SQLx's
-    // normal checks; a restricted role cannot silently apply new DDL.
+    // Only an exact current installation can bypass empty-target inspection.
     if migrations_current(pool).await? {
         return Ok(());
     }
@@ -107,17 +105,20 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
 
 async fn assert_dedicated_target(pool: &PgPool) -> Result<()> {
     let mut conn = pool.acquire().await?;
+    if migrations_current_conn(&mut conn).await? {
+        return Ok(());
+    }
     assert_dedicated_target_conn(&mut conn).await
 }
 
 async fn assert_dedicated_target_conn(conn: &mut sqlx::PgConnection) -> Result<()> {
+    // Only empty databases may acquire a new migration history.
     let dedicated: bool = sqlx::query_scalar(
-        "SELECT (to_regclass('public._sqlx_migrations') IS NOT NULL
-                 AND to_regclass('public.recovery_admission') IS NOT NULL)
-             OR NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)",
-    )
-    .fetch_one(conn)
-    .await?;
+        "SELECT NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
+            AND NOT EXISTS (SELECT FROM pg_proc WHERE pronamespace = 'public'::regnamespace)
+            AND NOT EXISTS (SELECT FROM pg_type WHERE typnamespace = 'public'::regnamespace)
+            AND NOT EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_')",
+    ).fetch_one(conn).await?;
     if !dedicated {
         return Err(DbError::NotDedicated);
     }
@@ -130,10 +131,14 @@ async fn migrations_current(pool: &PgPool) -> Result<bool> {
 }
 
 async fn migrations_current_conn(conn: &mut sqlx::PgConnection) -> Result<bool> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
-            .fetch_one(&mut *conn)
-            .await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL
+            AND to_regclass('public.recovery_admission') IS NOT NULL
+            AND to_regclass('public.account_115_identities_user_id_key') IS NOT NULL
+            AND to_regclass('public.master_key_check') IS NOT NULL",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     if !exists {
         return Ok(false);
     }

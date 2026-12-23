@@ -247,19 +247,16 @@ fn account_info_from_row(
     }))
 }
 
-/// Active-row lookup for `(driver_kind, play_key)` (database.md §3.2). The
+/// Active-row lookup for `(driver_kind, user_id, play_key)` (database.md §3.2). The
 /// caller applies the fail-closed rule to the hits.
 #[async_trait]
 pub trait ManagedLookup: Send + Sync {
-    async fn provider_key(&self, _hit: &ResolveHit, key: &PlayKey) -> Result<PlayKey> {
-        Ok(key.clone())
-    }
-
     /// Every `ACTIVE` hit inside both the claimed task set and the instance's
     /// committed enabled bindings. Only `(None, None)` denotes shared mode.
     async fn resolve(
         &self,
         driver: DriverKind,
+        user_id: &vane_core::ids::UserIdentity,
         play_key: &PlayKey,
         allowed_tasks: Option<&[TaskId]>,
         media_server_id: Option<MediaServerId>,
@@ -282,13 +279,10 @@ impl PgManagedLookup {
 
 #[async_trait]
 impl ManagedLookup for PgManagedLookup {
-    async fn provider_key(&self, hit: &ResolveHit, key: &PlayKey) -> Result<PlayKey> {
-        Ok(vane_db::repos::media_files::provider_key(&self.pool, hit.id, key).await?)
-    }
-
     async fn resolve(
         &self,
         driver: DriverKind,
+        user_id: &vane_core::ids::UserIdentity,
         play_key: &PlayKey,
         allowed_tasks: Option<&[TaskId]>,
         media_server_id: Option<MediaServerId>,
@@ -306,7 +300,7 @@ impl ManagedLookup for PgManagedLookup {
                 #[cfg(not(feature = "capacity-tests"))]
                 let executor = &self.pool;
                 let hits = vane_db::repos::media_files::resolve_authorized(
-                    executor, driver, play_key, tasks, server,
+                    executor, driver, user_id, play_key, tasks, server,
                 )
                 .await?;
                 #[cfg(feature = "capacity-tests")]
@@ -319,6 +313,7 @@ impl ManagedLookup for PgManagedLookup {
         Ok(vane_db::repos::media_files::resolve_candidates(
             &self.pool,
             driver,
+            user_id,
             play_key,
             allowed_tasks,
         )

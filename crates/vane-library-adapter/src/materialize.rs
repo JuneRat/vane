@@ -32,14 +32,18 @@ use vane_library::{
     run_stats::RunStats,
 };
 
-fn materialization_policy(policy: &crate::SyncPolicy) -> MaterializationPolicy {
+fn materialization_policy(
+    policy: &crate::SyncPolicy,
+    user_id: &vane_core::ids::UserIdentity,
+) -> MaterializationPolicy {
     MaterializationPolicy {
+        user_id: user_id.clone(),
         internal_base: policy.internal_base.clone(),
         internal_base_aliases: policy.internal_base_aliases.clone(),
     }
 }
 fn row_fingerprint(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<Fingerprint> {
-    fingerprint_for_row(&materialization_policy(&ctx.policy), row).map_err(map_error)
+    fingerprint_for_row(&materialization_policy(&ctx.policy, &ctx.user_id), row).map_err(map_error)
 }
 fn map_error(error: MaterializationError<AdapterError>) -> AdapterError {
     match error {
@@ -96,7 +100,7 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<MaterializeOutcome> {
         driver_kind: ctx.driver_kind,
         partial: ctx.partial,
         coverage,
-        policy: materialization_policy(&ctx.policy),
+        policy: materialization_policy(&ctx.policy, &ctx.user_id),
         repair: ctx.repair.clone(),
         prewarm_new_videos: matches!(
             ctx.mode,
@@ -124,7 +128,7 @@ impl Port for Adapter<'_, '_> {
 #[async_trait::async_trait]
 impl MaterializationStore for Adapter<'_, '_> {
     async fn staged_items(&self, run: SyncRunId) -> Result<Vec<StagedFile>> {
-        let rows = sync_runs::materialization_items(self.0.db(), run, self.0.task.id()).await?;
+        let rows = sync_runs::staged_items(self.0.db(), run).await?;
         let started = std::time::Instant::now();
         let items = rows.len();
         let mut result = Vec::with_capacity(items);
@@ -335,6 +339,7 @@ pub(crate) async fn unlink_owned(
     worker: &crate::BlockingFs,
     root: &crate::RootDir,
     policy: &crate::SyncPolicy,
+    user_id: &vane_core::ids::UserIdentity,
     row: &DomainFile,
 ) -> Result<u32> {
     let Some(rel) = row.local_rel_path() else {
@@ -344,8 +349,9 @@ pub(crate) async fn unlink_owned(
     let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
     let name = name.to_owned();
     let root = root.file().try_clone()?;
-    let expected = fingerprint_for_row::<AdapterError>(&materialization_policy(policy), row)
-        .map_err(map_error)?;
+    let expected =
+        fingerprint_for_row::<AdapterError>(&materialization_policy(policy, user_id), row)
+            .map_err(map_error)?;
     let aliases = policy.internal_base_aliases.clone();
     let removed = worker
         .run(move || {
@@ -386,6 +392,7 @@ pub fn inspect_local(
     root: &crate::RootDir,
     row: &DomainFile,
     policy: &crate::SyncPolicy,
+    user_id: &vane_core::ids::UserIdentity,
 ) -> LocalFileState {
     if matches!(
         row.status(),
@@ -404,7 +411,8 @@ pub fn inspect_local(
         Err(e) if fsops::is_not_found(&e) => return LocalFileState::Missing,
         Err(_) => return LocalFileState::Unavailable,
     };
-    let Ok(fp) = fingerprint_for_row::<AdapterError>(&materialization_policy(policy), row) else {
+    let Ok(fp) = fingerprint_for_row::<AdapterError>(&materialization_policy(policy, user_id), row)
+    else {
         return LocalFileState::Unavailable;
     };
     match fsops::read_regular(&dir, name, fp.max_bytes()) {

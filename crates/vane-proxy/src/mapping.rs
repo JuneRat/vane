@@ -31,28 +31,18 @@ pub struct MappingKey {
 pub struct ManagedSource {
     pub driver: DriverKind,
     pub play_key: PlayKey,
-    pub ext: Option<Ext>,
+    pub user_id: vane_core::ids::UserIdentity,
+    pub ext: Ext,
     /// Task inferred from `Item.Path` through `path_prefix_map` and task roots.
     pub task: Option<TaskId>,
-    /// The original `/p/` URL as upstream reported it.
-    pub raw_url: String,
 }
 
-/// Recognise a Vane-managed URL under any configured base and parse its
-/// `/p/{driver}/{play_key}.{ext}` tail.
+/// Match an exact configured base and parse its entire raw path.
 #[must_use]
-pub fn extract_managed(
-    bases: &[InternalBase],
-    path: &str,
-) -> Option<(DriverKind, PlayKey, Option<Ext>)> {
-    let refs: Vec<&InternalBase> = bases.iter().collect();
-    if !strm::looks_like_managed_url(path, &refs) {
-        return None;
-    }
-    let (_, tail) = path.rsplit_once("/p/")?;
-    strm::parse_p_path(&format!("/p/{tail}"))
-        .ok()
-        .map(|r| (r.driver, r.play_key, r.ext))
+pub fn extract_managed(bases: &[InternalBase], path: &str) -> Option<strm::PlayRef> {
+    bases
+        .iter()
+        .find_map(|base| strm::parse_p_path(path.strip_prefix(base.as_str())?).ok())
 }
 
 #[cfg(test)]
@@ -65,21 +55,22 @@ mod tests {
             InternalBase::new("http://vane.lan:19798").unwrap(),
             InternalBase::new("http://192.168.1.10:19798").unwrap(),
         ];
-        let (d, k, e) = extract_managed(
+        let r = extract_managed(
             &bases,
-            "http://192.168.1.10:19798/p/115/dtctprlmfkl4exiok.mkv",
+            "http://192.168.1.10:19798/p/115/42/dtctprlmfkl4exiok.mkv",
         )
         .unwrap();
-        assert_eq!(d, DriverKind::Open115);
-        assert_eq!(k.as_str(), "dtctprlmfkl4exiok");
-        assert_eq!(e.map(|x| x.as_str().to_owned()).as_deref(), Some("mkv"));
+        assert_eq!(r.user_id.as_str(), "42");
+        assert_eq!(r.driver, DriverKind::Open115);
+        assert_eq!(r.play_key.as_str(), "dtctprlmfkl4exiok");
+        assert_eq!(r.ext.as_str(), "mkv");
         assert!(extract_managed(&bases, "http://vane.lan:19798/api/115/x.mkv").is_none());
         assert!(
             extract_managed(&bases, "/media/movies/Movie.mkv").is_none(),
             "local files are never managed"
         );
         assert!(
-            extract_managed(&bases, "http://other:19798/p/115/x.mkv").is_none(),
+            extract_managed(&bases, "http://other:19798/p/115/42/x.mkv").is_none(),
             "unknown base"
         );
     }

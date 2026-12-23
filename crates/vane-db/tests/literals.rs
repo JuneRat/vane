@@ -13,14 +13,8 @@ use vane_core::enums::DriverKind;
 use vane_library::{enums::FileCategory, enums::FileStatus};
 use vane_organizer::{enums::OrganizerRunMode, enums::OrganizerRunStatus};
 
-const MIGRATION: &str = include_str!("../migrations/2026121201_current.sql");
-const OUTPUT_CATCHUP_MIGRATION: &str = include_str!("../migrations/2026122001_output_catchup.sql");
-const RECOVERY_MODE_MIGRATION: &str = include_str!("../migrations/2026122002_recovery_mode.sql");
-const MIGRATIONS: &[(&str, &str)] = &[
-    ("current", MIGRATION),
-    ("output_catchup", OUTPUT_CATCHUP_MIGRATION),
-    ("recovery_mode", RECOVERY_MODE_MIGRATION),
-];
+const MIGRATION: &str = include_str!("../migrations/2026122301_current.sql");
+const MIGRATIONS: &[(&str, &str)] = &[("current", MIGRATION)];
 
 fn known_wire_values() -> BTreeSet<String> {
     let mut all = BTreeSet::new();
@@ -198,7 +192,7 @@ fn current_baseline_has_domain_tables_and_exact_request_states() {
         "library_observations",
         "media_refresh_intents",
         "master_key_check",
-        "output_play_keys",
+        "account_115_identities",
         "organizer_checks",
         "organizer_alerts",
     ] {

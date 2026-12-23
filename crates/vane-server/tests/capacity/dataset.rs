@@ -191,7 +191,10 @@ pub async fn seed(app: &App, task: TaskId, account: vane_core::ids::AccountId, d
                     let path = data.local_root.join(data.local(i, kind));
                     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                     let content = if kind == 0 {
-                        format!("http://vane.lan:19798/p/115/{}.mkv", Dataset::key(i, kind))
+                        format!(
+                            "http://vane.lan:19798/p/115/42/{}.mkv",
+                            Dataset::key(i, kind)
+                        )
                     } else {
                         "x".into()
                     };

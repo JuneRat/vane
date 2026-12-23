@@ -25,7 +25,7 @@
 
 [任务列表](../../crates/vane-server/src/admin/tasks.rs)的 `tasks_list` 通过 [task_summaries](../../crates/vane-db/src/repos/console.rs) 读取摘要。改动前 SQL 对所有文件按任务分组，组内统计冲突，同时用分组是否存在判断任务是否有文件。因此即使没有冲突，查询成本仍随所有文件数增长。首页轮询任务列表也会触发这条查询。
 
-在一次性 Docker 容器中加载 [2026121201 基线](../../crates/vane-db/migrations/2026121201_current.sql)，PostgreSQL 18.7，Linux arm64。每个有文件的任务生成等量记录，序号为 1000 倍数时设为 CONFLICT_CREATE，其余为 ACTIVE。每批导入后对文件表执行 VACUUM ANALYZE 并分析任务表。取任务参数为 NULL 的完整 SQL，用双向 EXCEPT ALL 比对后，交替改变先后顺序，各测六次 EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)。表中为数据库执行时间中位数，单位毫秒。
+在一次性 Docker 容器中加载 [2026121201 基线](https://github.com/JuneRat/vane/blob/bfa7a91efc91809ad3e7e0a952bc35a7148d2610/crates/vane-db/migrations/2026121201_current.sql)，PostgreSQL 18.7，Linux arm64。每个有文件的任务生成等量记录，序号为 1000 倍数时设为 CONFLICT_CREATE，其余为 ACTIVE。每批导入后对文件表执行 VACUUM ANALYZE 并分析任务表。取任务参数为 NULL 的完整 SQL，用双向 EXCEPT ALL 比对后，交替改变先后顺序，各测六次 EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)。表中为数据库执行时间中位数，单位毫秒。
 
 | 数据分布 | 文件数 | 改动前 | 候选 | 差异行 |
 | --- | ---: | ---: | ---: | ---: |

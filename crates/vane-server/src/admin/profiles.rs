@@ -138,16 +138,9 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
         .await;
         match result {
             Ok(user) => {
-                // Pin the current verified identity; a concurrent
-                // Token rotation rejects this old version without overwriting identity.
-                if row.driver_kind == DriverKind::Open115.as_str() {
-                    let _ = vane_db::repos::account_auth::bind_identity(
-                        &app.pool,
-                        id,
-                        row.token_version,
-                        &user.user_id,
-                    )
-                    .await;
+                let pinned = vane_db::repos::account_auth::required_identity(&app.pool, id).await?;
+                if pinned.verify(&user.user_id).is_err() {
+                    return Err(ApiError::bad_request("115 资料身份与原账号不符"));
                 }
                 cached.snapshot = Snapshot {
                     user: Some(user.into()),

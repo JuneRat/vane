@@ -48,6 +48,11 @@ async fn committed_authorization_overrides_stale_snapshots_cache_and_inflight_re
 async fn exercise(pool: PgPool) {
     let key = Arc::new(MasterKey::from_high_entropy([9; 32]));
     let account = account(&pool, &key).await;
+    assert!(
+        vane_db::repos::account_auth::bind_identity(&pool, account.id(), 1, "42")
+            .await
+            .unwrap()
+    );
     let task = TaskId::generate();
     let pk = PlayKey::new("authorization_test_key").unwrap();
     active_file(&pool, task, account.id(), pk.as_str()).await;
@@ -156,6 +161,7 @@ async fn exercise(pool: PgPool) {
         .allowed_tasks)
         .clone();
     let request = |id: Option<MediaServerId>| ResolveRequest {
+        user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
         driver: DriverKind::Open115,
         play_key: &pk,
         media_server_id: id,
@@ -284,6 +290,7 @@ async fn exercise(pool: PgPool) {
     let fetching = tokio::spawn(async move {
         remote_call
             .resolve(ResolveRequest {
+                user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
                 driver: DriverKind::Open115,
                 play_key: &pk_call,
                 media_server_id: Some(server_id),

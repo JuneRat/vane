@@ -84,7 +84,7 @@ async fn rebuild_is_selected_missing_only_and_never_advances_deletion_or_waterma
     );
     assert_eq!(
         read(&dir.path().join("Movies/Lost.strm")),
-        strm_url("lost", "mkv").as_bytes()
+        strm_url(&t, "lost", "mkv").as_bytes()
     );
     assert_eq!(read(&dir.path().join("Foreign.strm")), b"external content");
     assert_eq!(mtime(&dir.path().join("Keep.strm")), keep_mtime);
@@ -239,7 +239,7 @@ async fn repair_refuses_stale_cross_task_frozen_deleted_and_busy_selections() {
     }
     assert_eq!(
         read(&dir.path().join("A.strm")),
-        strm_url("aa", "mkv").as_bytes()
+        strm_url(&t, "aa", "mkv").as_bytes()
     );
 }
 

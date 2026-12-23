@@ -725,6 +725,7 @@ impl ManagedLookup for MockLookup {
     async fn resolve(
         &self,
         _driver: DriverKind,
+        _user_id: &vane_core::ids::UserIdentity,
         play_key: &PlayKey,
         allowed: Option<&[TaskId]>,
         _media_server_id: Option<vane_core::ids::MediaServerId>,

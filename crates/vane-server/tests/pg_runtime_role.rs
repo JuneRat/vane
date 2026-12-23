@@ -220,6 +220,11 @@ async fn check_database(
     if !initialized {
         accounts::insert(&runtime, &saved, &key).await.unwrap();
     }
+    assert!(
+        vane_db::repos::account_auth::bind_identity(&runtime, saved.id(), 1, "42")
+            .await
+            .unwrap()
+    );
     assert_eq!(
         accounts::get(&runtime, saved.id())
             .await
@@ -425,6 +430,9 @@ async fn check_database(
 
     // The maintenance identity backs up and restores the actual DB;
     // re-provision afterwards, then the runtime login still reads it.
+    let file_id = uuid::Uuid::now_v7();
+    sqlx::query("INSERT INTO media_files(id, task_id, account_id, driver_kind, file_id, play_key, file_category, remote_rel_path, local_rel_path, size_bytes, status) VALUES ($1,$2,$3,'115','123','restorefixture','VIDEO','A.mkv','A.strm',1024,'ACTIVE')")
+        .bind(file_id).bind(task.id().as_uuid()).bind(saved.id().as_uuid()).execute(&runtime).await.unwrap();
     let dump = Command::new("docker")
         .args([
             "exec", container, "pg_dump", "-U", "postgres", "-Fc", "-d", &name,
@@ -480,6 +488,27 @@ async fn check_database(
     .unwrap();
 
     migrate(&runtime).await.unwrap();
+    use vane_db::repos::recovery::verify_master_key;
+    verify_master_key(&runtime, &key).await.unwrap();
+    assert!(matches!(
+        verify_master_key(&runtime, &MasterKey::from_high_entropy([8; 32])).await,
+        Err(vane_db::DbError::MasterKeyMismatch)
+    ));
+    let uid = vane_db::repos::account_auth::required_identity(&runtime, saved.id())
+        .await
+        .unwrap();
+    assert_eq!(uid.as_str(), "42");
+    let hits = vane_db::repos::media_files::resolve_candidates(
+        &runtime,
+        DriverKind::Open115,
+        &uid,
+        &vane_core::ids::PlayKey::new("restorefixture").unwrap(),
+        Some(&[task.id()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, file_id);
     let store = library_requests::PgStore(runtime.clone());
     let restored_request = store.get(request.id()).await.unwrap().unwrap();
     assert_eq!(restored_request.manual(), Some(manual_options));

@@ -395,7 +395,7 @@ async fn incremental_listing_stops_at_the_watermark_and_advances_it() {
     );
     assert_eq!(
         fs::read(dir.path().join("Movies/New.strm")).unwrap(),
-        strm_url("pcnew", "mkv").as_bytes()
+        strm_url(&t, "pcnew", "mkv").as_bytes()
     );
     assert!(!dir.path().join("Movies/Older.strm").exists());
     assert!(!dir.path().join("Movies/Later.strm").exists());
@@ -468,11 +468,11 @@ async fn incremental_resolves_unknown_parents_through_path_chains_and_refuses_ot
     // Paths came out right and the verified chain was backfilled.
     assert_eq!(
         fs::read(dir.path().join("2024/New/A.strm")).unwrap(),
-        strm_url("pca", "mkv").as_bytes()
+        strm_url(&t, "pca", "mkv").as_bytes()
     );
     assert_eq!(
         fs::read(dir.path().join("2024/New/B.strm")).unwrap(),
-        strm_url("pcb", "mkv").as_bytes()
+        strm_url(&t, "pcb", "mkv").as_bytes()
     );
     assert!(dir.path().join("Root.strm").exists());
     assert!(
@@ -970,11 +970,11 @@ async fn fixed_path_scans_only_the_admitted_subtree_and_refuses_unknown_identity
     assert_eq!(report.stats.created, 2);
     assert_eq!(
         fs::read(dir.path().join("Movies/2024/A.strm")).unwrap(),
-        strm_url("pc8a", "mkv").as_bytes()
+        strm_url(&t, "pc8a", "mkv").as_bytes()
     );
     assert_eq!(
         fs::read(dir.path().join("Movies/2024/Extras/B.strm")).unwrap(),
-        strm_url("pc8b", "mkv").as_bytes()
+        strm_url(&t, "pc8b", "mkv").as_bytes()
     );
     assert!(
         !dir.path().join("Shows/C.strm").exists(),
@@ -1243,7 +1243,7 @@ async fn cached_path_trigger_first_page_429_resumes_with_its_seed() {
     assert_eq!(driver.calls(), vec![("1", 0)]);
     assert_eq!(
         fs::read(dir.path().join("Movies/A.strm")).unwrap(),
-        strm_url("pc9a", "mkv").as_bytes()
+        strm_url(&t, "pc9a", "mkv").as_bytes()
     );
     let runs = sync_runs::list_for_task(&engine.pool, t.id(), 10)
         .await

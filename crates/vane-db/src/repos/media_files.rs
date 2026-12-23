@@ -376,12 +376,14 @@ where
 pub const RESOLVE_SCOPED_SQL: &str = "SELECT id, account_id, task_id, file_category, size_bytes
          FROM media_files
          WHERE driver_kind = $1 AND play_key = $2 AND status = 'ACTIVE' AND task_id = ANY($3::uuid[])
+           AND account_id = (SELECT account_id FROM account_115_identities WHERE user_id = $4)
          LIMIT 16";
 
 /// Hot-path SQL for `:19798` (shared mode, no task filter). Same literal rule.
 pub const RESOLVE_SHARED_SQL: &str = "SELECT id, account_id, task_id, file_category, size_bytes
          FROM media_files
          WHERE driver_kind = $1 AND play_key = $2 AND status = 'ACTIVE'
+           AND account_id = (SELECT account_id FROM account_115_identities WHERE user_id = $3)
          LIMIT 16";
 
 /// Authorize against committed bindings in the same statement as the file
@@ -391,6 +393,7 @@ pub const RESOLVE_AUTHORIZED_SQL: &str =
          FROM media_files f
          WHERE f.driver_kind = $1 AND f.play_key = $2 AND f.status = 'ACTIVE'
            AND f.task_id = ANY($3::uuid[])
+           AND f.account_id = (SELECT account_id FROM account_115_identities WHERE user_id = $5)
            AND EXISTS (SELECT 1 FROM task_media_servers b
                        JOIN media_servers s ON s.id = b.media_server_id
                        WHERE b.task_id = f.task_id AND s.id = $4 AND s.enabled)
@@ -399,6 +402,7 @@ pub const RESOLVE_AUTHORIZED_SQL: &str =
 pub async fn resolve_authorized<'e>(
     pool: impl sqlx::PgExecutor<'e>,
     driver: DriverKind,
+    user_id: &vane_core::ids::UserIdentity,
     play_key: &PlayKey,
     allowed_tasks: &[TaskId],
     server: MediaServerId,
@@ -409,13 +413,14 @@ pub async fn resolve_authorized<'e>(
         .bind(play_key.as_str())
         .bind(ids)
         .bind(server.as_uuid())
+        .bind(user_id.as_str())
         .fetch_all(pool)
         .await
         .map_err(Into::into)
 }
 
 /// Playback hot path (database.md §3.2). Returns every active row for
-/// `(driver_kind, play_key)` inside `allowed_tasks` (`None` = `:19798` shared
+/// `(driver_kind, user_id, play_key)` inside `allowed_tasks` (`None` = `:19798` shared
 /// mode, no task filter). The `'ACTIVE'` literal is mandatory so the planner
 /// can use the partial covering index; apply [`crate::rows::fail_closed_select`]
 /// to the result. `LIMIT 16` is far above the structural maximum of distinct
@@ -423,6 +428,7 @@ pub async fn resolve_authorized<'e>(
 pub async fn resolve_candidates(
     pool: &PgPool,
     driver: DriverKind,
+    user_id: &vane_core::ids::UserIdentity,
     play_key: &PlayKey,
     allowed_tasks: Option<&[TaskId]>,
 ) -> Result<Vec<ResolveHit>> {
@@ -433,14 +439,15 @@ pub async fn resolve_candidates(
                 .bind(driver.as_str())
                 .bind(play_key.as_str())
                 .bind(&ids)
+                .bind(user_id.as_str())
                 .fetch_all(pool)
                 .await
                 .map_err(Into::into)
         }
-        None if is_output_alias(play_key) => Ok(Vec::new()),
         None => sqlx::query_as::<_, ResolveHit>(RESOLVE_SHARED_SQL)
             .bind(driver.as_str())
             .bind(play_key.as_str())
+            .bind(user_id.as_str())
             .fetch_all(pool)
             .await
             .map_err(Into::into),
@@ -674,23 +681,6 @@ pub async fn diagnostic_samples(pool: &PgPool, task: TaskId) -> Result<Vec<Media
         "SELECT {COLUMNS} FROM media_files WHERE task_id=$1 AND status='ACTIVE' AND file_category='VIDEO' AND local_rel_path IS NOT NULL ORDER BY id DESC LIMIT 30"
     )).bind(task.as_uuid()).fetch_all(pool).await?;
     rows.into_iter().map(MediaFile::try_from).collect()
-}
-
-fn is_output_alias(key: &PlayKey) -> bool {
-    key.as_str()
-        .strip_prefix("vane_")
-        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// Resolve an opaque output reference only against its exact managed row.
-pub async fn provider_key(pool: &PgPool, id: Uuid, key: &PlayKey) -> Result<PlayKey> {
-    if !is_output_alias(key) {
-        return Ok(key.clone());
-    }
-    let raw:String=sqlx::query_scalar("SELECT k.provider_key FROM output_play_keys k JOIN media_files f
-      ON k.task_id=f.task_id AND k.file_id=f.file_id AND k.alias=f.play_key WHERE f.id=$1 AND k.alias=$2")
-      .bind(id).bind(key.as_str()).fetch_one(pool).await?;
-    PlayKey::new(&raw).map_err(|_| DbError::invariant("invalid provider key"))
 }
 
 #[cfg(test)]

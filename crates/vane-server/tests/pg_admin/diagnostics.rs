@@ -82,7 +82,7 @@ async fn diagnostic_chain(kind: &'static str) {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items":[{"Id":"lib1"}]})))
         .mount(&upstream)
         .await;
-    let item = json!({"Id":"item1","Path":"/media/A.strm","MediaSources":[{"Id":"source1","Path":format!("{internal}/p/115/{play_key}.mkv")}]});
+    let item = json!({"Id":"item1","Path":"/media/A.strm","MediaSources":[{"Id":"source1","Path":format!("{internal}/p/115/12345/{play_key}.mkv")}]});
     Mock::given(method("GET"))
         .and(path(format!("{prefix}/Items")))
         .respond_with(

@@ -177,7 +177,7 @@ pub(super) async fn run(
     let mut paths_valid = second_files.len() == 1000;
     for (fid, key, rel) in &second_files {
         let i = fid.parse::<usize>().unwrap() - 8_000_000;
-        let expected = format!("http://vane.lan:19798/p/115/inbox{i}.mkv");
+        let expected = format!("http://vane.lan:19798/p/115/42/inbox{i}.mkv");
         paths_valid &= key == &format!("inbox{i}")
             && std::fs::read_to_string(c.root.join("second-library").join(rel)).unwrap()
                 == expected;

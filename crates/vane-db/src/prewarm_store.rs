@@ -334,6 +334,12 @@ impl ManagedVideoStore for PgPrewarmStore {
         task: &SyncTask,
         reference: &PlayRef,
     ) -> Result<Vec<ManagedVideo>, VideoStoreError> {
+        let uid = crate::repos::account_auth::required_identity(&self.pool, task.account_id())
+            .await
+            .map_err(|_| VideoStoreError)?;
+        if uid != reference.user_id {
+            return Ok(Vec::new());
+        }
         Ok(
             media_files::find_by_play_key(&self.pool, task.id(), &reference.play_key)
                 .await

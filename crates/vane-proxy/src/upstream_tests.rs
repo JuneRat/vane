@@ -392,7 +392,7 @@ async fn stalled_media_lookups_fail_closed_without_leaking_query_credentials() {
         .mount(&up)
         .await;
     Mock::given(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-        "TotalRecordCount":1, "Items":[{"Id":"42","MediaSources":[{"Id":"a","Path":"http://vane.lan:19798/p/115/key1.mkv"}]}]
+        "TotalRecordCount":1, "Items":[{"Id":"42","MediaSources":[{"Id":"a","Path":"http://vane.lan:19798/p/115/42/key1.mkv"}]}]
     }))).mount(&up).await;
     for endpoint in ["/emby/Sessions", "/emby/Items/42/PlaybackInfo"] {
         Mock::given(path(endpoint))

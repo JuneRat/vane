@@ -30,8 +30,8 @@ use wiremock::{
 };
 
 const GOOD: &str = "good-token";
-const MANAGED: &str = "http://vane.lan:19798/p/115/key1.mkv";
-const MANAGED_B: &str = "http://vane.lan:19798/p/115/key2.mkv";
+const MANAGED: &str = "http://vane.lan:19798/p/115/42/key1.mkv";
+const MANAGED_B: &str = "http://vane.lan:19798/p/115/42/key2.mkv";
 
 #[tokio::test]
 async fn origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of_claimed_user_id() {
@@ -1583,7 +1583,7 @@ async fn playback_signals_on_8097_keep_managed_keys_active() {
     );
     // …and the :19798 route now promotes the active key end to end.
     let p_app = state.p_router(PRouteScope::Shared);
-    let mut req = request(Method::GET, "/p/115/key1.mkv");
+    let mut req = request(Method::GET, "/p/115/42/key1.mkv");
     req.headers_mut()
         .insert(header::USER_AGENT, "Lavf/61.7.100".parse().unwrap());
     let res = p_app.clone().oneshot(req).await.unwrap();
@@ -1595,7 +1595,7 @@ async fn playback_signals_on_8097_keep_managed_keys_active() {
     // A key never seen on :8097 stays a background probe.
     resolver.link("key2", "https://cdn.example/key2.mkv");
     let res = p_app
-        .oneshot(request(Method::GET, "/p/115/key2.mkv"))
+        .oneshot(request(Method::GET, "/p/115/42/key2.mkv"))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FOUND);
@@ -2312,5 +2312,48 @@ async fn slow_action_success_cannot_issue_a_link_after_newer_refusal() {
         if !during_resolution {
             assert!(resolver.calls().await.is_empty());
         }
+    }
+}
+
+#[tokio::test]
+async fn invalid_managed_sources_never_resolve_or_fall_back_to_the_origin() {
+    for (source, expected) in [
+        (
+            "http://vane.lan:19798/p/115/key1.mkv",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "http://vane.lan:19798/p/115/42/vane_0123456789abcdef0123456789abcdef.mkv",
+            StatusCode::NOT_FOUND,
+        ),
+        (MANAGED, StatusCode::FOUND),
+    ] {
+        let up = MockServer::start().await;
+        mount_policy(&up).await;
+        Mock::given(path("/emby/Items"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(oracle_json("/media/movies/Movie.strm", source)),
+            )
+            .mount(&up)
+            .await;
+        let resolver = Arc::new(RecordingResolver::new());
+        resolver.link("key1", "https://cdn.example/movie.mkv");
+        let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+        let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+        let res = app
+            .oneshot(stream(
+                "/emby/Videos/42/stream?Static=true",
+                Some(GOOD),
+                "Player",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), expected);
+        assert_eq!(
+            resolver.calls().await.len(),
+            usize::from(expected == StatusCode::FOUND)
+        );
+        assert_eq!(hits(&up, "/emby/Videos/42/stream").await, 0);
     }
 }

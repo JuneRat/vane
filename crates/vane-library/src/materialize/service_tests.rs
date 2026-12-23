@@ -131,6 +131,7 @@ fn run(task: &SyncTask, partial: bool) -> MaterializationRun {
         partial,
         coverage: Some((Scope::Subtree, String::new())),
         policy: MaterializationPolicy {
+            user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
             internal_base: InternalBase::new("http://vane.local").unwrap(),
             internal_base_aliases: vec![],
         },

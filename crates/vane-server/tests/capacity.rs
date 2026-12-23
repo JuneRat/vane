@@ -266,6 +266,11 @@ async fn experiment(database: String) {
     accounts::insert(&app.pool, &account, &app.key)
         .await
         .unwrap();
+    assert!(
+        vane_db::repos::account_auth::bind_identity(&app.pool, account.id(), 1, "42")
+            .await
+            .unwrap()
+    );
     let task = SyncTask::create(
         "capacity library",
         account.id(),

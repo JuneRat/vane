@@ -304,6 +304,7 @@ async fn mount_storage(wire: &MockServer, cdn_url: &str) {
             json!({"uid":"u1","time":1,"sign":"s","qrcode":"https://115.com/s/u1"}),
         ),
         ("GET", "/get/status/", json!({"status":2})),
+        ("GET", "/open/user/info", json!({"user_id":"42"})),
         (
             "POST",
             "/open/deviceCodeToToken",
@@ -373,7 +374,7 @@ async fn mount_emby(wire: &MockServer, internal: &str) {
         .await;
     let item = json!({
         "Id":"browser-item","Path":"/media/BrowserMovie.strm",
-        "MediaSources":[{"Id":"source-browser","Path":format!("{internal}/p/115/browserkey1.mkv")}]
+        "MediaSources":[{"Id":"source-browser","Path":format!("{internal}/p/115/42/browserkey1.mkv")}]
     });
     for (token, status, items) in [
         ("allowed-client", 200, json!([item])),
@@ -444,7 +445,7 @@ async fn verify_persistence(app: &App, result: &BrowserResult, media: &Path, int
     assert_eq!(files[0].local_rel_path(), Some("BrowserMovie.strm"));
     assert_eq!(
         std::fs::read(media.join("BrowserMovie.strm")).unwrap(),
-        format!("{internal}/p/115/browserkey1.mkv").as_bytes()
+        format!("{internal}/p/115/42/browserkey1.mkv").as_bytes()
     );
     assert_eq!(
         std::fs::read(media.join("UNMANAGED.txt")).unwrap(),

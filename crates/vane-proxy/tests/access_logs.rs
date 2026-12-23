@@ -133,7 +133,7 @@ async fn oracle(up: &MockServer) {
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "TotalRecordCount": 1,
             "Items": [{"Id": ITEM, "Path": "/media/task/private-name.strm", "MediaSources": [
-                {"Id": "private-source", "Path": format!("{BASE}/p/115/{KEY}.mkv")},
+                {"Id": "private-source", "Path": format!("{BASE}/p/115/42/{KEY}.mkv")},
                 {"Id": "private-local", "Path": "/media/private-local.mkv"}
             ]}]
         })).set_delay(Duration::from_millis(15)))
@@ -365,7 +365,7 @@ async fn resolver_errors_and_invalid_redirects_log_only_fixed_classifications() 
             (state.proxy_router(8097), STREAM.to_owned(), "client"),
             (
                 state.p_router(PRouteScope::Shared),
-                format!("/p/115/{KEY}.mkv"),
+                format!("/p/115/42/{KEY}.mkv"),
                 "internal",
             ),
         ] {
@@ -402,7 +402,8 @@ async fn internal_resolve_scopes_and_rejections_have_safe_context() {
     let (_, resolver, state, task) = fixture().await;
     resolver.link(KEY, LINK);
     let id = state.servers().servers()[0].id;
-    let uri = format!("/p/115/{KEY}.mkv?api_key={TOKEN}");
+    let uri = format!("/p/115/42/{KEY}.mkv");
+    let with_query = format!("{uri}?api_key={TOKEN}");
     for (scope, expected_server, expected_task) in [
         (
             PRouteScope::Shared,
@@ -425,6 +426,7 @@ async fn internal_resolve_scopes_and_rejections_have_safe_context() {
         );
     }
     for (method, uri, status, reason) in [
+        (Method::GET, with_query.as_str(), 404, "invalid_path"),
         (Method::POST, uri.as_str(), 405, "method_not_allowed"),
         (
             Method::from_bytes(b"private-method").unwrap(),
@@ -434,7 +436,7 @@ async fn internal_resolve_scopes_and_rejections_have_safe_context() {
         ),
         (
             Method::GET,
-            "/p/115/private-invalid/path",
+            "/p/115/42/private-invalid/path",
             404,
             "invalid_path",
         ),

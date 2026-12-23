@@ -1,6 +1,6 @@
 //! `vane-proxy` — Emby / Jellyfin reverse proxy and `/p/` resolver front end.
 //!
-//! Defines the `LinkResolver` port and implements the `/p/{driver}/{segment}`
+//! Defines the `LinkResolver` port and implements the `/p/{driver}/{user_id}/{segment}`
 //! route, the multi-instance 302 reverse proxy with two-layer authorization and
 //! WebSocket pass-through. Zero DB / driver coupling: every lookup is delegated
 //! to `LinkResolver` (docs/architecture.md).

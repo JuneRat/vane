@@ -167,11 +167,11 @@ async fn first_scan_materialises_strm_and_metadata_then_is_a_noop() {
     let movies_dir = dir.path().join("Movies");
     assert_eq!(
         read(&movies_dir.join("Movie.strm")),
-        strm_url("pkmovie", "mkv").as_bytes()
+        strm_url(&t, "pkmovie", "mkv").as_bytes()
     );
     assert_eq!(
         read(&movies_dir.join("Movie - mp4.strm")),
-        strm_url("pkmovie2", "mp4").as_bytes()
+        strm_url(&t, "pkmovie2", "mp4").as_bytes()
     );
     assert_eq!(read(&movies_dir.join("Movie.nfo")), nfo_bytes);
     assert_eq!(read(&movies_dir.join("Poster.jpg")).len(), 1000);
@@ -259,7 +259,7 @@ async fn sticky_naming_never_renames_an_active_strm() {
     );
     run(&engine, &t).await;
     let first = dir.path().join("Movies/Film (2020).strm");
-    assert_eq!(read(&first), strm_url("pc1", "mkv").as_bytes());
+    assert_eq!(read(&first), strm_url(&t, "pc1", "mkv").as_bytes());
     let before = mtime(&first);
 
     // A same-stem sibling arrives later: the ACTIVE path is sticky, the new
@@ -276,7 +276,7 @@ async fn sticky_naming_never_renames_an_active_strm() {
     assert_eq!(mtime(&first), before, "existing .strm untouched");
     assert_eq!(
         read(&dir.path().join("Movies/Film (2020) - mp4.strm")),
-        strm_url("pc2", "mp4").as_bytes()
+        strm_url(&t, "pc2", "mp4").as_bytes()
     );
     let r1 = row_by_file_id(&engine.pool, t.id(), "201").await.unwrap();
     assert_eq!(r1.local_rel_path(), Some("Movies/Film (2020).strm"));
@@ -333,7 +333,7 @@ async fn remote_rename_moves_with_noreplace_and_conflict_keeps_old_path() {
     );
     assert_eq!(
         read(&dir.path().join("Z/X.strm")),
-        strm_url("pcx", "mkv").as_bytes()
+        strm_url(&t, "pcx", "mkv").as_bytes()
     );
     let row = row_by_file_id(&engine.pool, t.id(), "301").await.unwrap();
     assert_eq!(
@@ -363,7 +363,7 @@ async fn remote_rename_moves_with_noreplace_and_conflict_keeps_old_path() {
     assert_eq!(row.pending_target_path(), Some("W/X.strm"));
     assert_eq!(
         read(&dir.path().join("Z/X.strm")),
-        strm_url("pcx", "mkv").as_bytes(),
+        strm_url(&t, "pcx", "mkv").as_bytes(),
         "source kept"
     );
     assert_eq!(
@@ -395,7 +395,11 @@ async fn foreign_files_are_never_overwritten_but_vane_files_are_adopted() {
     // Emby wrote its own NFO with different content.
     fs::write(movies_dir.join("M.nfo"), b"<emby>generated</emby>").unwrap();
     // A previous Vane install left a canonical .strm for N.mkv.
-    fs::write(movies_dir.join("N.strm"), strm_url("pcn", "mkv").as_bytes()).unwrap();
+    fs::write(
+        movies_dir.join("N.strm"),
+        strm_url(&t, "pcn", "mkv").as_bytes(),
+    )
+    .unwrap();
     let foreign_mtime = mtime(&movies_dir.join("M.nfo"));
     let adopted_mtime = mtime(&movies_dir.join("N.strm"));
 
@@ -427,7 +431,7 @@ async fn foreign_files_are_never_overwritten_but_vane_files_are_adopted() {
     );
     assert_eq!(
         read(&movies_dir.join("M.strm")),
-        strm_url("pcm", "mkv").as_bytes()
+        strm_url(&t, "pcm", "mkv").as_bytes()
     );
     assert_eq!(
         read(&movies_dir.join("M.nfo")),
@@ -437,7 +441,7 @@ async fn foreign_files_are_never_overwritten_but_vane_files_are_adopted() {
     assert_eq!(mtime(&movies_dir.join("M.nfo")), foreign_mtime);
     assert_eq!(
         read(&movies_dir.join("N.strm")),
-        strm_url("pcn", "mkv").as_bytes()
+        strm_url(&t, "pcn", "mkv").as_bytes()
     );
     assert_eq!(
         mtime(&movies_dir.join("N.strm")),
@@ -1337,11 +1341,19 @@ async fn crash_leftover_intents_converge_by_fingerprint() {
     let movies_dir = dir.path().join("Movies");
     fs::create_dir(&movies_dir).unwrap();
     // (a) WRITING at A.strm with our exact content, remote gone → ACTIVE.
-    fs::write(movies_dir.join("A.strm"), strm_url("pca", "mkv").as_bytes()).unwrap();
+    fs::write(
+        movies_dir.join("A.strm"),
+        strm_url(&t, "pca", "mkv").as_bytes(),
+    )
+    .unwrap();
     // (b) WRITING at B.nfo, foreign bytes → CONFLICT_CREATE (file untouched).
     fs::write(movies_dir.join("B.nfo"), b"emby").unwrap();
     // (c) MOVING old C.strm (absent) → D.strm (present, ours) → ACTIVE at D.
-    fs::write(movies_dir.join("D.strm"), strm_url("pcc", "mkv").as_bytes()).unwrap();
+    fs::write(
+        movies_dir.join("D.strm"),
+        strm_url(&t, "pcc", "mkv").as_bytes(),
+    )
+    .unwrap();
     let a = insert_intent(
         &engine.pool,
         &t,
@@ -1468,7 +1480,7 @@ async fn symlinked_directory_inside_the_root_is_never_followed() {
     );
     assert_eq!(
         read(&dir.path().join("Movies/X.strm")),
-        strm_url("pcx", "mkv").as_bytes()
+        strm_url(&t, "pcx", "mkv").as_bytes()
     );
 }
 
@@ -1662,7 +1674,7 @@ async fn root_level_files_reserve_their_names_across_scans() {
     assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
     assert_eq!(
         read(&dir.path().join("Movie.strm")),
-        strm_url("pc1", "mkv").as_bytes()
+        strm_url(&t, "pc1", "mkv").as_bytes()
     );
 
     // A same-stem sibling arrives: the root-level `Movie.strm` must be seen as
@@ -1677,11 +1689,11 @@ async fn root_level_files_reserve_their_names_across_scans() {
     assert_eq!((report.stats.created, report.stats.fs_errors), (1, 0));
     assert_eq!(
         read(&dir.path().join("Movie.strm")),
-        strm_url("pc1", "mkv").as_bytes()
+        strm_url(&t, "pc1", "mkv").as_bytes()
     );
     assert_eq!(
         read(&dir.path().join("Movie - mp4.strm")),
-        strm_url("pc2", "mp4").as_bytes()
+        strm_url(&t, "pc2", "mp4").as_bytes()
     );
     let r2 = row_by_file_id(&engine.pool, t.id(), "302").await.unwrap();
     assert_eq!(r2.local_rel_path(), Some("Movie - mp4.strm"));
@@ -1702,7 +1714,7 @@ async fn blocked_move_keeps_the_old_path_reserved_for_later_files() {
     let movies_dir = dir.path().join("Movies");
     assert_eq!(
         read(&movies_dir.join("A.strm")),
-        strm_url("pc1", "mkv").as_bytes()
+        strm_url(&t, "pc1", "mkv").as_bytes()
     );
 
     // Run 2: `A.mkv` was renamed to `1.mkv` remotely (sorts before `A.mp4`),
@@ -1730,14 +1742,14 @@ async fn blocked_move_keeps_the_old_path_reserved_for_later_files() {
     );
     assert_eq!(
         read(&movies_dir.join("A.strm")),
-        strm_url("pc1", "mkv").as_bytes()
+        strm_url(&t, "pc1", "mkv").as_bytes()
     );
     let r2 = row_by_file_id(&engine.pool, t.id(), "402").await.unwrap();
     assert_eq!(r2.status(), FileStatus::Active);
     assert_eq!(r2.local_rel_path(), Some("Movies/A - mp4.strm"));
     assert_eq!(
         read(&movies_dir.join("A - mp4.strm")),
-        strm_url("pc2", "mp4").as_bytes()
+        strm_url(&t, "pc2", "mp4").as_bytes()
     );
 }
 
@@ -1756,7 +1768,7 @@ async fn fs_error_on_an_owned_file_never_counts_as_remote_missing() {
     let movies_dir = dir.path().join("Movies");
     assert_eq!(
         read(&movies_dir.join("Movie.strm")),
-        strm_url("pc1", "mkv").as_bytes()
+        strm_url(&t, "pc1", "mkv").as_bytes()
     );
 
     // The pick code changes in place (new `.strm` content), but the directory
@@ -1780,7 +1792,7 @@ async fn fs_error_on_an_owned_file_never_counts_as_remote_missing() {
 
     assert_eq!(
         read(&movies_dir.join("Movie.strm")),
-        strm_url("pc1", "mkv").as_bytes(),
+        strm_url(&t, "pc1", "mkv").as_bytes(),
         "nothing changed on disk"
     );
 
@@ -1789,7 +1801,7 @@ async fn fs_error_on_an_owned_file_never_counts_as_remote_missing() {
     assert_eq!(third.stats.rewritten, 1, "{third:?}");
     assert_eq!(
         read(&movies_dir.join("Movie.strm")),
-        strm_url("pc1b", "mkv").as_bytes()
+        strm_url(&t, "pc1b", "mkv").as_bytes()
     );
     drop(first);
 }
@@ -1819,7 +1831,7 @@ async fn moving_orphan_with_a_foreign_target_is_neither_adopted_nor_unlinked() {
     )
     .await;
     fs::remove_file(movies_dir.join("A.strm")).unwrap();
-    let foreign = strm_url("pcOther", "mkv").as_bytes().to_vec();
+    let foreign = strm_url(&t, "pcOther", "mkv").as_bytes().to_vec();
     fs::write(movies_dir.join("B.strm"), &foreign).unwrap();
     driver.set("1", movies(vec![])); // the file vanished remotely: orphan intent
 
@@ -1871,7 +1883,7 @@ async fn blocked_move_with_a_vanished_source_recreates_without_clobbering() {
         movies(vec![file("611", "B.mkv", 700 * MB, "pc611", None)]),
     );
     fs::remove_file(movies_dir.join("A.strm")).unwrap();
-    let foreign = strm_url("pcOther", "mkv").as_bytes().to_vec();
+    let foreign = strm_url(&t, "pcOther", "mkv").as_bytes().to_vec();
     fs::write(movies_dir.join("B.strm"), &foreign).unwrap();
 
     let report = run(&engine, &t).await;
@@ -1909,7 +1921,7 @@ async fn blocked_move_with_a_vanished_source_recreates_without_clobbering() {
     );
     assert_eq!(
         read(&movies_dir.join("B.strm")),
-        strm_url("pc611", "mkv").as_bytes()
+        strm_url(&t, "pc611", "mkv").as_bytes()
     );
 }
 
@@ -2043,7 +2055,7 @@ async fn copy_then_delete_on_the_netdisk_is_matched_as_a_move() {
     run(&engine, &t).await;
     assert_eq!(
         read(&movies_dir.join("A.strm")),
-        strm_url("pc801", "mkv").as_bytes()
+        strm_url(&t, "pc801", "mkv").as_bytes()
     );
 
     // The file was copied to B.mkv (new id, new pick code, same bytes) and the
@@ -2067,7 +2079,7 @@ async fn copy_then_delete_on_the_netdisk_is_matched_as_a_move() {
     assert!(!movies_dir.join("A.strm").exists());
     assert_eq!(
         read(&movies_dir.join("B.strm")),
-        strm_url("pc802", "mkv").as_bytes()
+        strm_url(&t, "pc802", "mkv").as_bytes()
     );
     let row = row_by_file_id(&engine.pool, t.id(), "802").await.unwrap();
     assert_eq!(
@@ -2168,7 +2180,7 @@ async fn blocked_adoption_keeps_the_held_copy_playable_and_retries_the_move() {
     run(&engine, &t).await;
     // Copied to B.mkv (original deleted) while a foreign file occupies the
     // new local name.
-    let foreign = strm_url("pcOther", "mkv").as_bytes().to_vec();
+    let foreign = strm_url(&t, "pcOther", "mkv").as_bytes().to_vec();
     fs::write(movies_dir.join("B.strm"), &foreign).unwrap();
     driver.set(
         "1",
@@ -2184,7 +2196,7 @@ async fn blocked_adoption_keeps_the_held_copy_playable_and_retries_the_move() {
     assert!(row_by_file_id(&engine.pool, t.id(), "821").await.is_none());
     assert_eq!(
         read(&movies_dir.join("A.strm")),
-        strm_url("pc822", "mkv").as_bytes(),
+        strm_url(&t, "pc822", "mkv").as_bytes(),
         "held copy follows the new pick code"
     );
     assert_eq!(
@@ -2200,7 +2212,7 @@ async fn blocked_adoption_keeps_the_held_copy_playable_and_retries_the_move() {
     assert!(!movies_dir.join("A.strm").exists());
     assert_eq!(
         read(&movies_dir.join("B.strm")),
-        strm_url("pc822", "mkv").as_bytes()
+        strm_url(&t, "pc822", "mkv").as_bytes()
     );
 }
 

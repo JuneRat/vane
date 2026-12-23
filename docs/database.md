@@ -1,12 +1,12 @@
 # 数据库与数据模型
 
-PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），以合并基线 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql) 起步并按序应用增量嵌入迁移（现含 [2026122001_output_catchup.sql](../crates/vane-db/migrations/2026122001_output_catchup.sql) 与 [2026122002_recovery_mode.sql](../crates/vane-db/migrations/2026122002_recovery_mode.sql)）。 SQL 默认值与触发器采用 PG 13+ 内置 `gen_random_uuid()`，应用层有序主键与代次标识使用 Rust `Uuid::now_v7()` 生成。
+PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[单一基线](#迁移与版本边界)。SQL 默认值与触发器采用内置 `gen_random_uuid()`，应用层有序主键与代次标识使用 Rust `Uuid::now_v7()` 生成。
 
 ## 部署与数据库身份
 
-两种 [NAS 模板](deployment.md#单文件-compose) 共用 PostgreSQL 15+、单一基线嵌入迁移及非空异构库保护（`PG_TARGET`：首次初始化要求 `public` 无无关表对象，后续要求存在 `_sqlx_migrations` 与 `recovery_admission`）。默认容器入口按 `PUID`/`PGID`（默认 `1000`）降权，并在启动业务前自动执行 `vane migrate`（检查数据库版本 ≥ 15 并应用待执行迁移）；直接运行 `verify-restore`、`prepare-recovery`、`reset-password` 等维护命令不触发自动迁移。外部 PG 的备份与还原由 [pgtools 客户端](deployment.md#停服备份) 通过同一 `VANE_DATABASE_URL` 完成。
+两种 [NAS 模板](deployment.md#单文件-compose) 共用 PostgreSQL 15+、单一基线嵌入迁移及非空异构库保护（`PG_TARGET`：首次初始化要求专用空库，后续检查迁移历史与关键对象）。默认容器入口按 `PUID`/`PGID`（默认 `1000`）降权，并在启动业务前自动执行 `vane migrate`（检查数据库版本 ≥ 15 并应用待执行迁移）；直接运行 `verify-restore`、`prepare-recovery`、`reset-password` 等维护命令不触发自动迁移。外部 PG 的备份与还原由 [pgtools 客户端](deployment.md#停服备份) 通过同一 `VANE_DATABASE_URL` 完成。
 
-需要最小权限双角色隔离的加固部署可使用根目录 [docker-compose.yml](../docker-compose.yml)（或手动执行一次 `vane migrate` 配合 `VANE_PG_RUNTIME_PASSWORD` / `VANE_PG_EXISTING_ROLE`，并在业务容器设置 `VANE_SKIP_MIGRATE=1`）：维护身份负责建表与授权，常驻运行角色仅获授 `public` 业务表读写、序列和函数权限，且被撤回 `_sqlx_migrations` 写权限与 `master_key_check` 改删权限。
+需要最小权限双角色隔离的加固部署可使用根目录 [docker-compose.yml](../docker-compose.yml)（或手动执行一次 `vane migrate` 配合 `VANE_PG_RUNTIME_PASSWORD` / `VANE_PG_EXISTING_ROLE`，并在业务容器设置 `VANE_SKIP_MIGRATE=1`）：维护身份负责建表与授权，常驻运行角色仅获授 `public` 业务表读写、序列和函数权限，且被撤回 `_sqlx_migrations` 写权限与 `master_key_check` 改删权限。运行角色可新增身份，已有身份行只允许更新授权会话和时间戳。
 
 应用查询池每次新建连接先取得共享维护锁，PG 重启后重连同样执行。离线准备恢复使用独占锁。应用运行时不要执行恢复，维护开始前仍须停掉所有 core/all 进程。
 
@@ -22,7 +22,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），以合并基线 
 
 ## 多目标映射
 
-基线将账号与远端根的唯一性限定到主任务。独立输出通过 `sync_tasks.source_task_id` 和账号、远端 ID、路径的复合外键绑定来源；当主任务分发因目标任务锁忙碌、挂载暂时不可用或瞬态 I/O 失败未完成该输出时，持久化标记 `sync_tasks.needs_output_catchup = true`。后续普通增量分发成功不清除该标记，由调度器在确认输出根可达且无未结算入库请求时，通过 `library_requests` 自动受理一次全量只增不删（`FULL` / `Upsert`）持久补偿请求并接管清除标记；文件冲突与配置异常保留人工处理。每个目标与 `sync_runs.source_run_id` 的组合至多登记一次。来源历史可独立清理。`output_play_keys` 按任务、文件和网盘键保存随机引用，解析还需匹配当前受管文件。运行规则见[多目标输出](features.md#受管文件与多目标输出)。
+基线将账号与远端根的唯一性限定到主任务。独立输出通过 `sync_tasks.source_task_id` 和账号、远端 ID、路径的复合外键绑定来源；当主任务分发因目标任务锁忙碌、挂载暂时不可用或瞬态 I/O 失败未完成该输出时，持久化标记 `sync_tasks.needs_output_catchup = true`。后续普通增量分发成功不清除该标记，由调度器在确认输出根可达且无未结算入库请求时，通过 `library_requests` 自动受理一次全量只增不删（`FULL` / `Upsert`）持久补偿请求并接管清除标记；文件冲突与配置异常保留人工处理。每个目标与 `sync_runs.source_run_id` 的组合至多登记一次。来源历史可独立清理。各输出保存真实网盘键，解析在已核验 UID 对应账号内匹配当前受管文件及授权范围。运行规则见[多目标输出](features.md#受管文件与多目标输出)。
 
 ## 当前持久模型
 
@@ -53,7 +53,9 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 ## 迁移与版本边界
 
-初始基线迁移为 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql)，其后增量迁移按时间戳递增追加（当前至 [2026122002_recovery_mode.sql](../crates/vane-db/migrations/2026122002_recovery_mode.sql)）。它直接建立当前 schema、索引/约束/触发器与路由修订单例，不执行历史数据回填。原 0001–0040 链已移除，其原批次验证不能作为当前迁移验收。
+开发版仅使用 [2026122301_current.sql](../crates/vane-db/migrations/2026122301_current.sql)，已合入输出补偿及恢复模式。初始化在会话锁内复查目标。保留任务退役、逐实例解析和节点授权，移除 `output_play_keys`。
+
+`account_115_identities` 以账号为主键，`user_id` 唯一并保留 1–32 位 ASCII 数字原文。扫码先在事务外核验身份，再原子保存凭据和 UID。并发新建按 UID 串行，更新检查原身份和凭据版本，重复提交同一授权会话不重复写入。
 
 2026-12-12 用户明确允许旧 Vane 开发数据不保留。新安装/开发切换使用新空库，旧 schema 自动升级不受支持，迁移器和只读 verify-restore 必须核对嵌入迁移的版本、成功标记和 checksum。不能修改历史期限或状态制造通过，也不能把不完整当前表解释为空库存。
 
@@ -63,6 +65,6 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 当前 [format 3 成套备份](deployment.md#备份前提)要求完整、静止、独立的 /data 快照及显式 key mode。数据库 dump、全部当前库存、凭据审计引用和文件清单必须匹配，旧 schema、format 1/2 和 key-only bundle 明确拒绝。
 
-只读恢复入口先核对精确 schema，再读取当前账号、策略、节点授权与入库/整理/预热配置，不执行迁移、重放或派发。实际恢复前运行 `vane prepare-recovery` 开启维护暂停，按[恢复顺序](deployment.md#恢复顺序)核对绑定后在控制台或 CLI 解除暂停。源码和镜像验证见[本轮迁移记录](validation/current-architecture-migration-2026-12-12.md)。
+只读恢复入口先核对精确 schema，再读取当前账号、策略、节点授权与入库/整理/预热配置，不执行迁移、重放或派发。实际恢复前运行 `vane prepare-recovery` 开启维护暂停，按[恢复顺序](deployment.md#恢复顺序)核对绑定后在控制台或 CLI 解除暂停。源码和镜像验证见[验证索引](validation/README.md)。
 
 部分源码注释中的 `database.md §` 编号对应[重设计前的数据库章节](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/database-baseline.md)，仅供历史追溯。

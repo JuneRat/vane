@@ -141,6 +141,7 @@ impl RunCtx<'_> {
                 pool: self.pool.clone(),
                 task: setup.task,
                 account_id: self.account_id,
+                user_id: self.user_id.clone(),
                 driver_kind: self.driver_kind,
                 driver: self.driver.clone(),
                 class: self.class,

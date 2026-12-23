@@ -19,7 +19,7 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
-const MANAGED: &str = "http://vane.lan:19798/p/115/key1.mp4";
+const MANAGED: &str = "http://vane.lan:19798/p/115/42/key1.mp4";
 
 fn sources() -> serde_json::Value {
     serde_json::json!({
@@ -27,10 +27,10 @@ fn sources() -> serde_json::Value {
             {"Id": "managed", "Path": MANAGED, "Protocol": "Http", "Container": "mp4",
              "SupportsDirectPlay": true, "SupportsDirectStream": true, "SupportsTranscoding": true,
              "RequiredHttpHeaders": {}, "TranscodingUrl": "/Videos/42/master.m3u8?VideoCodec=h264"},
-            {"Id": "alternate", "Path": "http://old-vane:19798/p/115/key2.mkv", "Protocol": "Http",
+            {"Id": "alternate", "Path": "http://old-vane:19798/p/115/42/key2.mkv", "Protocol": "Http",
              "Container": "mkv", "SupportsDirectPlay": true, "SupportsDirectStream": false},
             {"Id": "local", "Path": "/media/local.mp4", "Protocol": "File", "SupportsDirectPlay": true},
-            {"Id": "foreign", "Path": "http://other:19798/p/115/key3.mp4", "Protocol": "Http", "SupportsDirectPlay": true},
+            {"Id": "foreign", "Path": "http://other:19798/p/115/42/key3.mp4", "Protocol": "Http", "SupportsDirectPlay": true},
             {"Id": "transcode", "Path": MANAGED, "Protocol": "Http", "SupportsDirectPlay": false,
              "SupportsDirectStream": false, "SupportsTranscoding": true, "TranscodingUrl": "/Videos/42/master.m3u8"},
             {"Id": "unknown-protocol", "Path": MANAGED, "SupportsDirectPlay": true}

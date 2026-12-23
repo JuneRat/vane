@@ -133,6 +133,12 @@ async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid
     accounts::insert(&app.pool, &account, &app.key)
         .await
         .unwrap();
+    let uid = account.id().as_uuid().as_u64_pair().1.to_string();
+    assert!(
+        vane_db::repos::account_auth::bind_identity(&app.pool, account.id(), 1, &uid)
+            .await
+            .unwrap()
+    );
     let task = SyncTask::create(
         &format!("observation-restore-{}", uuid::Uuid::now_v7().simple()),
         account.id(),

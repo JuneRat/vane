@@ -38,7 +38,7 @@ fn remote(url: &str, node: &str, token: &str) -> Arc<RemoteLinkResolver> {
 async fn mounted_media(key: &str) -> MockServer {
     let media = MockServer::start().await;
     crate::common::allow_playback(&media).await;
-    let item = serde_json::json!({"Id":"42","MediaSources":[{"Id":"ms","Path":format!("http://core.fixture:19798/p/115/{key}.mkv")}]});
+    let item = serde_json::json!({"Id":"42","MediaSources":[{"Id":"ms","Path":format!("http://core.fixture:19798/p/115/42/{key}.mkv")}]});
     for (token, items) in [("allowed", vec![item]), ("forbidden", vec![])] {
         Mock::given(method("GET"))
             .and(path("/emby/Items"))
@@ -190,6 +190,11 @@ async fn two_proxy_grants_isolate_playback_share_explicitly_and_fence_revocation
 async fn exercise(pool: &PgPool) {
     let key = Arc::new(MasterKey::from_high_entropy([9; 32]));
     let account = account(pool, &key).await;
+    assert!(
+        vane_db::repos::account_auth::bind_identity(pool, account.id(), 1, "42")
+            .await
+            .unwrap()
+    );
     let tasks = [TaskId::generate(), TaskId::generate()];
     let keys = [
         PlayKey::new("grant_movie_a").unwrap(),
@@ -328,6 +333,7 @@ async fn exercise(pool: &PgPool) {
     }
     let allowed = HashSet::from(tasks);
     let request = |i: usize| ResolveRequest {
+        user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
         driver: DriverKind::Open115,
         play_key: &keys[i],
         media_server_id: Some(servers[i].id()),
@@ -408,6 +414,7 @@ async fn exercise(pool: &PgPool) {
     let scope = allowed.clone();
     let pending = tokio::spawn(async move {
         call.resolve(ResolveRequest {
+            user_id: vane_core::ids::UserIdentity::parse("42").unwrap(),
             driver: DriverKind::Open115,
             play_key: &play_key,
             media_server_id: Some(instance),
@@ -589,6 +596,11 @@ async fn live_media_servers_enforce_user_policy_cache_window_and_node_revocation
 async fn exercise_live_media(pool: &PgPool, live: LiveMediaFixture) {
     let key = Arc::new(MasterKey::from_high_entropy([11; 32]));
     let account = account(pool, &key).await;
+    assert!(
+        vane_db::repos::account_auth::bind_identity(pool, account.id(), 1, "42")
+            .await
+            .unwrap()
+    );
     let driver = MockDriver::shared();
     driver.default_download("https://cdn.example/live-verified", Some(7200));
     let client = reqwest::Client::builder()

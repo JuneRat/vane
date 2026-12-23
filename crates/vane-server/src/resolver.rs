@@ -421,12 +421,22 @@ impl LinkResolver for DirectLinkResolver {
             .lookup
             .resolve(
                 req.driver,
+                &req.user_id,
                 req.play_key,
                 req.allowed_tasks.map(|_| tasks.as_slice()),
                 req.media_server_id,
             )
             .await
             .map_err(|_| ResolveError::Upstream("authorization lookup failed".into()))?;
+        let current = self
+            .deps
+            .directory
+            .info(account)
+            .await
+            .map_err(|_| ResolveError::Upstream("account lookup failed".into()))?;
+        if current.status() != AccountStatus::Active || current.driver_kind() != req.driver {
+            return Err(ResolveError::NotFound);
+        }
         match fail_closed_select(hits) {
             vane_db::rows::ResolveOutcome::Single(hit) if hit.account_id == account.as_uuid() => {
                 Ok(link)
@@ -445,7 +455,13 @@ impl DirectLinkResolver {
         let allowed = req.allowed_tasks.map(|_| tasks.as_slice());
         let hits = self
             .lookup
-            .resolve(req.driver, req.play_key, allowed, req.media_server_id)
+            .resolve(
+                req.driver,
+                &req.user_id,
+                req.play_key,
+                allowed,
+                req.media_server_id,
+            )
             .await
             .map_err(|e| {
                 tracing::error!(error = %e, "playback lookup failed");
@@ -456,7 +472,10 @@ impl DirectLinkResolver {
             vane_db::rows::ResolveOutcome::Ambiguous { accounts } => {
                 vane_core::metrics::resolver("ambiguous");
                 // Never guess by ordering: two accounts claim the same play key.
-                tracing::error!(play_key = %req.play_key, ?accounts, "cross-account play_key collision: refusing to resolve");
+                tracing::error!(
+                    ?accounts,
+                    "cross-account play_key collision: refusing to resolve"
+                );
                 return Err(ResolveError::Ambiguous { accounts });
             }
             vane_db::rows::ResolveOutcome::Single(h) => h,
@@ -471,12 +490,7 @@ impl DirectLinkResolver {
         if info.status() != AccountStatus::Active || info.driver_kind() != req.driver {
             return Err(ResolveError::NotFound);
         }
-        let provider_key = self
-            .lookup
-            .provider_key(&hit, req.play_key)
-            .await
-            .map_err(|_| ResolveError::NotFound)?;
-        let key = CacheKey::new(&info, &provider_key, req.user_agent, req.client_ip);
+        let key = CacheKey::new(&info, req.play_key, req.user_agent, req.client_ip);
         if let Some(c) = self.deps.cache.get(&key).await {
             vane_core::metrics::cache("hit");
             return Ok((c.link, account, false));
@@ -530,7 +544,7 @@ impl DirectLinkResolver {
                 FetchWork {
                     key: key.clone(),
                     info,
-                    play_key: provider_key,
+                    play_key: req.play_key.clone(),
                     user_agent: req.user_agent.to_owned(),
                     class: req.class,
                     cell: Arc::clone(&cell),

@@ -4,7 +4,10 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use vane_cloud::enums::AccountStatus;
 use vane_cloud::{account::Account, credentials::Credentials};
-use vane_core::{crypto::MasterKey, ids::AccountId};
+use vane_core::{
+    crypto::MasterKey,
+    ids::{AccountId, UserIdentity},
+};
 
 fn valid_identity(user: &str) -> Result<()> {
     vane_cloud::account::UserIdentity::parse(user)
@@ -24,6 +27,17 @@ pub async fn identity(pool: &PgPool, id: AccountId) -> Result<Option<String>> {
     Ok(user)
 }
 
+/// Missing or malformed identities must never produce a playable file.
+pub async fn required_identity(pool: &PgPool, id: AccountId) -> Result<UserIdentity> {
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT user_id FROM account_115_identities WHERE account_id=$1")
+            .bind(id.as_uuid())
+            .fetch_optional(pool)
+            .await?;
+    UserIdentity::parse(raw.as_deref().unwrap_or_default())
+        .map_err(|_| DbError::invariant("missing or invalid verified 115 identity"))
+}
+
 /// Pin a verified identity only if the exact probed credential version remains current.
 pub async fn bind_identity(pool: &PgPool, id: AccountId, version: i64, user: &str) -> Result<bool> {
     valid_identity(user)?;
@@ -36,14 +50,14 @@ pub async fn bind_identity(pool: &PgPool, id: AccountId, version: i64, user: &st
     if current != Some(version) {
         return Ok(false);
     }
-    sqlx::query("INSERT INTO account_115_identities(account_id,user_id) VALUES($1,$2) ON CONFLICT(account_id) DO NOTHING")
+    sqlx::query("INSERT INTO account_115_identities(account_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
         .bind(id.as_uuid()).bind(user).execute(&mut *tx).await?;
-    let saved: String =
+    let saved: Option<String> =
         sqlx::query_scalar("SELECT user_id FROM account_115_identities WHERE account_id=$1")
             .bind(id.as_uuid())
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
-    if saved != user {
+    if saved.as_deref() != Some(user) {
         return Ok(false);
     }
     tx.commit().await?;
@@ -56,6 +70,7 @@ pub struct Expected {
     pub event_generation: Option<i64>,
 }
 
+#[derive(Clone)]
 pub enum Write<'a> {
     New(&'a Account),
     Existing {
@@ -70,6 +85,7 @@ pub enum Saved {
     Applied,
     Stale,
     IdentityMismatch,
+    AlreadyRegistered,
 }
 
 /// Dual-credential callers hold AccountEvents then AccountTokenRefresh locks.
@@ -98,6 +114,22 @@ pub async fn save(
     sqlx::query("SET LOCAL statement_timeout = '15s'")
         .execute(&mut *tx)
         .await?;
+    // Duplicate scans can race with different local IDs and the same name.
+    // Serialize registration before inserting the account or its quota row.
+    if matches!(write, Write::New(_)) {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 115))")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        let owner: Option<Uuid> =
+            sqlx::query_scalar("SELECT account_id FROM account_115_identities WHERE user_id=$1")
+                .bind(user)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if owner.is_some_and(|owner| owner != id.as_uuid()) {
+            return Ok(Saved::AlreadyRegistered);
+        }
+    }
     let version: Option<i64> =
         sqlx::query_scalar("SELECT token_version FROM accounts WHERE id=$1 FOR UPDATE")
             .bind(id.as_uuid())

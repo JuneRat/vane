@@ -1,4 +1,4 @@
-//! Internal `/p/{driver}/{segment}` resolver entry point
+//! Internal `/p/{driver}/{user_id}/{segment}` resolver entry point
 //! (architecture.md §2, §3.1). Served directly on the `:19799` Admin listener
 //! by default (guarded to local/private source IPs unless an explicit
 //! `resolver_allow_cidrs` rule matches), or on a dedicated `:19798` listener
@@ -119,7 +119,11 @@ async fn handle_p(
         );
         return note(res, Action::Reject, "method_not_allowed", None);
     }
-    let Some(pref) = strm::parse_p_path(req.uri().path()).ok() else {
+    let Some(pref) = req
+        .uri()
+        .path_and_query()
+        .and_then(|raw| strm::parse_p_path(raw.as_str()).ok())
+    else {
         return note(
             plain(StatusCode::NOT_FOUND, "not a /p/ path"),
             Action::Reject,
@@ -262,6 +266,7 @@ async fn handle_p(
         .resolver
         .resolve(ResolveRequest {
             driver: pref.driver,
+            user_id: pref.user_id,
             play_key: &pref.play_key,
             media_server_id: server_id,
             allowed_tasks: allowed.as_ref(),

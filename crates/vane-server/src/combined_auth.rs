@@ -53,6 +53,8 @@ pub enum Failure {
     Retry,
     #[error("扫码账号与原账号或 OpenAPI 实际身份不一致，未保存凭据")]
     Identity,
+    #[error("此 115 账号已添加，请选择原账号更新授权")]
+    AlreadyRegistered,
     #[error("无法核验原账号身份，请先恢复仅 OpenAPI 授权后重试")]
     UnknownIdentity,
     #[error("账号或事件授权已被其他操作修改，请重新开始")]
@@ -411,7 +413,11 @@ fn fail(session: &Shared, error: Failure) {
     } else if s.cookie.is_some()
         && !matches!(
             error,
-            Failure::Identity | Failure::Stale | Failure::Account | Failure::Cookie
+            Failure::Identity
+                | Failure::AlreadyRegistered
+                | Failure::Stale
+                | Failure::Account
+                | Failure::Cookie
         )
     {
         s.state = State::Partial;
@@ -442,36 +448,11 @@ async fn prepare(app: &App, session: &Shared) -> Result<(), Failure> {
     if row.driver_kind != DriverKind::Open115.as_str() {
         return Err(Failure::Account);
     }
-    let mut version = row.token_version;
-    let user = match account_auth::identity(&app.pool, id)
+    let version = row.token_version;
+    let user = account_auth::identity(&app.pool, id)
         .await
         .map_err(|_| Failure::UnknownIdentity)?
-    {
-        Some(user) => user,
-        None => {
-            // Unverified accounts require a current, successful
-            // OpenAPI probe. An alias or a previously unverified Cookie is not evidence.
-            let (credentials, token_version) = app
-                .tokens
-                .load_stored(id)
-                .await
-                .map_err(|_| Failure::UnknownIdentity)?;
-            version = i64::try_from(token_version).map_err(|_| Failure::UnknownIdentity)?;
-            let user = app
-                .open115
-                .probe(&credentials)
-                .await
-                .map_err(|_| Failure::UnknownIdentity)?
-                .user_id;
-            if !account_auth::bind_identity(&app.pool, id, version, &user)
-                .await
-                .map_err(|_| Failure::UnknownIdentity)?
-            {
-                return Err(Failure::Stale);
-            }
-            user
-        }
-    };
+        .ok_or(Failure::UnknownIdentity)?;
     let generation = events::source(&app.pool, id)
         .await
         .map_err(|_| Failure::Account)?
@@ -649,6 +630,7 @@ async fn persist(app: &App, session: &Shared) -> Result<Uuid, Failure> {
         let _ = token_lock.unlock().await;
         match saved {
             Ok(Saved::Applied) => Ok(id.as_uuid()),
+            Ok(Saved::AlreadyRegistered) => Err(Failure::AlreadyRegistered),
             Ok(Saved::Stale) => Err(Failure::Stale),
             Ok(Saved::IdentityMismatch) => Err(Failure::Identity),
             Err(_) => Err(Failure::Persistence),

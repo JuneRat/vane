@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! `:19798` — `/p/{driver}/{segment}` resolver entry point.
+//! `:19798` — `/p/{driver}/{user_id}/{segment}` resolver entry point.
 //!
 //! Test-only crate: fixtures and helpers outside `#[test]` may `unwrap()`.
 
@@ -86,7 +86,7 @@ async fn shared_scope_resolves_with_ua_and_client_ip() {
 
     let res = app
         .clone()
-        .oneshot(get("/p/115/dtctprlmfkl4exiok.mkv"))
+        .oneshot(get("/p/115/42/dtctprlmfkl4exiok.mkv"))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FOUND);
@@ -115,17 +115,17 @@ async fn shared_scope_resolves_with_ua_and_client_ip() {
         "an unknown key is a background probe"
     );
 
-    // Bare key (no extension) is accepted and HEAD behaves like GET.
+    // Bare keys are invalid. HEAD with a complete URL behaves like GET.
     let res = app
         .clone()
-        .oneshot(get("/p/115/dtctprlmfkl4exiok"))
+        .oneshot(get("/p/115/42/dtctprlmfkl4exiok"))
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
     let res = app
         .oneshot(request(
             axum::http::Method::HEAD,
-            "/p/115/dtctprlmfkl4exiok.mkv",
+            "/p/115/42/dtctprlmfkl4exiok.mkv",
         ))
         .await
         .unwrap();
@@ -153,7 +153,7 @@ async fn server_scope_passes_the_task_set_and_rejects_unknown_servers() {
     let app = state.p_router(PRouteScope::Server(MediaServerId::from_uuid(
         uuid::Uuid::from_u128(1),
     )));
-    let res = app.oneshot(get("/p/115/k1.mkv")).await.unwrap();
+    let res = app.oneshot(get("/p/115/42/k1.mkv")).await.unwrap();
     assert_eq!(res.status(), StatusCode::FOUND);
     let calls = resolver.calls().await;
     assert_eq!(
@@ -164,7 +164,7 @@ async fn server_scope_passes_the_task_set_and_rejects_unknown_servers() {
 
     let unknown = MediaServerId::generate();
     let app = state.p_router(PRouteScope::Server(unknown));
-    let res = app.oneshot(get("/p/115/k1.mkv")).await.unwrap();
+    let res = app.oneshot(get("/p/115/42/k1.mkv")).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         resolver.calls().await.len(),
@@ -185,12 +185,15 @@ async fn rejects_bad_paths_methods_and_unsafe_locations() {
 
     for path in [
         "/api/115/x.mkv",
-        "/p/115/a.b.mkv",
+        "/p/115/abc.mkv",
+        "/p/115/42/vane_0123456789abcdeffedcba9876543210.mkv",
+        "/p/115/42/abc.mkv?x=1",
+        "/p/115/42/a.b.mkv",
         "/p/123/x.mkv",
         "/p/115",
-        "/p/115/",
-        "/p/115/中文.mkv",
-        "/p/115/abc.MKV",
+        "/p/115/42/",
+        "/p/115/42/中文.mkv",
+        "/p/115/42/abc.MKV",
     ] {
         let res = app.clone().oneshot(get(path)).await.unwrap();
         assert_eq!(
@@ -203,7 +206,7 @@ async fn rejects_bad_paths_methods_and_unsafe_locations() {
         .clone()
         .oneshot(request(
             axum::http::Method::POST,
-            "/p/115/dtctprlmfkl4exiok.mkv",
+            "/p/115/42/dtctprlmfkl4exiok.mkv",
         ))
         .await
         .unwrap();
@@ -211,13 +214,17 @@ async fn rejects_bad_paths_methods_and_unsafe_locations() {
     assert_eq!(res.headers().get(header::ALLOW).unwrap(), "GET, HEAD");
     assert!(resolver.calls().await.is_empty());
 
-    let res = app.clone().oneshot(get("/p/115/loop.mkv")).await.unwrap();
+    let res = app
+        .clone()
+        .oneshot(get("/p/115/42/loop.mkv"))
+        .await
+        .unwrap();
     assert_eq!(
         res.status(),
         StatusCode::BAD_GATEWAY,
         "loopback Location is refused"
     );
-    let res = app.clone().oneshot(get("/p/115/bad.mkv")).await.unwrap();
+    let res = app.clone().oneshot(get("/p/115/42/bad.mkv")).await.unwrap();
     assert_eq!(
         res.status(),
         StatusCode::BAD_GATEWAY,
@@ -225,13 +232,17 @@ async fn rejects_bad_paths_methods_and_unsafe_locations() {
     );
     let res = app
         .clone()
-        .oneshot(get("/p/115/throttled.mkv"))
+        .oneshot(get("/p/115/42/throttled.mkv"))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let res = app.clone().oneshot(get("/p/115/down.mkv")).await.unwrap();
+    let res = app
+        .clone()
+        .oneshot(get("/p/115/42/down.mkv"))
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
-    let res = app.oneshot(get("/p/115/missing.mkv")).await.unwrap();
+    let res = app.oneshot(get("/p/115/42/missing.mkv")).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert!(
         res.headers()
@@ -254,7 +265,11 @@ async fn error_responses_keep_their_status_when_the_message_is_undisplayable() {
     let state = state(config(), vec![], resolver);
     let app = state.p_router(PRouteScope::Shared);
 
-    let res = app.clone().oneshot(get("/p/115/crlf.mkv")).await.unwrap();
+    let res = app
+        .clone()
+        .oneshot(get("/p/115/42/crlf.mkv"))
+        .await
+        .unwrap();
     assert_eq!(
         res.status(),
         StatusCode::BAD_GATEWAY,
@@ -276,7 +291,7 @@ async fn error_responses_keep_their_status_when_the_message_is_undisplayable() {
     );
 
     // IPv4-mapped IPv6 literals are checked as the IPv4 address they denote.
-    let res = app.oneshot(get("/p/115/loop6.mkv")).await.unwrap();
+    let res = app.oneshot(get("/p/115/42/loop6.mkv")).await.unwrap();
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
 }
 
@@ -292,7 +307,7 @@ async fn lavf_lookups_are_promoted_to_p0_only_while_the_key_is_active() {
 
     let res = app
         .clone()
-        .oneshot(get("/p/115/watched.mkv"))
+        .oneshot(get("/p/115/42/watched.mkv"))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FOUND);
@@ -307,11 +322,11 @@ async fn lavf_lookups_are_promoted_to_p0_only_while_the_key_is_active() {
     state.playback().record(&PlayKey::new("watched").unwrap());
     let res = app
         .clone()
-        .oneshot(get("/p/115/watched.mkv"))
+        .oneshot(get("/p/115/42/watched.mkv"))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FOUND);
-    let res = app.oneshot(get("/p/115/idle.mkv")).await.unwrap();
+    let res = app.oneshot(get("/p/115/42/idle.mkv")).await.unwrap();
     assert_eq!(res.status(), StatusCode::FOUND);
     let calls = resolver.calls().await;
     assert_eq!(calls[1].class, QuotaClass::Playback, "active key → P0");
@@ -324,7 +339,7 @@ async fn lavf_lookups_are_promoted_to_p0_only_while_the_key_is_active() {
 }
 
 fn isolation_request(host: Option<&str>, ip: &str) -> Request<Body> {
-    let mut req = get("/p/115/scoped.mkv");
+    let mut req = get("/p/115/42/scoped.mkv");
     if let Some(host) = host {
         req.headers_mut()
             .insert(header::HOST, host.parse().unwrap());
@@ -628,7 +643,7 @@ async fn embedded_p_routes_guard_against_public_and_untrusted_proxied_origins() 
     // Non-GET/HEAD still returns 405 Method Not Allowed on /p/*.
     let res = app
         .clone()
-        .oneshot(request(axum::http::Method::POST, "/p/115/scoped.mkv"))
+        .oneshot(request(axum::http::Method::POST, "/p/115/42/scoped.mkv"))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);

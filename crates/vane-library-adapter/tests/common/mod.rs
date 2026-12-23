@@ -758,6 +758,11 @@ pub async fn account(pool: &PgPool, key: &MasterKey) -> Account {
     )
     .unwrap();
     accounts::insert(pool, &a, key).await.unwrap();
+    assert!(
+        vane_db::repos::account_auth::bind_identity(pool, a.id(), 1, &fixture_uid(a.id()))
+            .await
+            .unwrap()
+    );
     // Fast buckets so pages do not wait in tests.
     accounts::set_limits(pool, a.id(), RateLimits::new(100.0, 100.0).unwrap())
         .await
@@ -845,10 +850,15 @@ pub fn engine_with(
     }
 }
 
-pub fn strm_url(pc: &str, ext: &str) -> StrmUrl {
+fn fixture_uid(id: AccountId) -> String {
+    id.as_uuid().as_u64_pair().1.to_string()
+}
+
+pub fn strm_url(task: &SyncTask, pc: &str, ext: &str) -> StrmUrl {
     vane_core::strm::build(
         &InternalBase::new(BASE).unwrap(),
         DriverKind::Open115,
+        &vane_core::ids::UserIdentity::parse(&fixture_uid(task.account_id())).unwrap(),
         &PlayKey::new(pc).unwrap(),
         &Ext::new(ext).unwrap(),
     )

@@ -46,7 +46,7 @@ async fn event_and_prewarm_metrics_are_scoped_secret_free_and_clear_when_queues_
         let app = &fx.app;
         let account = create_account(app, &format!("observe-{}", fx.tag)).await;
         let (task, _) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-        let empty_account = create_account(app, &format!("empty-{}", fx.tag)).await;
+        let empty_account = fx.insert_account(&format!("empty-{}", fx.tag)).await;
         let (empty_task, _) = create_task(app, empty_account, format!("{}/empty", fx.root()), None).await;
         set_listing(&fx.storage, vec![sfile("71", "one.mkv", 100*1024*1024, "obs71"), sfile("72", "two.mkv", 100*1024*1024, "obs72")]);
         app.engine.run_scoped_full(task, "", vane_library_adapter::RunOptions::default()).await.unwrap();
