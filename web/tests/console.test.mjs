@@ -4517,14 +4517,14 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   const inbox = {id:"10",name:"下载目录",path:"/下载目录"};
   const archive = {id:"20",name:"归档目录",path:"/归档目录"};
   const policy = {...organizerRule,manual:true,name:"电影策略",source_dir_id:"",source_dir_path:"",
-    target_dir_path:archive.path,config:organizerConfig,rule_hash:"b".repeat(64)};
+    target_dir_path:archive.path,config:{...organizerConfig,cleanup_mode:"DELETE"},rule_hash:"b".repeat(64)};
   let created, selected;
   const writes=[];
   const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
     const url=new URL(req.url());
     if(url.pathname.endsWith("/organizer/rules")){
-      if(req.method()==="POST"){created=req.postDataJSON();return {status:201,json:policy};}
-      return {json:{rules:created?[policy]:[],write_enabled:false}};
+      if(req.method()==="POST"){created=req.postDataJSON();policy.config=created.config;return {status:201,json:policy};}
+      return {json:{rules:created?[policy]:[],write_enabled:true}};
     }
     if(url.pathname.endsWith("/directories")){
       const parent=url.searchParams.get("parent_id");
@@ -4538,7 +4538,7 @@ test("drive browser creates a manual strategy, selects mixed entries across page
     }
     if(url.pathname.endsWith("/selection")){
       selected=req.postDataJSON();
-      return {json:{...organizerPlan,source_path:inbox.path,rule_hash:policy.rule_hash,cleanup_mode:"KEEP",execution_supported_item_ids:["ready"]}};
+      return {json:{...organizerPlan,addon_order:selected.addon_order,source_path:inbox.path,rule_hash:policy.rule_hash,cleanup_mode:"DELETE",write_enabled:true,execution_supported_item_ids:["ready"]}};
     }
     if(url.pathname.endsWith("/execute"))writes.push(req.postDataJSON());
   }});
@@ -4558,16 +4558,55 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   await editor.getByLabel("选择归档目标目录").click();
   await editor.getByRole("button",{name:/归档目录/}).filter({hasText:"归档目录"}).click();
   await editor.getByRole("button",{name:"选择当前目录"}).click();
+  await editor.getByText(/视频筛选 ·/).click();
+  await editor.getByLabel("杂项清理方式").selectOption("DELETE");
+  await editor.getByRole("switch",{name:/保留图片/}).click();
+  await button("添加 LTX 后缀").click();
+  await button("自定义附加策略").click();
+  assert.equal(await button("保存策略").isDisabled(),true);
+  await editor.getByLabel("附加策略名称").fill("收藏");
+  await editor.getByLabel("标记内容").fill("精选");
+  await editor.getByLabel("分隔符",{exact:true}).fill("_");
+  await editor.getByLabel("标记位置").selectOption("PREFIX");
+  await editor.getByLabel("文件夹名",{exact:true}).check();
+  await button("应用附加策略").click();
+  await button("上移 收藏").click();
   await button("保存策略").click();
   await editor.waitFor({state:"hidden"});
   assert.equal(created.manual,true);
+  assert.deepEqual(created.config.addon_order,["收藏","LTX"]);
+  assert.deepEqual(created.config.addons[0],{name:"LTX",text:"LTX",position:"SUFFIX",file:true,folder:false,separator:"-"});
+  assert.equal(created.config.addons[1].folder,true);
+  assert.equal(created.config.cleanup_mode,"DELETE");
+  assert.equal(created.config.preserve_sidecars,true);
   assert.equal(created.target_dir_id,"20");
   assert.equal(created.source_dir_id,"");
   await page.getByLabel("整理策略",{exact:true}).selectOption("org1");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await button("下移 收藏").click();
+  await page.getByText("执行顺序 · 电影策略 → LTX → 收藏").waitFor();
+  await button("恢复默认组合").click();
+  await page.getByText("执行顺序 · 电影策略 → 收藏 → LTX").waitFor();
+  await page.getByLabel("启用附加策略 收藏").uncheck();
   await button("应用策略并预演").click();
   await page.getByRole("region",{name:"预演结果"}).waitFor();
-  assert.deepEqual(selected,{account_id:"acct",rule_hash:policy.rule_hash,parent_id:"10",parent_path:inbox.path,ids:["90","9007199254740995"]});
+  assert.deepEqual(selected,{addon_order:["LTX"],account_id:"acct",rule_hash:policy.rule_hash,parent_id:"10",parent_path:inbox.path,ids:["90","9007199254740995"]});
+  await button("查看杂项").click();
+  const detail=page.getByRole("dialog",{name:"拟清理的杂项"});
+  await detail.getByText(/清空后的原目录/).waitFor();
+  await detail.getByText(/按父目录分批移入 115 回收站/).waitFor();
+  await page.keyboard.press("Escape");
+  await detail.waitFor({state:"hidden"});
+  await page.getByLabel("选择 ABP-123-ch",{exact:true}).check();
+  await button("执行选中整理（1）").click();
+  const dialog=page.getByRole("dialog",{name:"确认操作"});
+  await dialog.getByRole("button",{name:"确认",exact:true}).click();
+  await dialog.getByText(/1 个文件（100 字节）、1 个空目录 移入 115 回收站/).waitFor();
+  const approve=dialog.getByRole("button",{name:"确认",exact:true});
+  assert.equal(await approve.isDisabled(),true);
+  await dialog.getByLabel("我已核对要清理的文件和目录").check();
+  assert.equal(await approve.isEnabled(),true);
+  await dialog.getByRole("button",{name:"取消",exact:true}).click();
   assert.deepEqual(writes,[]);
   await button("返回网盘选择").click();
   await page.getByText("已选 2 / 200 项").waitFor();

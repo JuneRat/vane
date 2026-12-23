@@ -1,7 +1,7 @@
 export const cleanupLabels = {
   KEEP: "保留杂项",
   MOVE_TO_TRASH_DIR: "移到杂项回收目录",
-  DELETE: "云端删除（仅预演）",
+  DELETE: "删除杂项（115 回收站）",
 } as const;
 export type CleanupMode = keyof typeof cleanupLabels;
 export type NamingInput = "VIDEO_STEM" | "DIRECTORY_NAME" | "MATCHED_SOURCE" | "FOLDER_NAME";
@@ -30,7 +30,17 @@ export function namingIssueMessage(issue: NamingIssue): string {
   return Number.isInteger(status) && typeof status === "number" && status >= 100 && status <= 599 ? `${message}（HTTP ${status}）` : message;
 }
 export type NamingCandidate = NamingEdit & {origin: "ai" | "manual"; fields: Record<string, {value: string; evidence: {source_id: string; quote: string} | null}>};
+export type NamingAddon = {
+  name: string;
+  text: string;
+  separator: string;
+  position: "PREFIX" | "SUFFIX";
+  file: boolean;
+  folder: boolean;
+};
 export type OrganizerConfig = {
+  addons?: NamingAddon[];
+  addon_order?: string[];
   isolated_sources?: string[];
   isolation_revision?: string;
   check_minutes?: number;
@@ -48,6 +58,7 @@ export type OrganizerConfig = {
   filename_pipeline: RenamePipeline;
   folder_fallback_to_directory: boolean;
   cleanup_mode: CleanupMode;
+  preserve_sidecars?: boolean;
 };
 const replace = (name: string, pattern: string, replacement: string): RenameStep => ({ name, enabled: true, operation: { kind: "REPLACE", pattern, replacement, replace_all: true, require_match: false } });
 const extract = (name: string, pattern: string, replacement: string): RenameStep => ({ name, enabled: true, operation: { kind: "EXTRACT", pattern, replacement } });
@@ -115,7 +126,15 @@ export type OrganizerItem = {
   cleanup: OrganizerEntry[];
   remove_source_dir: boolean;
 };
+export function recycleSummary(items: OrganizerItem[]) {
+  const entries = items.flatMap(i => i.cleanup);
+  const files = entries.filter(e => !e.is_dir);
+  const bytes = files.reduce((n, e) => n + BigInt(e.size_bytes), 0n);
+  const count = entries.length + items.filter(i => i.remove_source_dir).length;
+  return { count, text: `${files.length} 个文件（${bytes.toLocaleString()} 字节）、${count - files.length} 个空目录` };
+}
 export type OrganizerPlan = {
+  addon_order?: string[];
   source_path?: string | null;
   rule_hash?: string | null;
   superseded_by?: string | null;
@@ -147,6 +166,7 @@ export type OrganizerExecution = {
     | { kind: "CREATE_DIRECTORY"; parent_step?: number; parent_id: string; name: string }
     | { kind: "MOVE_FILE"; file_id: string; directory_step: number | null }
     | { kind: "RENAME_FILE"; file_id: string; directory_step: number | null; name: string }
+    | { kind: "RECYCLE"; file_id: string; parent_id: string }
     | { kind: "MOVE_TO_TRASH"; file_id: string; trash_dir_id: string }
   )[];
 };

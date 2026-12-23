@@ -13,6 +13,7 @@ import { Field, FieldGrid, Input, Select, Switch, Textarea } from "../../compone
 import { useRulePreview } from "../../hooks/useRulePreview";
 import { confirmDiscard, useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { cleanupLabels, numberedOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
+import { AddonEditor } from "./OrganizerAddons";
 import { OrganizerNamingProfile } from "./OrganizerNamingProfile";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { RenamePipelineEditor } from "./RenamePipelineEditor";
@@ -28,13 +29,14 @@ const sizeChoices = [0, 50, 100, 500, 1024].map((mib) => ({
   bytes: mib * 1024 * 1024, label: mib ? `${mib} MiB` : "不限大小",
 }));
 
-export function OrganizerEditor({ manual = false, rule, accounts, call, save, onClose }: { manual?: boolean; rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
+export function OrganizerEditor({ manual = false, rules, rule, accounts, call, save, onClose }: { manual?: boolean; rules: OrganizerRule[]; rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
   const initial: OrganizerDraft = rule ? {
     name: rule.name, account_id: rule.account_id, source_dir_id: rule.source_dir_id, source_dir_path: rule.source_dir_path,
     target_dir_id: rule.target_dir_id, target_dir_path: rule.target_dir_path, trash_dir_id: rule.trash_dir_id, trash_dir_path: rule.trash_dir_path,
     config: rule.config, auto_trigger_sync: rule.auto_trigger_sync,
   } : { name: "", account_id: accounts[0]?.id || "", source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultConfig, auto_trigger_sync: true };
   const [draft, setDraft] = useState(initial);
+  const [editingAddon, setEditingAddon] = useState(false);
   const [named, setNamed] = useState(!!rule);
   const dirs = [
     {label:"收件箱", id:draft.source_dir_id, path:draft.source_dir_path},
@@ -57,7 +59,7 @@ export function OrganizerEditor({ manual = false, rule, accounts, call, save, on
   const [picker, setPicker] = useState<"source" | "target" | "trash" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const dirty = useUnsavedChanges(JSON.stringify(draft) !== JSON.stringify(initial));
+  const dirty = useUnsavedChanges(editingAddon || JSON.stringify(draft) !== JSON.stringify(initial));
   const preview = useRulePreview<OrganizerPlan>(call, "/api/v1/previews/organizer-rule", { config: draft.config, sample, existing });
   const changeConfig = (patch: Partial<OrganizerConfig>) => setDraft((d) => {
     const config = { ...d.config, ...patch };
@@ -75,7 +77,7 @@ export function OrganizerEditor({ manual = false, rule, accounts, call, save, on
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
   return <Drawer title={manual ? (rule ? "编辑整理策略" : "新增整理策略") : rule ? "编辑收件箱规则" : "新增收件箱规则"} size="lg" onClose={() => void close()}>
     <form className="space-y-4" onSubmit={async (event) => {
-      event.preventDefault(); if (busy || directoryIssue) return; setBusy(true); setError("");
+      event.preventDefault(); if (busy || directoryIssue || editingAddon) return; setBusy(true); setError("");
       try {
         if (!manual && (!draft.source_dir_id || !draft.source_dir_path)) throw new Error("请选择收件箱目录");
         if (!draft.target_dir_id || !draft.target_dir_path) throw new Error("请选择归档目标目录");
@@ -91,7 +93,7 @@ export function OrganizerEditor({ manual = false, rule, accounts, call, save, on
       finally { setBusy(false); }
     }}>
       <h3 className="text-sm font-semibold text-ink">1 · {manual ? "选择归档位置" : "选择来源和归档位置"}</h3>
-      {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。保留原目录和杂项，不会定时执行。</p>}
+      {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。默认保留原目录和杂项，可在下方“视频筛选”中更改。不会定时执行。</p>}
       <FieldGrid>
         <Field><span>{manual ? "策略名称" : "规则名称"}</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
         <Field><span>115 账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, config: { ...draft.config, append_folder: undefined }, name: named ? draft.name : "", account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
@@ -110,7 +112,7 @@ export function OrganizerEditor({ manual = false, rule, accounts, call, save, on
       {directoryIssue && <p role="alert" className="text-sm text-warn">{directoryIssue}</p>}
       <details className="space-y-3" open={initial.config.cleanup_mode !== "KEEP" || !sizeChoices.some(choice => choice.bytes === initial.config.min_video_bytes)}>
         <summary className="cursor-pointer text-sm font-medium text-ink">
-          视频筛选 · {sizeChoices.find(choice => choice.bytes === draft.config.min_video_bytes)?.label ?? `${draft.config.min_video_bytes} 字节`} · {cleanupLabels[draft.config.cleanup_mode]}
+          视频筛选 · {sizeChoices.find(choice => choice.bytes === draft.config.min_video_bytes)?.label ?? `${draft.config.min_video_bytes} 字节`} · {!manual && draft.config.cleanup_mode === "DELETE" ? "云端删除（仅预演）" : cleanupLabels[draft.config.cleanup_mode]}
         </summary>
         <FieldGrid>
           <Field>
@@ -125,14 +127,17 @@ export function OrganizerEditor({ manual = false, rule, accounts, call, save, on
               <option value="custom">自定义大小</option>
             </Select>
           </Field>
-          <Field><span>杂项清理方式</span><Select disabled={manual} aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}>{Object.entries(cleanupLabels).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}</Select></Field>
+          <Field><span>杂项清理方式</span><Select aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}>{Object.entries(cleanupLabels).map(([mode, label]) => <option key={mode} value={mode}>{mode === "DELETE" && !manual ? "云端删除（仅预演）" : label}</option>)}</Select></Field>
         </FieldGrid>
         {customSize && <Field><span>最小主视频体积（字节）</span>
           <Input required type="number" onInvalid={event => event.currentTarget.closest("details")?.setAttribute("open", "")} min={0} max={1099511627776} value={draft.config.min_video_bytes}
             onChange={(e) => changeConfig({ min_video_bytes: Number(e.target.value) })} />
         </Field>}
         {draft.config.cleanup_mode === "DELETE" && (
-          <p className="text-xs text-danger">预演会列出拟删除的杂项。此模式暂不支持执行。</p>
+          manual ? <>
+            <p className="text-xs text-danger">整批归档核验成功后，将所选文件夹内的常见杂项和空目录移入 115 回收站。未知格式保留，含未归档视频的文件夹跳过清理。</p>
+            <Switch label="保留图片、NFO 和未匹配字幕" description="这些文件及所在目录会留在原处。" checked={!!draft.config.preserve_sidecars} onChange={v => changeConfig({ preserve_sidecars: v })} />
+          </> : <p className="text-xs text-danger">预演会列出拟删除的杂项。此模式暂不支持执行。</p>
         )}
       </details>
       <h3 className="text-sm font-semibold text-ink">2 · 命名与入库</h3>
@@ -192,6 +197,8 @@ export function OrganizerEditor({ manual = false, rule, accounts, call, save, on
         </summary>
         {draft.config.layout !== "PRESERVE" && <OrganizerNamingProfile call={call} config={draft.config} onChange={changeConfig} />}
       </details>
+      {manual && <AddonEditor onEditing={setEditingAddon} config={draft.config} change={changeConfig}
+        sources={rules.filter(r => r.manual && !r.retired_at && r.id !== rule?.id && r.account_id === draft.account_id)} />}
       {!manual && <Switch label="定时检查收件箱" description="仅使用本地规则，不调用 AI。没有变化时沿用最近计划。" checked={!!draft.config.check_minutes} onChange={v => changeConfig({ check_minutes: v ? 30 : undefined })} />}
       {draft.config.check_minutes !== undefined && <>
         <Field><span>检查间隔（分钟）</span><Input type="number" required min={5} max={1440} value={draft.config.check_minutes || ""} onChange={e => changeConfig({ check_minutes: Number(e.target.value) })} /></Field>
@@ -210,7 +217,7 @@ export function OrganizerEditor({ manual = false, rule, accounts, call, save, on
       {error && <p role="alert" className="text-xs text-danger wrap-anywhere">{error}</p>}
       <div className="sticky bottom-0 space-y-2 rounded-lg border border-line bg-surface p-3">
       <p className="text-xs text-secondary wrap-anywhere">{manual ? "手动选择" : draft.source_dir_path || "未选收件箱"} → {draft.target_dir_path || "未选归档目录"} · {draft.config.auto_execute ? "自动归档" : "手动确认"}</p>
-      <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" disabled={!!directoryIssue} loading={busy}>{manual ? "保存策略" : "保存规则"}</Button></div></div>
+      <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" disabled={!!directoryIssue || editingAddon} loading={busy}>{manual ? "保存策略" : "保存规则"}</Button></div></div>
     </form>
   </Drawer>;
 }

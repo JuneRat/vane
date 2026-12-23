@@ -46,7 +46,8 @@ export function OrganizerExecutionView({
   const e = execution.data;
   const revision = e ? Number(e.revision) : NaN;
   const terminal = !!e?.disposition || e?.status === "COMPLETED" || e?.status === "FAILED";
-  const hasInFlight = !!e?.steps.some((s) => s.status === "IN_FLIGHT");
+  const inFlight = e?.steps.filter(s => s.status === "IN_FLIGHT").length ?? 0;
+  const hasInFlight = inFlight > 0;
   return (
     <Card
       title="整理执行记录"
@@ -74,6 +75,7 @@ export function OrganizerExecutionView({
             <span className="text-xs text-muted">
               已核验 {e.steps.filter((s) => s.status === "VERIFIED").length} / {e.steps.length} 步 ·
               修订 {e.revision}
+              {!e.disposition && inFlight > 1 && ` · 同批 ${inFlight} 项待核验`}
             </span>
           </div>
           <p className="text-xs text-muted wrap-anywhere">
@@ -183,6 +185,7 @@ export function OrganizerExecutionView({
                   ? `新建目录 ${command.name}`
                   : command.kind === "MOVE_FILE"
                     ? `移动文件 ${command.file_id}`
+                    : command.kind === "RECYCLE" ? `移入 115 回收站 ${command.file_id}`
                     : command.kind === "MOVE_TO_TRASH"
                       ? `移入回收目录 ${command.file_id} → ${command.trash_dir_id}`
                       : `改名 ${command.file_id} → ${command.name}`}
