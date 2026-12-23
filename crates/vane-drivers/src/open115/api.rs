@@ -18,18 +18,26 @@ use crate::{DownloadLink, DriverError, FileEntry, ListPage, SearchResult, UserIn
 async fn send_listing(
     http: &HttpClient,
     rb: reqwest::RequestBuilder,
-) -> Result<(Vec<FileEntry>, u64, Option<u64>), DriverError> {
+) -> Result<ListResponse, DriverError> {
     let (status, _, body) = http.send(rb).await?;
     error::check(status, &body)?;
     let resp: ListResponse =
         serde_json::from_slice(&body).map_err(|e| DriverError::Protocol(format!("files: {e}")))?;
+    Ok(resp)
+}
+
+fn listing_page(resp: ListResponse, offset: u64, limit: u64) -> ListPage {
     let page_len = resp.data.len() as u64;
     let entries: Vec<FileEntry> = resp
         .data
         .into_iter()
         .filter_map(|r| r.into_entry())
         .collect();
-    Ok((entries, page_len, resp.count))
+    ListPage {
+        entries,
+        next_offset: (page_len >= limit).then_some(offset + page_len),
+        total_count: resp.count,
+    }
 }
 
 /// The ordering every listing pins (architecture.md §5.1/§6.1): without an
@@ -101,13 +109,13 @@ pub async fn object_presence(
 /// List one page of `dir_id`. Ordering is pinned (`user_utime desc`, custom
 /// order, dirs first) so offset pagination is stable across checkpoints
 /// (architecture.md §5.1: otherwise the netdisk applies a "remembered" sort).
-pub async fn list_dir(
+pub async fn list_dir_with_path(
     http: &HttpClient,
     creds: &Credentials,
     dir_id: &FileId,
     offset: u64,
     limit: u64,
-) -> Result<ListPage, DriverError> {
+) -> Result<(ListPage, Vec<crate::PathNode>), DriverError> {
     let rb = http
         .api_get(creds.access_token(), "/open/ufile/files")
         .query(&[
@@ -122,14 +130,15 @@ pub async fn list_dir(
             ("record_open_time", "0".to_owned()),
         ])
         .header("User-Agent", "vane-open115");
-    let (entries, page_len, count) = send_listing(http, rb).await?;
-    // The listing is exhausted when the page is short; never trust `count`.
-    let next_offset = (page_len >= limit).then_some(offset + page_len);
-    Ok(ListPage {
-        entries,
-        next_offset,
-        total_count: count,
-    })
+    let mut resp = send_listing(http, rb).await?;
+    let path = std::mem::take(&mut resp.path)
+        .into_iter()
+        .map(|n| crate::PathNode {
+            cid: n.cid,
+            name: n.name,
+        })
+        .collect();
+    Ok((listing_page(resp, offset, limit), path))
 }
 
 /// One page of the **flat reverse-chronological** listing of the whole
@@ -161,15 +170,8 @@ pub async fn list_flat_recent(
             ORDER_USER_UTIME_DESC[2],
         ])
         .header("User-Agent", "vane-open115");
-    let (entries, page_len, count) = send_listing(http, rb).await?;
-    // Past the end the server answers an empty page with `state = true`; a
-    // short page ends the listing. `count` stays advisory.
-    let next_offset = (page_len >= limit).then_some(offset + page_len);
-    Ok(ListPage {
-        entries,
-        next_offset,
-        total_count: count,
-    })
+    // A short page ends the listing. Count stays advisory.
+    Ok(listing_page(send_listing(http, rb).await?, offset, limit))
 }
 
 /// The ancestor chain of `dir_id` as the netdisk reports it in `path[]` for a

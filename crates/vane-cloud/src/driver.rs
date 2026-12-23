@@ -220,6 +220,20 @@ pub trait StorageDriver: Send + Sync {
         offset: u64,
         limit: u64,
     ) -> Result<ListPage, DriverError>;
+    /// A listing and its own ancestor chain from the same response, when supplied.
+    /// Empty means the caller must resolve the directory separately.
+    async fn list_dir_with_path(
+        &self,
+        creds: &Credentials,
+        dir_id: &FileId,
+        offset: u64,
+        limit: u64,
+    ) -> Result<(ListPage, Vec<PathNode>), DriverError> {
+        Ok((
+            self.list_dir(creds, dir_id, offset, limit).await?,
+            Vec::new(),
+        ))
+    }
     /// Download link for `play_key`, bound to `user_agent` byte-for-byte.
     async fn download_url(
         &self,

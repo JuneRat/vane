@@ -271,10 +271,12 @@ async fn listing_keeps_19_digit_ids_as_strings_and_filters_unfinished_rows() {
         .expect(1)
         .mount(&server)
         .await;
-    let page = d
-        .list_dir(&creds(), &FileId::new("0").unwrap(), 0, 1000)
+    let (page, chain) = d
+        .list_dir_with_path(&creds(), &FileId::new("0").unwrap(), 0, 1000)
         .await
         .unwrap();
+    assert_eq!(chain.len(), 1);
+    assert_eq!(chain[0].cid, "0");
     assert_eq!(
         page.entries.len(),
         2,

@@ -1,4 +1,4 @@
-//! Singleton KEEP operations. No retry, delete, upload or response-message exposure.
+//! Organizer operations. No retry, purge, upload or response-message exposure.
 use super::{error, http::HttpClient};
 use crate::DriverError;
 use vane_cloud::credentials::Credentials;
@@ -7,6 +7,9 @@ use vane_core::{ids::FileId, path::validate_relative_path};
 #[derive(Debug, Clone)]
 pub enum OrganizerWrite {
     CreateDirectory { parent: FileId, name: String },
+    Recycle { id: FileId, parent: FileId },
+    RecycleBatch { ids: Vec<FileId>, parent: FileId },
+    MoveBatch { ids: Vec<FileId>, parent: FileId },
     MoveFile { id: FileId, parent: FileId },
     RenameFile { id: FileId, name: String },
 }
@@ -27,6 +30,21 @@ fn decimal(id: &FileId) -> Result<String, DriverError> {
         ));
     }
     Ok(value.into())
+}
+fn file_ids(ids: &[FileId], parent: &FileId) -> Result<String, DriverError> {
+    let mut seen = std::collections::HashSet::new();
+    if ids.is_empty()
+        || ids
+            .iter()
+            .any(|id| id == parent || !seen.insert(id.as_str()))
+    {
+        return Err(DriverError::Protocol("invalid organizer batch".into()));
+    }
+    Ok(ids
+        .iter()
+        .map(decimal)
+        .collect::<Result<Vec<_>, _>>()?
+        .join(","))
 }
 fn name(value: &str) -> Result<String, DriverError> {
     if value.len() > 255
@@ -69,6 +87,29 @@ where
             "/open/folder/add",
             vec![("pid", decimal(parent)?), ("file_name", name(n)?)],
         ),
+        OrganizerWrite::MoveBatch { ids, parent } => (
+            "/open/ufile/move",
+            vec![
+                ("file_ids", file_ids(ids, parent)?),
+                ("to_cid", decimal(parent)?),
+            ],
+        ),
+        OrganizerWrite::RecycleBatch { ids, parent } => (
+            "/open/ufile/delete",
+            vec![
+                ("file_ids", file_ids(ids, parent)?),
+                ("parent_id", decimal(parent)?),
+            ],
+        ),
+        OrganizerWrite::Recycle { id, parent } => {
+            if id == parent {
+                return Err(DriverError::Protocol("invalid recycle parent".into()));
+            }
+            (
+                "/open/ufile/delete",
+                vec![("file_ids", decimal(id)?), ("parent_id", decimal(parent)?)],
+            )
+        }
         OrganizerWrite::MoveFile { id, parent } => (
             "/open/ufile/move",
             vec![("file_ids", decimal(id)?), ("to_cid", decimal(parent)?)],

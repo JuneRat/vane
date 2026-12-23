@@ -3,7 +3,7 @@ use serde_json::json;
 use vane_drivers::open115::organizer_write::OrganizerWrite;
 
 #[tokio::test]
-async fn singleton_keep_writes_use_exact_multipart_fields_and_preserve_large_ids() {
+async fn singleton_organizer_writes_use_exact_multipart_fields_and_preserve_large_ids() {
     let wire = MockServer::start().await;
     let driver = driver(&wire.uri());
     let id = FileId::new("9007199254740993").unwrap();
@@ -26,6 +26,18 @@ async fn singleton_keep_writes_use_exact_multipart_fields_and_preserve_large_ids
             vec![
                 ("file_ids", "9007199254740993"),
                 ("to_cid", "9007199254740995"),
+            ],
+            json!({"state":true}),
+        ),
+        (
+            OrganizerWrite::Recycle {
+                id: id.clone(),
+                parent: FileId::new("9007199254740995").unwrap(),
+            },
+            "/open/ufile/delete",
+            vec![
+                ("file_ids", "9007199254740993"),
+                ("parent_id", "9007199254740995"),
             ],
             json!({"state":true}),
         ),
@@ -326,4 +338,67 @@ async fn shared_closed_gate_blocks_openapi_auth_events_and_writes_before_http() 
     );
     assert!(events.qr_start().await.is_err());
     assert!(wire.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn batch_writes_use_one_form_with_canonical_distinct_ids() {
+    let wire = MockServer::start().await;
+    let driver = driver(&wire.uri());
+    let parent = FileId::new("80").unwrap();
+    let ids = vec![
+        FileId::new("9007199254740993").unwrap(),
+        FileId::new("9007199254740995").unwrap(),
+    ];
+    for (action, endpoint, destination) in [
+        (
+            OrganizerWrite::MoveBatch {
+                ids: ids.clone(),
+                parent: parent.clone(),
+            },
+            "/open/ufile/move",
+            "to_cid",
+        ),
+        (
+            OrganizerWrite::RecycleBatch {
+                ids: ids.clone(),
+                parent: parent.clone(),
+            },
+            "/open/ufile/delete",
+            "parent_id",
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"state":true,"code":0,"data":[]})),
+            )
+            .expect(1)
+            .mount(&wire)
+            .await;
+        driver.organizer_write(&creds(), &action).await.unwrap();
+        let requests = wire.received_requests().await.unwrap();
+        let body = std::str::from_utf8(&requests.last().unwrap().body).unwrap();
+        assert!(body.contains("name=\"file_ids\"\r\n\r\n9007199254740993,9007199254740995\r\n"));
+        assert!(body.contains(&format!("name=\"{destination}\"\r\n\r\n80\r\n")));
+    }
+    for invalid in [
+        vec![],
+        vec![parent.clone()],
+        vec![ids[0].clone(); 2],
+        vec![FileId::new("0").unwrap()],
+    ] {
+        assert!(
+            driver
+                .organizer_write(
+                    &creds(),
+                    &OrganizerWrite::RecycleBatch {
+                        ids: invalid,
+                        parent: parent.clone()
+                    }
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(wire.received_requests().await.unwrap().len(), 2);
 }

@@ -307,10 +307,22 @@ impl StorageDriver for Open115Driver {
         offset: u64,
         limit: u64,
     ) -> Result<ListPage, DriverError> {
+        Ok(self
+            .list_dir_with_path(creds, dir_id, offset, limit)
+            .await?
+            .0)
+    }
+    async fn list_dir_with_path(
+        &self,
+        creds: &Credentials,
+        dir_id: &FileId,
+        offset: u64,
+        limit: u64,
+    ) -> Result<(ListPage, Vec<crate::PathNode>), DriverError> {
         let limit = limit.clamp(1, self.page_size);
         measured(
             "list_dir",
-            api::list_dir(&self.http, creds, dir_id, offset, limit),
+            api::list_dir_with_path(&self.http, creds, dir_id, offset, limit),
         )
         .await
     }
