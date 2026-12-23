@@ -64,13 +64,13 @@ impl OrganizerRule {
         if manual
             && (params.config.check_minutes.is_some()
                 || params.config.auto_execute
-                || params.config.cleanup_mode != CleanupMode::Keep
-                || params.trash_dir_id.is_some()
+                || (params.trash_dir_id.is_some()
+                    && params.config.cleanup_mode != CleanupMode::MoveToTrashDir)
                 || !params.config.isolated_sources.is_empty()
                 || params.config.isolation_revision.is_some())
         {
             return Err(OrganizerError::InvalidRule(
-                "手动策略仅支持保留杂项，不能定时执行或隔离来源",
+                "手动策略不能定时执行或隔离来源",
             ));
         }
         for id in [&params.source_dir_id, &params.target_dir_id]
@@ -157,6 +157,20 @@ impl OrganizerRule {
         Self::restore_lifecycle(params, self.enabled, self.retired_at)
     }
 
+    pub fn with_selection(
+        &self,
+        id: &str,
+        path: &str,
+        order: Option<&[String]>,
+    ) -> Result<Self, OrganizerError> {
+        let mut source = self.with_source(id, path)?;
+        if let Some(order) = order {
+            source.params.config.addon_order = order.to_vec();
+            source.params.config.validate_addons()?;
+        }
+        Ok(source)
+    }
+
     pub fn manual_binding(&self, id: &str, path: &str) -> Result<PlanBinding, OrganizerError> {
         let source = self.with_source(id, path)?;
         let mut binding = source.binding()?;
@@ -174,10 +188,17 @@ impl OrganizerRule {
             (false, None) => self.binding()?,
             _ => return Ok(false),
         };
-        Ok(
-            expected == *binding
-                && (!self.manual() || self.params.config == plan.snapshot().config),
-        )
+        if self.manual() {
+            // A selection may override only the ordered subset of the stored definitions.
+            let mut config = self.params.config.clone();
+            config
+                .addon_order
+                .clone_from(&plan.snapshot().config.addon_order);
+            if config != plan.snapshot().config || config.validate_addons().is_err() {
+                return Ok(false);
+            }
+        }
+        Ok(expected == *binding)
     }
 
     pub fn binding(&self) -> Result<PlanBinding, OrganizerError> {
@@ -290,7 +311,6 @@ impl PlanSnapshot {
             .as_ref()
             .and_then(|b| b.manual_source_path.as_ref())
             && (valid_path(path)? != *path
-                || self.config.cleanup_mode != CleanupMode::Keep
                 || self.config.auto_execute
                 || self.config.check_minutes.is_some()
                 || self.entries.is_empty())

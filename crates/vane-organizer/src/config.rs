@@ -87,6 +87,10 @@ pub struct RenamePipeline {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OrganizerRuleConfig {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub addons: Vec<super::NamingAddon>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub addon_order: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_minutes: Option<u16>,
     #[serde(skip_serializing_if = "is_false")]
@@ -107,6 +111,8 @@ pub struct OrganizerRuleConfig {
     pub filename_pipeline: RenamePipeline,
     pub folder_fallback_to_directory: bool,
     pub cleanup_mode: CleanupMode,
+    #[serde(skip_serializing_if = "is_false")]
+    pub preserve_sidecars: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub naming_profile: Option<super::NamingProfile>,
     #[serde(skip_serializing_if = "is_false")]
@@ -182,7 +188,10 @@ impl Default for OrganizerRuleConfig {
             append_folder: None,
             merge_existing_folders: false,
             folder_fallback_to_directory: true,
+            addons: Vec::new(),
+            addon_order: Vec::new(),
             cleanup_mode: CleanupMode::Keep,
+            preserve_sidecars: false,
             naming_profile: None,
             ai_fallback_enabled: false,
             ai_provider_version: None,

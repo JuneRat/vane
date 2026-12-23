@@ -138,7 +138,7 @@ impl ExecutionAdmissionObserver for Store<'_> {
     type Error = ExecutionError;
     async fn baseline(&self, plan: &OrganizerPlan) -> Result<ExecutionWorld> {
         let info = binding(self.0, plan).await?;
-        let actual = world(self.0, &info, plan, None, false).await?;
+        let actual = world(self.0, &info, plan, None, false, None).await?;
         binding(self.0, plan).await?;
         Ok(actual)
     }

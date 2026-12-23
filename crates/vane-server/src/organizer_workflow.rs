@@ -78,6 +78,24 @@ impl IsolationCheck {
         only_organizer: bool,
         admission_timeout: Duration,
     ) -> WorkflowResult<Self> {
+        Self::resolve_observed(
+            app,
+            account,
+            extra,
+            only_organizer,
+            admission_timeout,
+            Default::default(),
+        )
+        .await
+    }
+    async fn resolve_observed(
+        app: &App,
+        account: Uuid,
+        extra: &[&str],
+        only_organizer: bool,
+        admission_timeout: Duration,
+        mut paths: organizer::Paths,
+    ) -> WorkflowResult<Self> {
         let mut records = {
             let mut conn = app.pool.acquire().await.map_err(DbError::from)?;
             repo::roots(&mut conn, account).await?
@@ -108,13 +126,18 @@ impl IsolationCheck {
         for id in ids {
             let file =
                 FileId::new(&id).map_err(|_| WorkflowError::Invalid("已保存目录 ID 无效"))?;
-            let chain = directory_path::resolve_with_wait(
-                app,
-                AccountId::from_uuid(account),
-                &file,
-                admission_timeout,
-            )
-            .await?;
+            let chain = match paths.remove(&id) {
+                Some(nodes) => directory_path::breadcrumbs(nodes, &id)?,
+                None => {
+                    directory_path::resolve_with_wait(
+                        app,
+                        AccountId::from_uuid(account),
+                        &file,
+                        admission_timeout,
+                    )
+                    .await?
+                }
+            };
             let path = chain
                 .last()
                 .ok_or(WorkflowError::Invalid("网盘祖先链为空"))?
@@ -169,9 +192,22 @@ impl IsolationCheck {
             {
                 return Err(WorkflowError::PathChanged);
             }
+            if let (Some(id), Some(path)) = (&p.trash_dir_id, &p.trash_dir_path) {
+                if self.roots.get(id).is_none_or(|root| root.path != *path) {
+                    return Err(WorkflowError::PathChanged);
+                }
+                if self.overlap(id, &p.target_dir_id)? {
+                    return Err(WorkflowError::Overlap);
+                }
+            }
             for record in &self.records {
                 if record.kind == "organizer"
-                    && self.overlap(&p.target_dir_id, &record.source_id)?
+                    && (self.overlap(&p.target_dir_id, &record.source_id)?
+                        || p.trash_dir_id
+                            .as_ref()
+                            .map(|id| self.overlap(id, &record.source_id))
+                            .transpose()?
+                            .unwrap_or(false))
                 {
                     return Err(WorkflowError::Overlap);
                 }
@@ -205,8 +241,10 @@ impl IsolationCheck {
                 continue;
             }
             if record.kind == "task" || record.kind == "policy" {
-                if self.overlap(&p.source_dir_id, &record.source_id)? {
-                    return Err(WorkflowError::Overlap);
+                for id in std::iter::once(&record.source_id).chain(record.trash_id.iter()) {
+                    if self.overlap(&p.source_dir_id, id)? {
+                        return Err(WorkflowError::Overlap);
+                    }
                 }
             } else {
                 // Different rules cannot own overlapping inboxes or use another inbox as a destination.
@@ -231,15 +269,25 @@ impl IsolationCheck {
 }
 
 /// Caller holds rule then global registry session locks; HTTP remains outside transactions.
-pub(crate) async fn check_execution_roots(app: &App, rule: &OrganizerRule) -> WorkflowResult<()> {
+pub(crate) async fn check_execution_roots(
+    app: &App,
+    rule: &OrganizerRule,
+    paths: organizer::Paths,
+) -> WorkflowResult<()> {
     let p = rule.params();
     let account =
         Uuid::parse_str(&p.account_id).map_err(|_| WorkflowError::Invalid("规则账号无效"))?;
     let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
     extra.extend(p.trash_dir_id.as_deref());
-    let check =
-        IsolationCheck::resolve_with_wait(app, account, &extra, false, Duration::from_secs(30))
-            .await?;
+    let check = IsolationCheck::resolve_observed(
+        app,
+        account,
+        &extra,
+        false,
+        Duration::from_secs(30),
+        paths,
+    )
+    .await?;
     check.rule(rule)?;
     let mut conn = app.pool.acquire().await.map_err(DbError::from)?;
     check.verify(&mut conn).await
@@ -310,9 +358,10 @@ pub(crate) async fn selected_plan(
     parent: &str,
     path: &str,
     ids: &[String],
+    order: Option<&[String]>,
 ) -> WorkflowResult<OrganizerPlan> {
     let policy = row.rule()?;
-    let rule = policy.with_source(parent, path)?;
+    let rule = policy.with_selection(parent, path, order)?;
     let binding = policy.manual_binding(parent, path)?;
     let (plan, roots) = observe(app, row.account_id, &rule, binding, Some(ids)).await?;
     roots.recheck(app, &rule).await?;

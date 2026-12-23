@@ -20,6 +20,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "manual_organizer",
         include_str!("../migrations/2026122303_manual_organizer.sql"),
     ),
+    (
+        "organizer_cleanup",
+        include_str!("../migrations/2026122304_organizer_cleanup.sql"),
+    ),
 ];
 
 fn known_wire_values() -> BTreeSet<String> {

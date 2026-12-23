@@ -320,10 +320,13 @@ pub struct MockDriver {
     pub flat_calls: Mutex<Vec<(u64, u64)>>,
     /// Scripted `path[]` chains per queried directory (`None`: unsupported).
     pub ancestors: Mutex<Option<Vec<(String, Chain)>>>,
+    pub listing_paths: std::sync::atomic::AtomicBool,
     pub ancestor_calls: Mutex<Vec<String>>,
     /// Listings of directories other than the root, by id (the root comes
     /// from [`Listing`]); a directory without an entry lists empty.
     pub dirs: Mutex<std::collections::HashMap<String, Vec<SimpleEntry>>>,
+    /// Return an older directory listing once to model asynchronous propagation.
+    pub stale_once: Mutex<std::collections::HashMap<String, Vec<SimpleEntry>>>,
     pub search_results: Mutex<VecDeque<SearchResult>>,
     pub search_calls: Mutex<usize>,
     pub presence_results: Mutex<VecDeque<vane_drivers::ObjectPresence>>,
@@ -432,6 +435,40 @@ impl StorageDriver for MockDriver {
             ))),
         }
     }
+    async fn list_dir_with_path(
+        &self,
+        c: &Credentials,
+        d: &vane_core::ids::FileId,
+        offset: u64,
+        limit: u64,
+    ) -> std::result::Result<(ListPage, Vec<vane_drivers::PathNode>), DriverError> {
+        let page = self.list_dir(c, d, offset, limit).await?;
+        let mut path = Vec::new();
+        if self
+            .listing_paths
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let chains = self.ancestors.lock().unwrap();
+            let archive = self.dirs.lock().unwrap();
+            let child = archive
+                .get("20")
+                .and_then(|v| v.iter().find(|e| e.id == d.as_str() && e.is_dir));
+            let root = if child.is_some() { "20" } else { d.as_str() };
+            if let Some((_, nodes)) = chains.iter().flatten().find(|(id, _)| id == root) {
+                path.extend(nodes.iter().map(|(cid, name)| vane_drivers::PathNode {
+                    cid: cid.clone(),
+                    name: name.clone(),
+                }));
+                if let Some(row) = child {
+                    path.push(vane_drivers::PathNode {
+                        cid: row.id.into(),
+                        name: row.name.clone(),
+                    });
+                }
+            }
+        }
+        Ok((page, path))
+    }
     async fn list_dir(
         &self,
         c: &Credentials,
@@ -504,11 +541,9 @@ impl StorageDriver for MockDriver {
         let entries = if d.as_str() == "0" {
             entries
         } else {
-            self.dirs
-                .lock()
-                .unwrap()
-                .get(d.as_str())
-                .cloned()
+            let stale = self.stale_once.lock().unwrap().remove(d.as_str());
+            stale
+                .or_else(|| self.dirs.lock().unwrap().get(d.as_str()).cloned())
                 .unwrap_or_default()
                 .into_iter()
                 .map(|e| simple_entry(&e, d.as_str()))

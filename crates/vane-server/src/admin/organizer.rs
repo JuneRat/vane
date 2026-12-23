@@ -1,4 +1,4 @@
-//! Preview-first organizer APIs; live KEEP execution requires an explicit config gate.
+//! Preview-first organizer APIs; live execution requires an explicit config gate.
 use super::*;
 use crate::organizer_execution::write_enabled;
 use vane_db::repos::settings;
@@ -542,13 +542,14 @@ pub(super) fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPla
             }
         }
     }
-    json!({"source_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_source_path.as_deref()),"run_id":id,"rule_id":rule,"rule_hash":plan.snapshot().binding.as_ref().map(|b| &b.rule_hash),"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
+    json!({"addon_order":plan.snapshot().config.addon_order,"source_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_source_path.as_deref()),"run_id":id,"rule_id":rule,"rule_hash":plan.snapshot().binding.as_ref().map(|b| &b.rule_hash),"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
         "naming_groups":plan.naming_groups(),"naming_candidates":plan.snapshot().naming_candidates,"naming_issues":plan.snapshot().naming_issues,"ai_fallback_enabled":plan.snapshot().config.ai_fallback_enabled,"superseded_by":null,"execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":enabled})
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
+    addon_order: Option<Vec<String>>,
     account_id: Uuid,
     rule_hash: String,
     parent_id: String,
@@ -583,6 +584,7 @@ pub(super) async fn selection(
             &body.parent_id,
             &body.parent_path,
             &body.ids,
+            body.addon_order.as_deref(),
         )
         .await?;
         let plan = super::organizer_naming::enhance(&state.app, &plan).await?;
@@ -646,6 +648,8 @@ pub(super) async fn run(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Execute {
+    #[serde(default)]
+    confirm_recycle_count: usize,
     plan_hash: String,
     selected_item_ids: Vec<String>,
 }
@@ -681,9 +685,24 @@ pub(super) async fn execute(
     if body
         .selected_item_ids
         .iter()
-        .any(|id| !ids.insert(id) || !ready.contains(id.as_str()))
+        .any(|id| !ids.insert(id.as_str()) || !ready.contains(id.as_str()))
     {
         return Err(ApiError::bad_request("只能选择计划中可执行且不重复的条目"));
+    }
+    let recycle_count =
+        if plan.snapshot().config.cleanup_mode == vane_organizer::CleanupMode::Delete {
+            plan.items()
+                .iter()
+                .filter(|i| ids.contains(i.item_id()))
+                .map(|i| i.cleanup().len() + usize::from(i.remove_source_dir()))
+                .sum()
+        } else {
+            0
+        };
+    if recycle_count != body.confirm_recycle_count {
+        return Err(ApiError::bad_request(
+            "请核对并确认移入 115 回收站的文件及目录数量",
+        ));
     }
     let reservation = crate::organizer_execution::prepare_live(
         &state.app,

@@ -269,28 +269,45 @@ impl Respond for Provider {
                     created = Some(id);
                 }
                 "/open/ufile/move" => {
-                    assert!(!fields["file_ids"].contains(','));
-                    let id = &fields["file_ids"];
-                    let target = &fields["to_cid"];
-                    let source = dirs
-                        .iter()
-                        .find_map(|(p, rows)| rows.iter().any(|e| e.id == id).then(|| p.clone()))
-                        .unwrap();
-                    let rows = dirs.get_mut(&source).unwrap();
-                    let i = rows.iter().position(|e| e.id == id).unwrap();
-                    let mut moved = rows.remove(i);
-                    if matches!(fault, Fault::AutomaticName) {
-                        let (stem, ext) = moved.name.rsplit_once('.').unwrap();
-                        moved.name = format!("{stem}(1).{ext}");
+                    for id in fields["file_ids"].split(',') {
+                        let target = &fields["to_cid"];
+                        let source = dirs
+                            .iter()
+                            .find_map(|(p, rows)| {
+                                rows.iter().any(|e| e.id == id).then(|| p.clone())
+                            })
+                            .unwrap();
+                        let rows = dirs.get_mut(&source).unwrap();
+                        let i = rows.iter().position(|e| e.id == id).unwrap();
+                        let mut moved = rows.remove(i);
+                        if matches!(fault, Fault::AutomaticName) {
+                            let (stem, ext) = moved.name.rsplit_once('.').unwrap();
+                            moved.name = format!("{stem}(1).{ext}");
+                        }
+                        if matches!(fault, Fault::ContentChanged) {
+                            moved.sha1 = Some("b".repeat(40));
+                        }
+                        dirs.entry(target.clone()).or_default().push(moved);
+                        if matches!(fault, Fault::Foreign) {
+                            dirs.get_mut(target)
+                                .unwrap()
+                                .push(hashed("999", "foreign.mp4"));
+                        }
                     }
-                    if matches!(fault, Fault::ContentChanged) {
-                        moved.sha1 = Some("b".repeat(40));
-                    }
-                    dirs.entry(target.clone()).or_default().push(moved);
-                    if matches!(fault, Fault::Foreign) {
-                        dirs.get_mut(target)
-                            .unwrap()
-                            .push(hashed("999", "foreign.mp4"));
+                }
+                "/open/ufile/delete" => {
+                    for id in fields["file_ids"].split(',') {
+                        assert!(dirs.get(id).is_none_or(|entries| entries.is_empty()));
+                        let rows = dirs.get_mut(&fields["parent_id"]).unwrap();
+                        // The first read after a batch still sees the last file.
+                        if fields["file_ids"].contains(',') && rows.len() == 1 {
+                            self.storage
+                                .stale_once
+                                .lock()
+                                .unwrap()
+                                .insert(fields["parent_id"].clone(), rows.clone());
+                        }
+                        rows.remove(rows.iter().position(|e| e.id == id).unwrap());
                     }
                 }
                 "/open/ufile/update" => {
@@ -360,7 +377,7 @@ async fn provider(
     }
     Mock::given(method("POST"))
         .and(wiremock::matchers::path_regex(
-            "^/open/(folder/add|ufile/(move|update))$",
+            "^/open/(folder/add|ufile/(move|update|delete))$",
         ))
         .respond_with(Shared(p.clone()))
         .mount(wire)

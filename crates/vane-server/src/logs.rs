@@ -432,6 +432,21 @@ fn known_field(key: &str) -> bool {
             | "attempt"
             | "code"
             | "version"
+            | "ancestor_reads"
+            | "source_reads"
+            | "target_reads"
+            | "trash_reads"
+            | "child_reads"
+            | "other_reads"
+            | "reads"
+            | "writes"
+            | "batches"
+            | "batched_items"
+            | "verify_ms"
+            | "quota_ms"
+            | "cached_pages"
+            | "full_checks"
+            | "local_checks"
             | "elapsed_ms"
             | "listener"
             | "kind"
@@ -479,10 +494,11 @@ fn safe_field(key: &str, value: &str) -> bool {
         "elapsed_ms" => value
             .parse::<f64>()
             .is_ok_and(|n| n.is_finite() && n >= 0.0),
-        "port" | "major" | "minor" | "accounts" | "aborted" | "aborted_runs" | "servers"
-        | "seq" | "rows" | "count" | "attempts" | "attempt" | "code" | "version" => {
-            value.parse::<u64>().is_ok()
-        }
+        "ancestor_reads" | "source_reads" | "target_reads" | "trash_reads" | "child_reads"
+        | "other_reads" | "reads" | "writes" | "batches" | "batched_items" | "verify_ms"
+        | "quota_ms" | "cached_pages" | "full_checks" | "local_checks" | "port" | "major"
+        | "minor" | "accounts" | "aborted" | "aborted_runs" | "servers" | "seq" | "rows"
+        | "count" | "attempts" | "attempt" | "code" | "version" => value.parse::<u64>().is_ok(),
         "status" => {
             value.parse::<u16>().is_ok_and(|n| (100..=599).contains(&n))
                 || matches!(
@@ -494,6 +510,8 @@ fn safe_field(key: &str, value: &str) -> bool {
                         | "ABORTED_ERROR"
                         | "DELETE_FROZEN"
                         | "CANCELLED"
+                        | "NEEDS_REVIEW"
+                        | "PAUSED_RATE_LIMIT"
                         | "PAUSED_COOLDOWN"
                         | "Completed"
                         | "Partial"

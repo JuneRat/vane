@@ -468,6 +468,7 @@ fn disposition_allows_abandoning_inflight_commands_and_rejects_completed_journal
             ExecutionCommand::CreateDirectory { .. } => "mkdir",
             ExecutionCommand::MoveFile { .. } => "move",
             ExecutionCommand::RenameFile { .. } => "rename",
+            ExecutionCommand::Recycle { .. } => "recycle",
             ExecutionCommand::MoveToTrash { .. } => "trash",
         });
         j.dispatch().unwrap();

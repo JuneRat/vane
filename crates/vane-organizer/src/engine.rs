@@ -40,6 +40,7 @@ impl OrganizerEngine {
         config: OrganizerRuleConfig,
         extensions: &[String],
     ) -> Result<Self, OrganizerError> {
+        config.validate_addons()?;
         if config
             .check_minutes
             .is_some_and(|m| !(5..=1440).contains(&m))
@@ -535,6 +536,15 @@ impl OrganizerEngine {
             ) {
                 item.skip(status);
             }
+            if self.config.cleanup_mode == CleanupMode::Delete
+                && snapshot
+                    .binding
+                    .as_ref()
+                    .is_some_and(|b| b.manual_source_path.is_some())
+                && item.remove_source_dir
+            {
+                self.protect_leftovers(&mut item);
+            }
             if let Some(folder) = &self.config.append_folder {
                 if item.status == ItemStatus::Ready
                     && !self.append_allowed(
@@ -808,6 +818,55 @@ impl OrganizerEngine {
         })
     }
 
+    // Unknown formats and retained sidecars also protect every containing directory.
+    fn protect_leftovers(&self, item: &mut PlanItem) {
+        if item.cleanup.iter().any(|e| self.video(e)) {
+            item.cleanup.clear();
+            item.remove_source_dir = false;
+            return;
+        }
+        let mut protected = HashSet::new();
+        for entry in item.cleanup.iter().filter(|e| !e.is_dir) {
+            let ext = extension(&entry.name).to_ascii_lowercase();
+            if matches!(
+                ext.as_str(),
+                "txt" | "url" | "html" | "htm" | "lnk" | "torrent"
+            ) || entry.name.eq_ignore_ascii_case("thumbs.db")
+                || entry.name == ".DS_Store"
+                || (!self.config.preserve_sidecars
+                    && matches!(
+                        ext.as_str(),
+                        "jpg"
+                            | "jpeg"
+                            | "png"
+                            | "webp"
+                            | "gif"
+                            | "bmp"
+                            | "nfo"
+                            | "srt"
+                            | "ass"
+                            | "ssa"
+                            | "vtt"
+                            | "sub"
+                            | "idx"
+                            | "sup"
+                            | "smi"
+                    ))
+            {
+                continue;
+            }
+            let mut path = entry.relative_path.as_str();
+            protected.insert(path.to_owned());
+            while let Some((parent, _)) = path.rsplit_once('/') {
+                protected.insert(parent.to_owned());
+                path = parent;
+            }
+        }
+        item.remove_source_dir = protected.is_empty();
+        item.cleanup
+            .retain(|e| !protected.contains(&e.relative_path));
+    }
+
     fn video(&self, entry: &InputEntry) -> bool {
         !entry.is_dir
             && self
@@ -855,7 +914,7 @@ impl OrganizerEngine {
         } else {
             None
         };
-        let parsed = videos
+        let mut parsed = videos
             .iter()
             .map(|e| {
                 let parsed = if let Some(c) = candidates.iter().find(|c| c.file_id == e.file_id) {
@@ -882,7 +941,11 @@ impl OrganizerEngine {
         if parsed.iter().any(|p| p.code != *code) {
             return Err(ItemStatus::SkipAmbiguousFolder);
         }
-        item.folder_name = Some(code.clone());
+        let folder = self.config.decorate(code, true);
+        if !valid_name(&folder) {
+            return Err(ItemStatus::SkipInvalidName);
+        }
+        item.folder_name = Some(folder);
         let paths = videos
             .iter()
             .zip(&parsed)
@@ -909,6 +972,9 @@ impl OrganizerEngine {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
+        for name in &mut parsed {
+            name.stem = self.config.decorate(&name.stem, false);
+        }
         let multi = videos.len() > 1;
         if multi
             && parsed
@@ -1091,6 +1157,11 @@ impl OrganizerEngine {
                 }
                 Some(FolderLayout::Preserve) => return Err(ItemStatus::SkipUnmatched),
             };
+            name.stem = self.config.decorate(&name.stem, false);
+            name.code = self.config.decorate(&name.code, true);
+            if !valid_name(&name.code) {
+                return Err(ItemStatus::SkipInvalidName);
+            }
             parsed.push((name, lang, directories));
         }
         let code = &parsed[0].0.code;

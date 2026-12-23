@@ -2,6 +2,8 @@
 use super::Category;
 pub(super) fn describe(message: &str) -> Option<(Category, &'static str)> {
     Some(match message {
+        "organizer execution started" => (Category::Cloud, "开始整理"),
+        "organizer execution finished" => (Category::Cloud, "整理执行"),
         "cloud download submitted" => (Category::Cloud, "已提交云下载"),
         "cloud download rejected" => (Category::Cloud, "云下载未被接受"),
         "cloud download submission error" => (Category::Cloud, "云下载提交异常，请核对任务列表"),

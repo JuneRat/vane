@@ -1,4 +1,4 @@
-//! Deterministic KEEP and MOVE_TO_TRASH_DIR executor journal. HTTP and persistence live outside core.
+//! Deterministic organizer executor journal. HTTP and persistence live outside core.
 use super::{
     CleanupMode, ItemStatus, MAX_ENTRIES, OrganizerError as Error, OrganizerPlan,
     config::{canonical_id, valid_name},
@@ -33,7 +33,7 @@ pub type ExecutionWorld = BTreeMap<String, ExecutionFact>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, thiserror::Error)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionBlockReason {
-    #[error("DELETE cleanup mode is preview-only; use KEEP or MOVE_TO_TRASH_DIR")]
+    #[error("fixed inbox DELETE cleanup mode is preview-only; use KEEP or MOVE_TO_TRASH_DIR")]
     DeleteUnsupported,
     #[error("MOVE_TO_TRASH_DIR requires a bound trash directory")]
     TrashDirRequired,
@@ -85,6 +85,38 @@ impl ExecutionFact {
     }
 }
 
+// Local request budget, not a provider maximum. Commands retain their original
+// indices, so directory references and existing singleton journals stay valid.
+const BATCH_LIMIT: usize = 20;
+
+fn batch_len(commands: &[ExecutionCommand]) -> usize {
+    use ExecutionCommand::{MoveFile, Recycle};
+    let Some(first) = commands.first() else {
+        return 0;
+    };
+    1 + commands
+        .iter()
+        .skip(1)
+        .take(BATCH_LIMIT - 1)
+        .take_while(|next| match (first, *next) {
+            (
+                MoveFile {
+                    directory_step: a,
+                    target_dir_id: b,
+                    ..
+                },
+                MoveFile {
+                    directory_step: c,
+                    target_dir_id: d,
+                    ..
+                },
+            ) => a == c && b == d,
+            (Recycle { parent_id: a, .. }, Recycle { parent_id: b, .. }) => a == b,
+            _ => false,
+        })
+        .count()
+}
+
 /// All commands are regenerated from the authenticated preview; none are accepted from HTTP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -107,6 +139,10 @@ pub enum ExecutionCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         target_dir_id: Option<String>,
         name: String,
+    },
+    Recycle {
+        file_id: String,
+        parent_id: String,
     },
     MoveToTrash {
         file_id: String,
@@ -212,11 +248,13 @@ fn commands(
         .binding
         .as_ref()
         .ok_or_else(|| invalid("bound preview required"))?;
+    let mut recycle = Vec::new();
     let trash_dir_id = match plan.snapshot().config.cleanup_mode {
         CleanupMode::Keep => None,
         CleanupMode::MoveToTrashDir => Some(binding.trash_dir_id.as_ref().ok_or(
             Error::UnsupportedExecution(ExecutionBlockReason::TrashDirRequired),
         )?),
+        CleanupMode::Delete if binding.manual_source_path.is_some() => None,
         CleanupMode::Delete => {
             return Err(Error::UnsupportedExecution(
                 ExecutionBlockReason::DeleteUnsupported,
@@ -288,7 +326,8 @@ fn commands(
             .filter(|item| item.status() == ItemStatus::Ready)
             .ok_or_else(|| invalid("unknown or non-ready selection"))?;
         if item.files().is_empty()
-            || (trash_dir_id.is_none() && (!item.cleanup().is_empty() || item.remove_source_dir()))
+            || (plan.snapshot().config.cleanup_mode == CleanupMode::Keep
+                && (!item.cleanup().is_empty() || item.remove_source_dir()))
         {
             return Err(invalid("selected item does not match cleanup mode"));
         }
@@ -538,6 +577,25 @@ fn commands(
                 ExecutionBlockReason::RenameCycle,
             ));
         }
+        if plan.snapshot().config.cleanup_mode == CleanupMode::Delete && item.source().is_dir {
+            let mut entries: Vec<_> = item.cleanup().iter().collect();
+            entries.sort_by_key(|e| {
+                (
+                    e.is_dir,
+                    std::cmp::Reverse(e.relative_path.matches('/').count()),
+                )
+            });
+            recycle.extend(entries.into_iter().map(|e| ExecutionCommand::Recycle {
+                file_id: e.file_id.clone(),
+                parent_id: e.parent_id.clone(),
+            }));
+            if item.remove_source_dir() {
+                recycle.push(ExecutionCommand::Recycle {
+                    file_id: item.source().source_id.clone(),
+                    parent_id: binding.source_dir_id.clone(),
+                });
+            }
+        }
         if let Some(trash_dir_id) = trash_dir_id
             && item.remove_source_dir()
         {
@@ -559,10 +617,24 @@ fn commands(
             });
         }
     }
+    // No destructive step until the entire selected batch has been verified.
+    result.extend(recycle);
     if result.len() > 3 * MAX_ENTRIES {
         return Err(Error::WorkLimit);
     }
     Ok(result)
+}
+
+fn check_recycle(world: &ExecutionWorld, id: &str, parent: &str) -> Result<(), Error> {
+    if id == "0"
+        || parent == "0"
+        || id == parent
+        || world.get(id).is_none_or(|f| f.parent_id != parent)
+        || world.values().any(|f| f.parent_id == id)
+    {
+        return Err(Error::ExecutionFactsChanged);
+    }
+    Ok(())
 }
 
 /// Only consecutive eligible observations of the same plan may trigger writes.
@@ -838,10 +910,14 @@ impl ExecutionJournal {
                     return Err(invalid("non-prefix completion"));
                 }
             } else {
-                if step.status != StepStatus::Pending && Some(i) != first_unverified {
-                    return Err(invalid("dispatch beyond pending prefix"));
-                }
                 if step.status != StepStatus::Pending {
+                    let first = first_unverified.ok_or_else(|| invalid("missing dispatch"))?;
+                    if i != first + active
+                        || step.status != snapshot.steps[first].status
+                        || step.accepted != snapshot.steps[first].accepted
+                    {
+                        return Err(invalid("non-contiguous or inconsistent dispatch"));
+                    }
                     active += 1;
                 }
                 prefix = false;
@@ -882,8 +958,11 @@ impl ExecutionJournal {
                 return Err(invalid("unverified timestamp"));
             }
         }
-        if active > 1 {
-            return Err(invalid("multiple active dispatches"));
+        if let Some(first) = first_unverified
+            && active > 1
+            && active != batch_len(&commands[first..])
+        {
+            return Err(invalid("incompatible batch dispatch"));
         }
         if snapshot.status == Status::Completed
             && snapshot
@@ -957,6 +1036,10 @@ impl ExecutionJournal {
         let identical = |candidate: &Self| candidate.snapshot == next.snapshot;
         let mut candidate = self.clone();
         if candidate.start(&self.expected(false)?).is_ok() && identical(&candidate) {
+            return Ok(());
+        }
+        let mut candidate = self.clone();
+        if candidate.dispatch_batch().is_ok() && identical(&candidate) {
             return Ok(());
         }
         let mut candidate = self.clone();
@@ -1045,6 +1128,127 @@ impl ExecutionJournal {
     pub fn current(&self) -> Option<&ExecutionCommand> {
         self.current_index().and_then(|i| self.commands.get(i))
     }
+    /// Persisted in-flight steps, including singleton dispatches from older builds.
+    pub fn in_flight(&self) -> &[ExecutionCommand] {
+        let Some(i) = self.current_index() else {
+            return &[];
+        };
+        let len = self.snapshot.steps[i..]
+            .iter()
+            .take_while(|s| s.status == StepStatus::InFlight)
+            .count();
+        &self.commands[i..i + len]
+    }
+
+    /// A move followed by a rename inside the same newly created top-level
+    /// directory can use its fresh listing path to verify the cached parent.
+    pub fn archive_child_for_rename(&self) -> Option<(&str, &str)> {
+        let i = self.current_index()?;
+        let batch = self.in_flight();
+        let ExecutionCommand::MoveFile {
+            directory_step: Some(step),
+            ..
+        } = batch.first()?
+        else {
+            return None;
+        };
+        let ExecutionCommand::RenameFile {
+            directory_step: Some(next),
+            ..
+        } = self.commands.get(i + batch.len())?
+        else {
+            return None;
+        };
+        if step != next || !self.snapshot.steps[i].accepted {
+            return None;
+        }
+        let ExecutionCommand::CreateDirectory {
+            parent_step: None,
+            parent_id,
+            name,
+        } = self.commands.get(*step)?
+        else {
+            return None;
+        };
+        if parent_id != &self.target_root {
+            return None;
+        }
+        Some((self.directory_id(*step).ok()?, name))
+    }
+
+    /// Only unrelated subtrees may reuse pages from the previous observation.
+    /// Roots, changed parents and the next dispatch's ancestors stay live.
+    pub fn reusable_directories(&self) -> Result<BTreeSet<String>, Error> {
+        use ExecutionCommand::*;
+        let mut reusable = BTreeSet::new();
+        let Some(i) = self.current_index() else {
+            return Ok(reusable);
+        };
+        let n = self.in_flight().len();
+        let next = &self.commands[i + n..];
+        if n == 0 || next.is_empty() || !self.snapshot.steps[i].accepted {
+            return Ok(reusable);
+        }
+        let following = &next[..batch_len(next)];
+        let before = self.expected(false)?;
+        let after = self.expected(true)?;
+        reusable.extend(
+            before
+                .iter()
+                .filter(|(_, f)| f.is_dir)
+                .map(|(id, _)| id.clone()),
+        );
+        let mut affected = BTreeSet::new();
+        for cmd in self.in_flight().iter().chain(following) {
+            match cmd {
+                Recycle { .. } | MoveToTrash { .. } => return Ok(BTreeSet::new()),
+                CreateDirectory {
+                    parent_id,
+                    parent_step,
+                    ..
+                } => {
+                    if let Some(step) = parent_step {
+                        if let Some(id) = self.snapshot.steps[*step].created_id.as_ref() {
+                            affected.insert(id.clone());
+                        }
+                    } else {
+                        affected.insert(parent_id.clone());
+                    }
+                }
+                MoveFile {
+                    file_id,
+                    directory_step,
+                    target_dir_id,
+                }
+                | RenameFile {
+                    file_id,
+                    directory_step,
+                    target_dir_id,
+                    ..
+                } => {
+                    for map in [&before, &after] {
+                        let fact = map.get(file_id).ok_or(Error::ExecutionFactsChanged)?;
+                        affected.insert(fact.parent_id.clone());
+                    }
+                    if let Some(step) = directory_step {
+                        if let Some(id) = self.snapshot.steps[*step].created_id.as_ref() {
+                            affected.insert(id.clone());
+                        }
+                    } else if let Some(id) = target_dir_id {
+                        affected.insert(id.clone());
+                    }
+                }
+            }
+        }
+        for mut id in affected {
+            while reusable.remove(&id) {
+                let Some(parent) = before.get(&id) else { break };
+                id = parent.parent_id.clone();
+            }
+        }
+        Ok(reusable)
+    }
+
     pub fn move_parent(&self, step: Option<usize>) -> Result<&str, Error> {
         self.move_parent_for(step, None)
     }
@@ -1073,12 +1277,10 @@ impl ExecutionJournal {
 
     pub fn expected(&self, include_current: bool) -> Result<ExecutionWorld, Error> {
         let mut world = self.snapshot.baseline.clone();
-        let current_index = self.current_index();
         for (i, command) in self.commands.iter().enumerate() {
             let step = &self.snapshot.steps[i];
-            let current = Some(i) == current_index;
             if step.status != StepStatus::Verified
-                && !(include_current && current && step.status == StepStatus::InFlight)
+                && !(include_current && step.status == StepStatus::InFlight)
             {
                 break;
             }
@@ -1137,6 +1339,13 @@ impl ExecutionJournal {
                         fact.mtime = step.observed_mtime.clone();
                     }
                 }
+                ExecutionCommand::Recycle { file_id, parent_id } => {
+                    if !step.accepted {
+                        return Err(invalid("recycle requires an explicit receipt"));
+                    }
+                    check_recycle(&world, file_id, parent_id)?;
+                    world.remove(file_id);
+                }
                 ExecutionCommand::MoveToTrash {
                     file_id,
                     trash_dir_id,
@@ -1153,26 +1362,76 @@ impl ExecutionJournal {
         }
         Ok(world)
     }
+    /// Only a subset of the accepted recycle IDs may still be visible. A changed
+    /// survivor, unrelated disappearance or new entry is not propagation delay.
+    pub fn recycle_pending(&self, actual: &ExecutionWorld) -> bool {
+        let Some(i) = self.current_index() else {
+            return false;
+        };
+        if !self.snapshot.steps[i].accepted
+            || !matches!(self.current(), Some(ExecutionCommand::Recycle { .. }))
+        {
+            return false;
+        }
+        let ids: BTreeSet<_> = self
+            .in_flight()
+            .iter()
+            .filter_map(|command| match command {
+                ExecutionCommand::Recycle { file_id, .. } => Some(file_id),
+                _ => None,
+            })
+            .collect();
+        if !ids.iter().any(|id| actual.contains_key(*id)) {
+            return false;
+        }
+        let Ok(before) = self.expected(false) else {
+            return false;
+        };
+        actual
+            .iter()
+            .all(|(id, f)| f.valid() && before.get(id).is_some_and(|old| old.matches(f, false)))
+            && before
+                .keys()
+                .all(|id| ids.contains(id) || actual.contains_key(id))
+    }
+
+    pub(super) fn recycling_directory(&self) -> bool {
+        self.current_index().is_some_and(|i| {
+            self.commands[i..i+batch_len(&self.commands[i..])].iter().any(|cmd| matches!(cmd,
+                ExecutionCommand::Recycle{file_id,..} if self.snapshot.baseline.get(file_id).is_some_and(|f|f.is_dir)))
+        })
+    }
+
     pub fn check_before(&self, actual: &ExecutionWorld) -> Result<(), Error> {
-        self.check(actual, false)
+        self.check(actual, false)?;
+        if let Some(i) = self.current_index() {
+            for cmd in &self.commands[i..i + batch_len(&self.commands[i..])] {
+                if let ExecutionCommand::Recycle { file_id, parent_id } = cmd {
+                    check_recycle(actual, file_id, parent_id)?;
+                }
+            }
+        }
+        Ok(())
     }
     fn check(&self, actual: &ExecutionWorld, after: bool) -> Result<(), Error> {
         let expected = self.expected(after)?;
-        let modified = if after {
-            match self.current() {
-                Some(
-                    ExecutionCommand::MoveFile { file_id, .. }
-                    | ExecutionCommand::RenameFile { file_id, .. },
-                ) => Some(file_id.as_str()),
+        let modified: BTreeSet<_> = self
+            .in_flight()
+            .iter()
+            .filter_map(|c| match c {
+                ExecutionCommand::MoveFile { file_id, .. }
+                | ExecutionCommand::RenameFile { file_id, .. }
+                    if after =>
+                {
+                    Some(file_id.as_str())
+                }
                 _ => None,
-            }
-        } else {
-            None
-        };
+            })
+            .collect();
         if expected.len() != actual.len()
             || expected.iter().any(|(id, fact)| {
                 actual.get(id).is_none_or(|other| {
-                    !other.valid() || !fact.matches(other, modified == Some(id.as_str()))
+                    !other.valid() || !fact.matches(other, modified.contains(id.as_str()))
                 })
             })
         {
@@ -1199,10 +1458,18 @@ impl ExecutionJournal {
         }
         self.snapshot.status = Status::Running;
         self.snapshot.failure = None;
-        if let Some(index) = self.current_index()
-            && self.snapshot.steps[index].status == StepStatus::Refused
-        {
-            self.snapshot.steps[index] = ExecutionStep::default();
+        for step in &mut self.snapshot.steps {
+            if step.status == StepStatus::Refused {
+                *step = ExecutionStep::default();
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn dispatch_batch(&mut self) -> Result<(), Error> {
+        self.dispatch()?;
+        let i = self.current_index().ok_or_else(|| invalid("no dispatch"))?;
+        for step in &mut self.snapshot.steps[i + 1..i + batch_len(&self.commands[i..])] {
+            step.status = StepStatus::InFlight;
         }
         Ok(())
     }
@@ -1250,11 +1517,14 @@ impl ExecutionJournal {
         {
             return Err(invalid("receipt ID reused or invalid"));
         }
-        self.snapshot.steps[index].accepted = true;
+        let end = index + self.in_flight().len();
+        for step in &mut self.snapshot.steps[index..end] {
+            step.accepted = true;
+        }
         self.snapshot.steps[index].created_id = created_id;
         Ok(())
     }
-    /// May reconcile a dispatched singleton file by exact effect; never replays the write.
+    /// May reconcile a dispatched batch by exact effect; never replays the write.
     pub fn observe_after(&mut self, actual: &ExecutionWorld) -> Result<(), Error> {
         let index = self
             .current_index()
@@ -1265,17 +1535,20 @@ impl ExecutionJournal {
             return Err(invalid("no in-flight write"));
         }
         self.check(actual, true)?;
-        let mtime = match &self.commands[index] {
-            ExecutionCommand::MoveFile { file_id, .. }
-            | ExecutionCommand::RenameFile { file_id, .. } => {
-                actual.get(file_id).and_then(|f| f.mtime.clone())
-            }
-            _ => None,
-        };
-        let step = &mut self.snapshot.steps[index];
-        step.accepted = true;
-        step.status = StepStatus::Verified;
-        step.observed_mtime = mtime;
+        let end = index + self.in_flight().len();
+        for index in index..end {
+            let mtime = match &self.commands[index] {
+                ExecutionCommand::MoveFile { file_id, .. }
+                | ExecutionCommand::RenameFile { file_id, .. } => {
+                    actual.get(file_id).and_then(|f| f.mtime.clone())
+                }
+                _ => None,
+            };
+            let step = &mut self.snapshot.steps[index];
+            step.accepted = true;
+            step.status = StepStatus::Verified;
+            step.observed_mtime = mtime;
+        }
         self.snapshot.failure = None;
         self.snapshot.status = if self.current_index().is_none() {
             Status::Completed
@@ -1346,7 +1619,8 @@ impl ExecutionJournal {
         {
             return Err(invalid("cannot withdraw an accepted dispatch"));
         }
-        self.snapshot.steps[index] = ExecutionStep::default();
+        let end = index + self.in_flight().len();
+        self.snapshot.steps[index..end].fill(ExecutionStep::default());
         self.stop(
             if cancelled {
                 Status::Cancelled
@@ -1370,8 +1644,14 @@ impl ExecutionJournal {
         if rate_limited {
             self.rate_limited()
         } else {
-            self.snapshot.steps[index].status = StepStatus::Refused;
+            self.refuse_batch(index);
             self.stop(Status::Failed, "upstream_refused")
+        }
+    }
+    fn refuse_batch(&mut self, index: usize) {
+        let end = index + self.in_flight().len();
+        for step in &mut self.snapshot.steps[index..end] {
+            step.status = StepStatus::Refused;
         }
     }
     /// A definite 429 is persisted immediately. Verification waits until the
@@ -1385,7 +1665,7 @@ impl ExecutionJournal {
         {
             return Err(invalid("invalid rate-limit transition"));
         }
-        self.snapshot.steps[index].status = StepStatus::Refused;
+        self.refuse_batch(index);
         self.stop(Status::PausedRateLimit, "rate_limited")
     }
 }

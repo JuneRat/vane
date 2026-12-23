@@ -2307,6 +2307,29 @@ async fn manual_policy_upgrade_preserves_previous_baseline_and_rejects_missing_h
 
 #[tokio::test]
 #[ignore]
+async fn manual_policy_upgrade_from_2303_requires_intact_history() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        let baseline = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Borrowed(&vane_db::MIGRATOR.migrations[..2]),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        baseline.run(&pool).await.unwrap();
+        migrate(&pool).await.unwrap();
+        vane_db::verify_schema(&pool).await.unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=2026122304")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(migrate(&pool).await, Err(DbError::NotDedicated)));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn current_baseline_and_schema_rejection_preserve_current_rows() {
     if database_url().is_none() {
         return;

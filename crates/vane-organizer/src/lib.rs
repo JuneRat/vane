@@ -1,4 +1,6 @@
 //! Inbox rules, immutable previews and durable execution use cases. No HTTP or database access.
+mod addons;
+pub use addons::{AddonPosition, NamingAddon};
 mod completion;
 mod config;
 mod disposition;

@@ -190,6 +190,28 @@ async fn log_api_requires_live_admin_token_rejects_filters_and_prevents_caching(
 }
 
 #[test]
+fn organizer_summary_keeps_only_typed_metrics() {
+    let logs = store("all");
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(logs.layer()), || {
+        tracing::info!(target:"vane_server::organizer_execution",status="NEEDS_REVIEW",reads=42,writes=8,ancestor_reads=18,source_reads=10,target_reads=6,child_reads=7,trash_reads=1,other_reads=0,batches=2,batched_items=6,verify_ms=4000,quota_ms=1500,elapsed_ms=6000,cached_pages=12,full_checks=2,local_checks=3,path="private","organizer execution finished");
+    });
+    let page = logs.page(&Query::default());
+    let item = &page.items[0];
+    assert_eq!(item.category, Category::Cloud);
+    for label in [
+        "待核对",
+        "读 42 次 / 写 8 次",
+        "祖先链 18，来源根目录 10，归档根目录 6，子目录 7，回收目录 1，其他 0",
+        "2 批共 6 项",
+        "核验 4.0 秒",
+        "复用 12 页",
+        "限速等待 1.5 秒",
+    ] {
+        assert!(item.summary.contains(label), "{}", item.summary);
+    }
+    assert!(!serde_json::to_string(&page).unwrap().contains("private"));
+}
+#[test]
 fn download_labels_never_enter_serialized_events_or_expose_source_links() {
     let logs = store("all");
     tracing::subscriber::with_default(tracing_subscriber::registry().with(logs.layer()), || {

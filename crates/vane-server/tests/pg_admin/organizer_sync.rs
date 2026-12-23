@@ -838,7 +838,16 @@ async fn organizer_notice_retries_without_replaying_archive_or_sync() {
 #[tokio::test]
 #[ignore]
 async fn manual_selection_mixes_files_and_folders_and_hands_off_only_selected_media() {
-    event_cases::with_event_database(|pool| async move {
+    manual_batch("KEEP").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_selection_recycles_only_confirmed_leftovers() {
+    manual_batch("DELETE").await;
+}
+async fn manual_batch(mode: &'static str) {
+    event_cases::with_event_database(move |pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
         suspend_periodic_for_test(&fx.app).await;
         chains(&fx);
@@ -868,7 +877,12 @@ async fn manual_selection_mixes_files_and_folders_and_hands_off_only_selected_me
                 folder("51", "private"),
             ],
         );
-        set_dir(&fx.storage, "50", vec![hashed("102", "MUKD-586.mp4")]);
+        set_dir(
+            &fx.storage,
+            "50",
+            vec![hashed("102", "MUKD-586.mp4"), hashed("104","MUKD-586.zh.srt"), folder("53", "ads")],
+        );
+        set_dir(&fx.storage, "53", vec![hashed("105", "ad.txt"),hashed("106","ad2.txt")]);
         set_dir(&fx.storage, "51", vec![hashed("103", "unrelated.mkv")]);
         let (status, listing) = admin_call(
             fx.app.clone(),
@@ -882,7 +896,9 @@ async fn manual_selection_mixes_files_and_folders_and_hands_off_only_selected_me
         assert_eq!(listing["files"].as_array().unwrap().len(), 2);
         assert!(!listing.to_string().contains("pickcode-never-expose"));
         let body = json!({"name":"manual","manual":true,"account_id":account.to_string(),
-            "target_dir_id":"20","target_dir_path":"/Archive","config":{"cleanup_mode":"KEEP"}});
+            "target_dir_id":"20","target_dir_path":"/Archive","config":{"cleanup_mode":mode,
+                "addons":[{"name":"LTX","position":"SUFFIX","text":"LTX","separator":"-","file":true,"folder":false}],
+                "addon_order":[] }});
         let (code, rule) = admin_call(
             fx.app.clone(),
             "POST",
@@ -923,8 +939,10 @@ async fn manual_selection_mixes_files_and_folders_and_hands_off_only_selected_me
             200
         );
         let selection = json!({"account_id":account.to_string(),"rule_hash":rule["rule_hash"],
-            "parent_id":"10","parent_path":"/Inbox","ids":["100","50"]});
+            "parent_id":"10","parent_path":"/Inbox","ids":["100","50"],"addon_order":["LTX"]});
         for (field, value) in [
+            ("addon_order",json!(["missing"])),
+            ("addon_order",json!(["LTX","LTX"])),
             ("ids", json!(["100", "100"])),
             ("ids", json!(["102"])),
             ("ids", json!([])),
@@ -958,6 +976,11 @@ async fn manual_selection_mixes_files_and_folders_and_hands_off_only_selected_me
         .await;
         assert_eq!(code, 200, "{plan}");
         assert_eq!(plan["source_path"], "/Inbox");
+        assert_eq!(plan["addon_order"],json!(["LTX"]));
+        for item in plan["items"].as_array().unwrap(){
+            assert!(item["files"][0]["target_name"].as_str().unwrap().ends_with("-LTX.mp4"));
+            assert!(!item["folder_name"].as_str().unwrap().contains("LTX"));
+        }
         assert_eq!(plan["items"].as_array().unwrap().len(), 2);
         assert!(!plan.to_string().contains("unselected"));
         let selected: Vec<_> = plan["execution_supported_item_ids"]
@@ -977,20 +1000,77 @@ async fn manual_selection_mixes_files_and_folders_and_hands_off_only_selected_me
         )
         .await;
         enable_live(&fx, true).await;
-        let execution = start_live(
-            &fx,
-            Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap(),
-            plan["plan_hash"].as_str().unwrap(),
-            selected,
-        )
-        .await;
+        fx.storage.listing_calls.lock().unwrap().clear();
+        fx.storage.ancestor_calls.lock().unwrap().clear();
+        fx.storage.listing_paths.store(true,std::sync::atomic::Ordering::Relaxed);
+        let execution = if mode == "DELETE" {
+            let endpoint = format!(
+                "/api/v1/organizer/runs/{}/execute",
+                plan["run_id"].as_str().unwrap()
+            );
+            let mut args = json!({"plan_hash":plan["plan_hash"],"selected_item_ids":selected});
+            for count in [0, 2] {
+                args["confirm_recycle_count"] = json!(count);
+                assert_eq!(
+                    admin_call(
+                        fx.app.clone(),
+                        "POST",
+                        &endpoint,
+                        Some(TOKEN),
+                        Some(args.clone())
+                    )
+                    .await
+                    .0,
+                    400
+                );
+            }
+            args["confirm_recycle_count"] = json!(4);
+            let (code, value) =
+                admin_call(fx.app.clone(), "POST", &endpoint, Some(TOKEN), Some(args)).await;
+            assert_eq!(code, 202, "{value}");
+            Uuid::parse_str(value["execution_id"].as_str().unwrap()).unwrap()
+        } else {
+            start_live(
+                &fx,
+                Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap(),
+                plan["plan_hash"].as_str().unwrap(),
+                selected,
+            )
+            .await
+        };
         let done = wait_execution(&fx, execution).await;
         assert_eq!(done.journal.snapshot().status, Status::Completed);
         assert_eq!(sync_request_ids(&pool, execution).await.len(), 2);
         {
+            let reads=fx.storage.listing_calls.lock().unwrap();
+            let scans=|parent:&str| reads.iter().filter(|(id,_,_)|id==parent).count();
+            // Root is fresh every time. Unaffected nested content is read at
+            // baseline, start and final verification but skipped between writes.
+            assert!(scans("53") < scans("10"));
+            // Both moves have a following rename inside their own new folder.
+            assert_eq!(scans("20")+2,scans("10"));
+            let ancestors=fx.storage.ancestor_calls.lock().unwrap();
+            let checks=ancestors.iter().filter(|id|id.as_str()=="10").count();
+            if mode=="KEEP" {assert!(checks < scans("10"));}
+            eprintln!("mode={mode} source={} target={} source_chains={checks}",scans("10"),scans("20"));
+            if mode=="KEEP" {assert_eq!(scans("53"),3);}
+            assert_eq!(scans("51"),0);
+        }
+        let calls=wire.received_requests().await.unwrap();
+        let batches=|path:&str|calls.iter().filter(|r|r.url.path()==path).map(|r|fields(r)["file_ids"].clone()).collect::<Vec<_>>();
+        assert!(batches("/open/ufile/move").iter().any(|ids|ids=="102,104"||ids=="104,102"));
+        if mode=="DELETE" {
+            let deletes=batches("/open/ufile/delete");
+            assert_eq!(deletes.len(),3);
+            assert!(matches!(deletes[0].as_str(),"105,106"|"106,105"));
+            assert_eq!(&deletes[1..],["53","50"]);
+        }
+        {
             let dirs = fx.storage.dirs.lock().unwrap();
             assert!(dirs["10"].iter().any(|r| r.id == "101"));
             assert!(dirs["51"].iter().any(|r| r.id == "103"));
+            assert_eq!(dirs["10"].iter().any(|r| r.id == "50"), mode == "KEEP");
+            assert_eq!(dirs["53"].is_empty(), mode == "DELETE");
         }
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

@@ -141,6 +141,10 @@ fn apply(command: &ExecutionCommand, world: &mut ExecutionWorld) -> Option<Strin
             world.get_mut(file_id).unwrap().name = name.clone();
             None
         }
+        ExecutionCommand::Recycle { file_id, .. } => {
+            world.remove(file_id).unwrap();
+            None
+        }
         ExecutionCommand::MoveToTrash {
             file_id,
             trash_dir_id,
@@ -514,4 +518,389 @@ fn seasons_reuse_verified_parent_and_restore_nested_receipts() {
     assert_eq!(w["101"].parent_id, "902");
     assert_eq!(w["102"].parent_id, "903");
     assert_eq!(w["903"].name, "Season 02");
+}
+
+#[test]
+fn manual_recycle_requires_verified_media_empty_directory_and_positive_receipt() {
+    let base = plan(&["movie.mkv", "movie.srt", "ad.txt"], vec![]);
+    let mut config = base.snapshot().config.clone();
+    config.cleanup_mode = CleanupMode::Delete;
+    let mut binding = base.snapshot().binding.clone().unwrap();
+    binding.manual_source_path = Some("/Inbox".into());
+    let p = OrganizerEngine::new(config)
+        .unwrap()
+        .plan(base.snapshot().entries.clone(), vec![], Some(binding))
+        .unwrap();
+    let mut j = journal(&p).unwrap();
+    let mut world = j.expected(false).unwrap();
+    j.start(&world).unwrap();
+    let mut recycled = vec![];
+    while let Some(command) = j.current().cloned() {
+        j.check_before(&world).unwrap();
+        j.dispatch().unwrap();
+        let receipt = apply(&command, &mut world);
+        if let ExecutionCommand::Recycle { file_id, .. } = command {
+            assert_eq!(world["100"].parent_id, "900");
+            assert_eq!(world["101"].parent_id, "900");
+            assert!(j.observe_after(&world).is_err());
+            assert!(j.dispatch().is_err());
+            recycled.push(file_id);
+        }
+        j.receipt(receipt).unwrap();
+        j.observe_after(&world).unwrap();
+        j = ExecutionJournal::restore(&p, j.snapshot().clone()).unwrap();
+    }
+    assert_eq!(recycled, ["102", "50"]);
+    assert_eq!(j.snapshot().status, Status::Completed);
+}
+
+#[test]
+fn manual_recycle_protects_retained_files_and_unarchived_videos() {
+    let base = plan(
+        &[
+            "movie.mkv",
+            "poster.jpg",
+            "ad.txt",
+            "unknown.xyz",
+            "movie.nfo",
+        ],
+        vec![],
+    );
+    let mut config = base.snapshot().config.clone();
+    config.cleanup_mode = CleanupMode::Delete;
+    config.preserve_sidecars = true;
+    let mut binding = base.snapshot().binding.clone().unwrap();
+    binding.manual_source_path = Some("/Inbox".into());
+    let engine = OrganizerEngine::new(config).unwrap();
+    let mut entries = base.snapshot().entries.clone();
+    let p = engine
+        .plan(entries.clone(), vec![], Some(binding.clone()))
+        .unwrap();
+    assert_eq!(p.items()[0].cleanup().len(), 1);
+    assert_eq!(p.items()[0].cleanup()[0].name, "ad.txt");
+    assert!(!p.items()[0].remove_source_dir());
+    let extra = entries
+        .iter_mut()
+        .find(|e| e.name == "unknown.xyz")
+        .unwrap();
+    extra.name = "sample.mp4".into();
+    extra.relative_path = "collection/sample.mp4".into();
+    extra.size_bytes = "2000".into();
+    let p = engine.plan(entries, vec![], Some(binding)).unwrap();
+    assert!(p.items()[0].cleanup().is_empty());
+    assert!(!p.items()[0].remove_source_dir());
+}
+
+fn addon_config(base: &OrganizerPlan) -> OrganizerRuleConfig {
+    let mut config = base.snapshot().config.clone();
+    config.addons=serde_json::from_value(serde_json::json!([
+        {"name":"LTX","position":"SUFFIX","text":"LTX","separator":"-","file":true,"folder":false},
+        {"name":"4K","position":"SUFFIX","text":"4K","separator":"_","file":true,"folder":true},
+        {"name":"收藏","position":"PREFIX","text":"收藏","separator":" · ","file":false,"folder":true}
+    ])).unwrap();
+    config.addon_order = vec!["LTX".into(), "4K".into(), "收藏".into()];
+    config
+}
+
+#[test]
+fn addons_apply_once_to_final_names_and_matching_subtitles() {
+    let base = plan(
+        &[
+            "ABP-123-old.MKV",
+            "ABP-123-old.zh.SRT",
+            "ABP-123-old.en.ass",
+        ],
+        vec![replace("-old$", "")],
+    );
+    let config = addon_config(&base);
+    let render = |cfg| {
+        OrganizerEngine::new(cfg)
+            .unwrap()
+            .plan(
+                base.snapshot().entries.clone(),
+                vec![],
+                base.snapshot().binding.clone(),
+            )
+            .unwrap()
+    };
+    let p = render(config.clone());
+    let item = &p.items()[0];
+    assert_eq!(item.folder_name(), Some("收藏 · collection_4K"));
+    let mut names: Vec<_> = item.files().iter().map(|file| file.target_name()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "ABP-123-LTX_4K.MKV",
+            "ABP-123-LTX_4K.en.ass",
+            "ABP-123-LTX_4K.zh.SRT"
+        ]
+    );
+    let j = journal(&p).unwrap();
+    assert_eq!(
+        j.commands()
+            .iter()
+            .filter(|c| matches!(c, ExecutionCommand::RenameFile { .. }))
+            .count(),
+        3
+    );
+    assert_eq!(config.decorate("ABP-123-ltx_4K", false), "ABP-123-ltx_4K");
+    assert_eq!(
+        config.decorate("ABP-123-LTX2", false),
+        "ABP-123-LTX2-LTX_4K"
+    );
+    let mut joined = config.clone();
+    for a in &mut joined.addons {
+        a.separator.clear();
+    }
+    assert_eq!(joined.decorate("ABP-123LTX4K", false), "ABP-123LTX4K");
+    let mut flipped = config;
+    flipped.addon_order.swap(0, 1);
+    let other = render(flipped);
+    assert_ne!(p.hash(), other.hash());
+    assert!(
+        other.items()[0]
+            .files()
+            .iter()
+            .all(|f| f.target_name().starts_with("ABP-123_4K-LTX."))
+    );
+}
+
+#[test]
+fn addons_check_final_collisions_bounds_and_invalid_definitions() {
+    let base = plan(&["ABP-123.mp4", "ABP-123-ltx.mp4"], vec![]);
+    let config = addon_config(&base);
+    let p = OrganizerEngine::new(config.clone())
+        .unwrap()
+        .plan(
+            base.snapshot().entries.clone(),
+            vec![],
+            base.snapshot().binding.clone(),
+        )
+        .unwrap();
+    assert_eq!(p.items()[0].status(), ItemStatus::SkipFilenameConflict);
+    for field in [
+        "duplicate",
+        "unknown",
+        "separator",
+        "empty_scope",
+        "text",
+        "duplicate_name",
+    ] {
+        let mut bad = config.clone();
+        match field {
+            "duplicate" => bad.addon_order.push("LTX".into()),
+            "unknown" => bad.addon_order[0] = "unknown".into(),
+            "separator" => bad.addons[0].separator = "/".into(),
+            "empty_scope" => bad.addons[0].file = false,
+            "text" => bad.addons[0].text = "../x".into(),
+            _ => bad.addons[1].name = "ltx".into(),
+        }
+        assert!(OrganizerEngine::new(bad).is_err());
+    }
+    let base = plan(&[&format!("{}.mp4", "x".repeat(250))], vec![]);
+    let p = OrganizerEngine::new(addon_config(&base))
+        .unwrap()
+        .plan(
+            base.snapshot().entries.clone(),
+            vec![],
+            base.snapshot().binding.clone(),
+        )
+        .unwrap();
+    assert_eq!(p.items()[0].status(), ItemStatus::SkipInvalidName);
+}
+
+#[test]
+fn addons_numbered_preset_preserves_code_and_version() {
+    for (input, expected) in [
+        ("ABP-123-ch.mp4", "ABP-123-C-LTX.mp4"),
+        ("ABP-123-ltx.mp4", "ABP-123-LTX.mp4"),
+    ] {
+        let base = plan(&[input], vec![]);
+        let config = OrganizerRuleConfig {
+            addons: addon_config(&base).addons,
+            addon_order: vec!["LTX".into()],
+            ..Default::default()
+        };
+        let p = OrganizerEngine::new(config)
+            .unwrap()
+            .plan(
+                base.snapshot().entries.clone(),
+                vec![],
+                base.snapshot().binding.clone(),
+            )
+            .unwrap();
+        assert_eq!(p.items()[0].folder_name(), Some("ABP-123"));
+        assert_eq!(p.items()[0].files()[0].target_name(), expected);
+    }
+}
+
+#[test]
+fn persisted_move_batch_verifies_all_members_and_never_replays_partial_effects() {
+    let p = plan(&["movie.mkv", "movie.zh.srt", "movie.en.ass"], vec![]);
+    let mut j = journal(&p).unwrap();
+    let mut world = j.expected(false).unwrap();
+    j.start(&world).unwrap();
+    j.dispatch_batch().unwrap();
+    let receipt = apply(j.current().unwrap(), &mut world);
+    j.receipt(receipt).unwrap();
+    j.observe_after(&world).unwrap();
+    let ready = j.clone();
+    j.dispatch_batch().unwrap();
+    ready.validate_successor(&j).unwrap();
+    assert_eq!(j.in_flight().len(), 3);
+    let mut corrupt = j.snapshot().clone();
+    corrupt.steps[2].accepted = true;
+    assert!(ExecutionJournal::restore(&p, corrupt).is_err());
+    let mut truncated = j.snapshot().clone();
+    truncated.steps[3] = ExecutionStep::default();
+    assert!(ExecutionJournal::restore(&p, truncated).is_err());
+    let mut old = ready.clone();
+    old.dispatch().unwrap();
+    let old = ExecutionJournal::restore(&p, old.snapshot().clone()).unwrap();
+    assert_eq!(old.in_flight().len(), 1);
+    let mut refused = j.clone();
+    refused.rate_limited().unwrap();
+    let mut resumed = ExecutionJournal::restore(&p, refused.snapshot().clone()).unwrap();
+    resumed.start(&world).unwrap();
+    assert_eq!(resumed.snapshot(), ready.snapshot());
+    let mut withdrawn = j.clone();
+    withdrawn.not_sent(&world, true).unwrap();
+    withdrawn.start(&world).unwrap();
+    assert_eq!(withdrawn.snapshot(), ready.snapshot());
+    let mut restored = ExecutionJournal::restore(&p, j.snapshot().clone()).unwrap();
+    let batch = restored.in_flight().to_vec();
+    apply(&batch[0], &mut world);
+    assert!(restored.observe_after(&world).is_err());
+    assert!(restored.dispatch_batch().is_err());
+    assert!(restored.start(&world).is_err());
+    for c in &batch[1..] {
+        apply(c, &mut world);
+    }
+    for id in ["100", "101", "102"] {
+        world.get_mut(id).unwrap().mtime = Some("2026-12-20T10:00:00Z".into());
+    }
+    restored.observe_after(&world).unwrap();
+    j.validate_successor(&restored).unwrap();
+    assert_eq!(restored.expected(false).unwrap(), world);
+    assert_eq!(restored.snapshot().status, Status::Completed);
+}
+
+#[test]
+fn only_unrelated_directories_are_reused_until_the_last_write() {
+    let p = plan(
+        &["movie.mkv", "movie.zh.srt"],
+        vec![replace("movie", "renamed")],
+    );
+    let mut j = journal(&p).unwrap();
+    let mut world = j.expected(false).unwrap();
+    j.start(&world).unwrap();
+    let mut reused = false;
+    while j.current().is_some() {
+        j.dispatch_batch().unwrap();
+        let mut receipt = None;
+        for cmd in j.in_flight() {
+            receipt = apply(cmd, &mut world);
+        }
+        j.receipt(receipt).unwrap();
+        if matches!(j.current(), Some(ExecutionCommand::MoveFile { .. })) {
+            assert_eq!(j.archive_child_for_rename(), Some(("900", "collection")));
+        } else {
+            assert!(j.archive_child_for_rename().is_none());
+        }
+        let dirs = j.reusable_directories().unwrap();
+        assert!(!dirs.contains("900"));
+        if j.current_index().unwrap() + j.in_flight().len() == j.commands().len() {
+            assert!(dirs.is_empty());
+            let mut changed = world.clone();
+            let mut foreign = world["100"].clone();
+            foreign.parent_id = "50".into();
+            foreign.name = "outside.txt".into();
+            changed.insert("999".into(), foreign);
+            assert!(j.clone().observe_after(&changed).is_err());
+        } else if matches!(j.current(), Some(ExecutionCommand::RenameFile { .. })) {
+            assert!(dirs.contains("50"));
+            reused = true;
+        } else {
+            assert!(!dirs.contains("50"));
+        }
+        j.observe_after(&world).unwrap();
+    }
+    assert!(reused);
+}
+
+#[test]
+fn recycle_batch_waits_only_for_unchanged_survivors_and_requires_a_receipt() {
+    let base = plan(&["movie.mkv", "ad.txt", "ad2.txt"], vec![]);
+    let mut config = base.snapshot().config.clone();
+    config.cleanup_mode = CleanupMode::Delete;
+    let mut binding = base.snapshot().binding.clone().unwrap();
+    binding.manual_source_path = Some("/Inbox".into());
+    let p = OrganizerEngine::new(config)
+        .unwrap()
+        .plan(base.snapshot().entries.clone(), vec![], Some(binding))
+        .unwrap();
+    let mut j = journal(&p).unwrap();
+    let mut world = j.expected(false).unwrap();
+    j.start(&world).unwrap();
+    while !matches!(j.current(), Some(ExecutionCommand::Recycle { .. })) {
+        j.dispatch_batch().unwrap();
+        let receipt = apply(j.current().unwrap(), &mut world);
+        j.receipt(receipt).unwrap();
+        if matches!(
+            j.commands().get(j.current_index().unwrap() + 1),
+            Some(ExecutionCommand::Recycle { .. })
+        ) {
+            assert!(j.reusable_directories().unwrap().is_empty());
+            let mut changed = world.clone();
+            let mut foreign = world["100"].clone();
+            foreign.parent_id = "50".into();
+            foreign.name = "outside.txt".into();
+            changed.insert("999".into(), foreign);
+            assert!(j.clone().observe_after(&changed).is_err());
+        }
+        j.observe_after(&world).unwrap();
+    }
+    j.dispatch_batch().unwrap();
+    assert_eq!(j.in_flight().len(), 2);
+    let mut no_receipt = j.clone();
+    j.receipt(None).unwrap();
+    j = ExecutionJournal::restore(&p, j.snapshot().clone()).unwrap();
+    assert!(j.recycle_pending(&world));
+    world.remove("101");
+    assert!(j.recycle_pending(&world));
+    assert!(j.observe_after(&world).is_err());
+    let mut drift = world.clone();
+    drift.get_mut("102").unwrap().name = "foreign.txt".into();
+    assert!(!j.recycle_pending(&drift));
+    assert!(j.observe_after(&drift).is_err());
+    world.remove("102");
+    assert!(!j.recycle_pending(&world));
+    assert!(no_receipt.observe_after(&world).is_err());
+    j.observe_after(&world).unwrap();
+    assert!(j.recycling_directory());
+    assert_eq!(j.in_flight().len(), 0);
+}
+
+#[test]
+fn batch_boundaries_respect_destinations_parents_and_local_cap() {
+    let mut commands: Vec<_> = (1..=21)
+        .map(|id| ExecutionCommand::MoveFile {
+            file_id: id.to_string(),
+            directory_step: Some(0),
+            target_dir_id: None,
+        })
+        .collect();
+    assert_eq!(batch_len(&commands), 20);
+    commands.push(ExecutionCommand::MoveFile {
+        file_id: "22".into(),
+        directory_step: Some(1),
+        target_dir_id: None,
+    });
+    assert_eq!(batch_len(&commands[20..]), 1);
+    let recycle = |id: &str, parent: &str| ExecutionCommand::Recycle {
+        file_id: id.into(),
+        parent_id: parent.into(),
+    };
+    assert_eq!(batch_len(&[recycle("10", "11"), recycle("11", "12")]), 1);
 }

@@ -1,4 +1,4 @@
-//! KEEP executor with durable admission, cancellation and explicit recovery.
+//! Organizer executor with durable admission, cancellation and explicit recovery.
 //! Every checkpoint commits before any network operation. Never replay an in-flight write.
 use crate::{AccountDirectory, AccountInfo, App, PgAccountDirectory, organizer::CompleteScan};
 use std::sync::{Arc, atomic::AtomicBool};
@@ -90,12 +90,12 @@ async fn claim_locks(app: &App, tasks: &[Uuid]) -> Result<Vec<PgAdvisoryLockGuar
 }
 
 async fn binding(app: &App, plan: &OrganizerPlan) -> Result<AccountInfo> {
-    checked_binding(app, plan, true).await
+    checked_binding(app, plan, Some(Default::default())).await
 }
 async fn checked_binding(
     app: &App,
     plan: &OrganizerPlan,
-    require_runnable: bool,
+    roots: Option<crate::organizer::Paths>,
 ) -> Result<AccountInfo> {
     let b = plan
         .snapshot()
@@ -107,7 +107,7 @@ async fn checked_binding(
         .await?
         .ok_or(ExecutionError::BindingChanged)?
         .rule()?;
-    if (require_runnable && !rule.runnable()) || !rule.matches_plan(plan)? {
+    if !rule.runnable() || !rule.matches_plan(plan)? {
         return Err(ExecutionError::BindingChanged);
     }
     let account = AccountId::from_uuid(
@@ -120,11 +120,12 @@ async fn checked_binding(
     if info.status() != AccountStatus::Active || info.driver_kind() != DriverKind::Open115 {
         return Err(ExecutionError::BindingChanged);
     }
+    let Some(paths) = roots else { return Ok(info) };
     let rule = match b.manual_source_path.as_deref() {
         Some(path) => rule.with_source(&b.source_dir_id, path)?,
         None => rule,
     };
-    crate::organizer_workflow::check_execution_roots(app, &rule)
+    crate::organizer_workflow::check_execution_roots(app, &rule, paths)
         .await
         .map_err(|_| ExecutionError::BindingChanged)?;
     Ok(info)
@@ -136,8 +137,9 @@ async fn world(
     plan: &OrganizerPlan,
     journal: Option<&ExecutionJournal>,
     after: bool,
+    cache: Option<&crate::organizer::Pages>,
 ) -> Result<ExecutionWorld> {
-    let mut scan = CompleteScan::new(app, info).map_err(|_| ExecutionError::Scan)?;
+    let mut scan = CompleteScan::with_cache(app, info, cache).map_err(|_| ExecutionError::Scan)?;
     scan.world(plan, journal, after)
         .await
         .map_err(|error| match error {
@@ -432,6 +434,15 @@ async fn run(
     )>,
 ) -> Result<()> {
     let runtime = runtime::Runtime {
+        stats: Default::default(),
+        pages: crate::organizer::Pages::new(
+            stored
+                .plan
+                .snapshot()
+                .binding
+                .as_ref()
+                .ok_or(ExecutionError::BindingChanged)?,
+        ),
         app,
         #[cfg(feature = "test-hooks")]
         admission_gate,
@@ -442,9 +453,13 @@ async fn run(
         stored.environment,
         stored.revision,
     )?;
-    let outcome = vane_organizer::ExecutionService::new(&runtime, &runtime, &runtime)
-        .run(&mut execution, cancel)
-        .await;
+    let start = std::time::Instant::now();
+    let run = execution.id();
+    let count = execution.journal().commands().len();
+    tracing::info!(%run,count,"organizer execution started");
+    let service = vane_organizer::ExecutionService::new(&runtime, &runtime, &runtime);
+    let (outcome, wire) = vane_cloud::traffic::measure(service.run(&mut execution, cancel)).await;
+    runtime.report(&execution, wire, start.elapsed(), outcome.is_err());
     stored.journal = execution.journal().clone();
     stored.revision = execution.revision();
     outcome.map_err(|error| match error {

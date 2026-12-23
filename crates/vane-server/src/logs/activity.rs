@@ -44,6 +44,11 @@ impl Item {
             {
                 summary.push_str(&format!(" · {count} 项"));
             }
+            if entry.message == "organizer execution started"
+                && let Some(count) = entry.fields.get("count")
+            {
+                summary.push_str(&format!(" · 计划 {count} 步"));
+            }
             let cause = match entry.fields.get("cause").map(String::as_str) {
                 Some("incomplete") => "探测后媒体信息仍不完整",
                 Some("storage") => "状态读写失败",
@@ -65,6 +70,8 @@ impl Item {
                     "PausedCooldown" | "PAUSED_COOLDOWN" => "冷却暂停",
                     "Cancelled" | "CANCELLED" => "已取消",
                     "ACTIVE" => "活跃",
+                    "NEEDS_REVIEW" => "待核对",
+                    "PAUSED_RATE_LIMIT" => "限流暂停",
                     _ => status,
                 };
                 if status.parse::<u16>().is_ok() {
@@ -72,6 +79,21 @@ impl Item {
                 } else {
                     summary.push_str(&format!(" · {label}"));
                 }
+            }
+        }
+        if entry.message == "organizer execution finished" {
+            let n = |key: &str| {
+                entry
+                    .fields
+                    .get(key)
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or_default()
+            };
+            let secs = |key: &str| n(key) as f64 / 1000.;
+            summary.push_str(&format!(" · 用时 {:.1} 秒 · 读 {} 次 / 写 {} 次 · 批量 {} 批共 {} 项 · 核验 {:.1} 秒（完整 {} 次，局部 {} 次，复用 {} 页） · 限速等待 {:.1} 秒",
+                secs("elapsed_ms"),n("reads"),n("writes"),n("batches"),n("batched_items"),secs("verify_ms"),n("full_checks"),n("local_checks"),n("cached_pages"),secs("quota_ms")));
+            if entry.fields.contains_key("ancestor_reads") {
+                summary.push_str(&format!(" · 读取明细（祖先链 {}，来源根目录 {}，归档根目录 {}，子目录 {}，回收目录 {}，其他 {}）",n("ancestor_reads"),n("source_reads"),n("target_reads"),n("child_reads"),n("trash_reads"),n("other_reads")));
             }
         }
         Self {

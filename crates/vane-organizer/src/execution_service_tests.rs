@@ -223,6 +223,10 @@ impl ExecutionWriter<()> for Harness {
                     m.world.get_mut(&file_id).unwrap().name = name;
                     None
                 }
+                ExecutionCommand::Recycle { file_id, .. } => {
+                    m.world.remove(&file_id).unwrap();
+                    None
+                }
                 ExecutionCommand::MoveToTrash {
                     file_id,
                     trash_dir_id,
@@ -268,6 +272,7 @@ async fn every_effect_is_verified_and_final_completion_has_one_checkpoint() {
     let m = h.state.lock().unwrap();
     assert_eq!(m.journal.snapshot().status, Status::Completed);
     assert_eq!(m.writes.len(), 3);
+    assert_eq!(m.observations, 4); // one initial read plus one per write
     assert_eq!(m.checkpoints, 10);
     assert_eq!(m.world["100"].parent_id, "80");
     assert_eq!(m.world["100"].name, "Movie.mp4");
@@ -345,7 +350,7 @@ async fn quota_refusal_is_saved_without_waiting_for_another_observation() {
     let m = h.state.lock().unwrap();
     assert_eq!(m.journal.snapshot().status, Status::PausedRateLimit);
     assert_eq!(m.journal.snapshot().steps[0].status, StepStatus::Refused);
-    assert_eq!(m.observations, 2);
+    assert_eq!(m.observations, 1);
     assert!(m.writes.is_empty());
 }
 
@@ -391,7 +396,7 @@ async fn failed_receipt_commit_keeps_the_original_unknown_dispatch_after_restore
 #[tokio::test]
 async fn binding_change_after_receipt_preserves_acceptance_and_stops_all_following_effects() {
     let h = Harness::new();
-    h.state.lock().unwrap().fail_observation = Some(3);
+    h.state.lock().unwrap().fail_observation = Some(2);
     let mut execution = h.restore();
     ExecutionService::new(&h, &h, &h)
         .run(&mut execution, &AtomicBool::new(false))

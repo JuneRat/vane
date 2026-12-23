@@ -112,7 +112,7 @@ async fn assert_dedicated_target(pool: &PgPool) -> Result<()> {
 }
 
 async fn assert_dedicated_target_conn(conn: &mut sqlx::PgConnection) -> Result<()> {
-    // Only the intact immediately preceding baseline may take this additive upgrade.
+    // Require an intact supported prefix before applying pending migrations.
     // A missing final ledger row on an already upgraded DB must still fail closed.
     if migration_history_matches(conn, true).await? {
         return Ok(());
@@ -160,20 +160,27 @@ async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool
         .filter(|m| !m.migration_type.is_down_migration())
         .collect();
     let expected = if previous {
-        if expected.len() != 2
-            || expected[0].version != 2026122302
-            || expected[1].version != 2026122303
+        if expected
+            .iter()
+            .map(|m| m.version)
+            .ne([2026122302, 2026122303, 2026122304])
         {
             return Ok(false);
         }
-        let original: bool = sqlx::query_scalar(
-            "SELECT count(*)=2 FROM pg_attribute WHERE attrelid=to_regclass('public.organizer_rules')
-             AND attname IN ('source_dir_id','source_dir_path') AND attnotnull AND NOT attisdropped"
-        ).fetch_one(&mut *conn).await?;
-        if !original {
+        let marker = match applied.len() {
+            1 => "SELECT count(*)=2 FROM pg_attribute WHERE attrelid=to_regclass('public.organizer_rules')
+             AND attname IN ('source_dir_id','source_dir_path') AND attnotnull AND NOT attisdropped",
+            2 => "SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.organizer_rules')
+             AND conname='organizer_manual_policy' AND convalidated)",
+            _ => return Ok(false),
+        };
+        if !sqlx::query_scalar::<_, bool>(marker)
+            .fetch_one(&mut *conn)
+            .await?
+        {
             return Ok(false);
         }
-        &expected[..1]
+        &expected[..applied.len()]
     } else {
         &expected[..]
     };

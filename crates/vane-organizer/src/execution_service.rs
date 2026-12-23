@@ -112,7 +112,8 @@ pub enum ExecutionWriteOutcome {
 pub trait ExecutionWriter<C: Send + Sync>: Send + Sync {
     /// Use shared cloud resources and recheck persisted cancellation, live
     /// admission and the local stop flag immediately before each actual send.
-    /// A dropped future leaves the persisted dispatch unresolved.
+    /// Send the entire journal.in_flight() slice as one request. A dropped
+    /// future leaves all of its members unresolved.
     async fn write(
         &self,
         context: &C,
@@ -235,10 +236,10 @@ where
                 return Ok(());
             }
         }
-        let Some((_, actual)) = self.checked(execution, false).await? else {
+        let Some((mut context, mut before)) = self.checked(execution, false).await? else {
             return Ok(());
         };
-        if execution.journal.start(&actual).is_err() {
+        if execution.journal.start(&before).is_err() {
             self.review(execution, "facts_changed").await?;
             return Ok(());
         }
@@ -251,9 +252,6 @@ where
                 self.checkpoint(execution).await?;
                 return Ok(());
             }
-            let Some((context, before)) = self.checked(execution, false).await? else {
-                return Ok(());
-            };
             if execution.journal.check_before(&before).is_err() {
                 self.review(execution, "facts_changed").await?;
                 return Ok(());
@@ -265,7 +263,7 @@ where
                 self.review(execution, "admission_denied").await?;
                 return Ok(());
             }
-            execution.journal.dispatch()?;
+            execution.journal.dispatch_batch()?;
             self.checkpoint(execution).await?;
             match self.writer.write(&context, execution, cancel).await {
                 ExecutionWriteOutcome::NotSent => {
@@ -286,7 +284,8 @@ where
                         return Ok(());
                     }
                     self.checkpoint(execution).await?;
-                    let Some((_, actual)) = self.checked(execution, true).await? else {
+                    let Some((observed_context, actual)) = self.checked(execution, true).await?
+                    else {
                         return Ok(());
                     };
                     if execution.journal.observe_after(&actual).is_err() {
@@ -294,6 +293,18 @@ where
                         return Ok(());
                     }
                     self.checkpoint(execution).await?;
+                    // Reuse only the immediately preceding verified observation within
+                    // this run. Never carry it over a pause, restart or recovery.
+                    context = observed_context;
+                    before = actual;
+                    // A directory recycle can affect new children: refresh its
+                    // contents immediately before authorizing that operation.
+                    if execution.journal.recycling_directory() {
+                        let Some(fresh) = self.checked(execution, false).await? else {
+                            return Ok(());
+                        };
+                        (context, before) = fresh;
+                    }
                 }
                 ExecutionWriteOutcome::RateLimited => {
                     execution.journal.rate_limited()?;

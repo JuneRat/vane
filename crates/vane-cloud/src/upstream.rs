@@ -152,12 +152,14 @@ impl UpstreamCalls {
                 // Release an inconclusive/auth-rejected attempt before waiting
                 // for the next slot, including the sole half-open probe.
                 permit.lock().unwrap_or_else(|e| e.into_inner()).take();
-                match tokio::time::timeout(
+                let start = tokio::time::Instant::now();
+                let acquired = tokio::time::timeout(
                     admission_timeout,
                     governor.acquire_owned(account, channel, class),
                 )
-                .await
-                {
+                .await;
+                crate::traffic::record_wait(start.elapsed());
+                match acquired {
                     Ok(Ok(owned)) => {
                         *permit.lock().unwrap_or_else(|e| e.into_inner()) = Some(owned);
                         true

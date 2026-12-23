@@ -17,6 +17,30 @@ pub enum Lane {
     Event,
     Content,
 }
+/// Wire admissions for one scoped future, excluding unrelated concurrent work.
+#[derive(Default, Debug)]
+pub struct WireStats {
+    pub reads: u64,
+    pub writes: u64,
+    pub wait: Duration,
+}
+tokio::task_local! { static STATS: std::cell::RefCell<WireStats>; }
+pub(crate) fn record_wait(duration: Duration) {
+    let _ = STATS.try_with(|s| s.borrow_mut().wait += duration);
+}
+/// Monotone within a measured task. Serial callers can attribute retries
+/// to the enclosing operation without tagging requests or credentials.
+pub fn read_count() -> u64 {
+    STATS.try_with(|s| s.borrow().reads).unwrap_or_default()
+}
+pub async fn measure<T>(future: impl Future<Output = T>) -> (T, WireStats) {
+    STATS
+        .scope(Default::default(), async {
+            let result = future.await;
+            (result, STATS.with(|s| s.take()))
+        })
+        .await
+}
 tokio::task_local! { static PLAYBACK: bool; }
 tokio::task_local! { static SEND_CHECK: Arc<dyn SendCheck>; }
 /// An optional caller-owned fact check immediately after wire quota waiting.
@@ -232,13 +256,21 @@ impl Gate {
     }
     pub async fn acquire(&self, lane: Lane) -> Result<Option<Permit>, AdmissionError> {
         let traffic = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let start = Instant::now();
         let permit = match traffic {
             Some(t) => t.acquire(lane).await.map(Some),
             None => Ok(None),
-        }?;
+        };
+        record_wait(start.elapsed());
+        let permit = permit?;
         if let Ok(check) = SEND_CHECK.try_with(Arc::clone) {
             check.check().await?;
         }
+        let _ = STATS.try_with(|s| match lane {
+            Lane::Read => s.borrow_mut().reads += 1,
+            Lane::Write => s.borrow_mut().writes += 1,
+            _ => {}
+        });
         Ok(permit)
     }
 }
@@ -298,6 +330,20 @@ mod tests {
         t.close();
         assert!(t.snapshot().closed);
         assert!(t.acquire(Lane::Auth).await.is_err());
+    }
+    #[tokio::test]
+    async fn wire_stats_are_scoped_and_exclude_other_lanes() {
+        let gate = Gate::default();
+        let (inner, outer) = measure(async {
+            assert_eq!(read_count(), 0);
+            gate.acquire(Lane::Read).await.unwrap();
+            gate.acquire(Lane::Auth).await.unwrap();
+            assert_eq!(read_count(), 1);
+            measure(gate.acquire(Lane::Write)).await.1
+        })
+        .await;
+        assert_eq!((inner.reads, inner.writes), (0, 1));
+        assert_eq!((outer.reads, outer.writes), (1, 0));
     }
     #[tokio::test]
     async fn scoped_send_check_runs_after_wire_waiting_and_refusal_releases_its_permit() {
