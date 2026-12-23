@@ -228,7 +228,29 @@ async fn run_database(
             .unwrap(),
         )
         .unwrap();
+        app.proxy.diagnostics.start();
         run_browser(&fixture_path).await;
+        let traces = serde_json::to_value(app.proxy.diagnostics.snapshot()).unwrap();
+        for sensitive in [
+            "allowed-client",
+            "browserkey1",
+            "browser-item",
+            "server-fixture-key",
+        ] {
+            assert!(!traces.to_string().contains(sensitive));
+        }
+        let redirects: Vec<_> = traces["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "stream" && row["status"] == 302)
+            .collect();
+        assert_eq!(redirects.len(), 2);
+        assert!(redirects[0]["resource"].is_string());
+        assert_eq!(redirects[0]["resource"], redirects[1]["resource"]);
+        assert!(redirects[0]["steps"].to_string().contains("link_hit"));
+        assert!(redirects[1]["steps"].to_string().contains("link_fetch"));
+        app.proxy.diagnostics.clear();
         let result: BrowserResult =
             serde_json::from_slice(&std::fs::read(result_path).unwrap()).unwrap();
         verify_persistence(&app, &result, media_root, &internal_base).await;

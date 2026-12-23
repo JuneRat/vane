@@ -837,3 +837,50 @@ async fn password_change_requires_csrf_and_rejects_token_only_mode() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn playback_diagnostics_require_admin_and_browser_csrf() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = browser_fixture(&pool, None).await;
+        let path = "/api/v1/playback-diagnostics";
+        assert_eq!(
+            call(&fx.app, "GET", path, None, None, None, None, None)
+                .await
+                .0,
+            401
+        );
+        let (cookie, csrf) = login(&fx.app, TOKEN).await;
+        for (proof, enabled, expected) in [
+            (None, true, 403),
+            (Some(csrf.as_str()), true, 204),
+            (Some(csrf.as_str()), false, 204),
+        ] {
+            assert_eq!(
+                call(
+                    &fx.app,
+                    "PUT",
+                    path,
+                    Some(&cookie),
+                    proof,
+                    Some(ORIGIN),
+                    None,
+                    Some(serde_json::json!({"enabled":enabled}))
+                )
+                .await
+                .0,
+                expected
+            );
+            let (status, headers, snapshot) =
+                call(&fx.app, "GET", path, Some(&cookie), None, None, None, None).await;
+            assert_eq!(status, 200);
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                snapshot["remaining_secs"].as_u64().unwrap() > 0,
+                expected == 204 && enabled
+            );
+        }
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

@@ -54,7 +54,7 @@ pub fn router(state: SharedState, listen_port: u16) -> Router {
             crate::attach_connection_info,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            "client",
+            ("client", state.clone()),
             crate::record_response,
         ))
         .with_state(state)
@@ -232,7 +232,7 @@ fn is_direct_play(query: &str) -> bool {
         .all(|k| crate::query_param(query, k).is_none())
 }
 
-fn is_playback_info(method: &Method, path: &str) -> Option<String> {
+pub(crate) fn is_playback_info(method: &Method, path: &str) -> Option<String> {
     if !matches!(*method, Method::GET | Method::POST) {
         return None;
     }
@@ -269,6 +269,7 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
             None,
         );
     };
+    crate::diagnostics::routed(server.id, parts.uri.path());
     let path = parts.uri.path().to_owned();
     let query = parts.uri.query().unwrap_or("").to_owned();
     let response = match classify(&parts.method, &path, &query, parts.version, &parts.headers) {
@@ -371,6 +372,7 @@ async fn passthrough(
             uri.path_and_query()
                 .map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned())
         );
+        crate::diagnostics::playback_info(&body_bytes);
         let mut resp = match upstream
             .buffered(&parts.method, &url, &headers, body_bytes.to_vec())
             .await
@@ -540,8 +542,10 @@ async fn intercept(
         .as_ref()
         .filter(|g| g.sources.contains_key(&source_id))
     {
+        crate::diagnostics::mark("item_hit");
         Arc::clone(grant)
     } else {
+        crate::diagnostics::mark("item_lookup");
         let ticket = slot.lock().await.begin();
         let result = oracle_lookup(&state, server, &item, &auth_header).await;
         let mut decision = slot.lock().await;
@@ -590,6 +594,7 @@ async fn intercept(
             }
         }
     };
+    crate::diagnostics::mark("item_allowed");
     let Some(source) = grant.sources.get(&source_id) else {
         return note(
             plain(StatusCode::NOT_FOUND, "media source unavailable"),
@@ -606,6 +611,8 @@ async fn intercept(
             None,
         );
     };
+    crate::diagnostics::resource(&m.user_id, &m.play_key);
+    crate::diagnostics::mark("managed");
     let ua = parts
         .headers
         .get(header::USER_AGENT)
@@ -662,12 +669,14 @@ async fn intercept(
     if !current().await {
         return superseded();
     }
-    let client = client_name(&parts);
+    crate::diagnostics::mark("policy_allowed");
+    let client = client_name(&parts.headers);
     if cfg
         .playback_rules
         .action(&client, ua, Some(&user), client_ip)
         == PlaybackAction::Origin
     {
+        crate::diagnostics::mark("origin");
         // The item and action were authorized above. No CDN request is needed.
         state
             .playback()
@@ -680,6 +689,7 @@ async fn intercept(
         }
         return note(response, Action::Origin, "playback_policy", None);
     }
+    crate::diagnostics::mark("resolve");
     match state
         .resolver
         .resolve(ResolveRequest {
@@ -695,6 +705,7 @@ async fn intercept(
         .await
     {
         Ok(link) => {
+            crate::diagnostics::mark("resolved");
             // A refusal or a different source may have arrived during resolution.
             if !current().await {
                 return superseded();
@@ -742,9 +753,9 @@ async fn intercept(
     }
 }
 
-fn client_name(parts: &Parts) -> String {
+pub(crate) fn client_name(headers: &HeaderMap) -> String {
     for header in ["x-emby-authorization", "authorization"] {
-        if let Some(value) = parts.headers.get(header).and_then(|v| v.to_str().ok()) {
+        if let Some(value) = headers.get(header).and_then(|v| v.to_str().ok()) {
             let value = value.strip_prefix("MediaBrowser ").unwrap_or(value);
             for part in value.split(',') {
                 if let Some((key, value)) = part.trim().split_once('=')

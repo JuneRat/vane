@@ -362,6 +362,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             axum::routing::delete(api_keys::revoke),
         )
         .route("/api/v1/playback-stats", get(playback_stats))
+        .route(
+            "/api/v1/playback-diagnostics",
+            get(playback_diagnostics).put(set_playback_diagnostics),
+        )
         .route("/api/v1/overview", get(overview))
         .route(
             "/api/v1/previews/sync-filter",
@@ -654,6 +658,32 @@ fn static_asset(content: &'static str, content_type: &'static str) -> Response {
         content,
     )
         .into_response()
+}
+
+async fn playback_diagnostics(State(state): State<Arc<AdminState>>) -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(state.app.proxy.diagnostics.snapshot()),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiagnosticSwitch {
+    enabled: bool,
+}
+
+async fn set_playback_diagnostics(
+    State(state): State<Arc<AdminState>>,
+    Json(change): Json<DiagnosticSwitch>,
+) -> StatusCode {
+    let store = &state.app.proxy.diagnostics;
+    if change.enabled {
+        store.start();
+    } else {
+        store.clear();
+    }
+    StatusCode::NO_CONTENT
 }
 
 async fn playback_stats(State(state): State<Arc<AdminState>>) -> Json<serde_json::Value> {

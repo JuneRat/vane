@@ -35,9 +35,10 @@ fn capture_redacts_unknown_fields_dynamic_text_and_third_party_events() {
     let logs = store("core");
     let subscriber = tracing_subscriber::registry().with(logs.layer());
     let task = Uuid::now_v7();
+    let trace = Uuid::now_v7();
     tracing::subscriber::with_default(subscriber, || {
         tracing::warn!(target: "vane_server::scheduler", task = %task, error = ?Secret, token = ?Secret, url = "https://private/?token=private", "scheduled sync run failed");
-        tracing::info!(target: "vane_proxy::access", action = "redirect", status = 302, elapsed_ms = 1.5, task_id = %task, reason = "direct_play", "playback_access");
+        tracing::info!(target: "vane_proxy::access", action = "redirect", status = 302, elapsed_ms = 1.5, task_id = %task, trace_id = %trace, reason = "direct_play", "playback_access");
         tracing::error!(target: "vane_server::token", "private dynamic {}", "cookie");
         tracing::warn!(target: "vane_server::token", reason = "private", task = "private", error = ?Secret, "library refresh failed");
         tracing::info!(target: "reqwest", "private third-party body");
@@ -53,6 +54,8 @@ fn capture_redacts_unknown_fields_dynamic_text_and_third_party_events() {
         .iter()
         .find(|r| r.entry.kind == Kind::Playback)
         .unwrap();
+    assert_eq!(playback.entry.fields["trace_id"], trace.to_string());
+    assert!(!safe_field("trace_id", "private"));
     assert_eq!(playback.entry.fields["status"], "302");
     assert_eq!(playback.entry.fields["elapsed_ms"], "1.5");
     assert_eq!(playback.entry.omitted_fields, 0);

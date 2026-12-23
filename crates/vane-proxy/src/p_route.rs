@@ -25,7 +25,7 @@ pub fn embedded_routes(state: SharedState) -> Router {
 fn routes(state: SharedState, router: Router<SharedState>) -> Router {
     router
         .layer(axum::middleware::from_fn_with_state(
-            "internal",
+            ("internal", state.clone()),
             crate::record_response,
         ))
         .with_state(state)
@@ -88,6 +88,7 @@ async fn handle_p(State(state): State<SharedState>, req: Request) -> Response {
             None,
         );
     };
+    crate::diagnostics::resource(&pref.user_id, &pref.play_key);
     let reject = || {
         note(
             plain(StatusCode::NOT_FOUND, "not found"),
@@ -106,6 +107,7 @@ async fn handle_p(State(state): State<SharedState>, req: Request) -> Response {
     if has_forwarding_headers(req.headers()) || !allowed(&state, peer) {
         return reject();
     }
+    crate::diagnostics::mark("scope_allowed");
     let client_ip = Some(peer);
     let task_id = None;
     let ua = req
@@ -127,6 +129,7 @@ async fn handle_p(State(state): State<SharedState>, req: Request) -> Response {
     } else {
         QuotaClass::Background
     };
+    crate::diagnostics::mark("resolve");
     let result = state
         .resolver
         .resolve(ResolveRequest {
@@ -144,6 +147,7 @@ async fn handle_p(State(state): State<SharedState>, req: Request) -> Response {
     }
     match result {
         Ok(link) => {
+            crate::diagnostics::mark("resolved");
             let response = super::proxy::redirect_response(&link.location);
             if response.status() == StatusCode::FOUND {
                 note(response, Action::Redirect, "internal_resolve", task_id)

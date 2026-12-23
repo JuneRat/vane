@@ -83,6 +83,13 @@ pub(crate) fn method_label(method: &Method) -> &'static str {
     }
 }
 
+pub(crate) fn decision(response: &Response) -> Option<(&'static str, &'static str)> {
+    response
+        .extensions()
+        .get::<Details>()
+        .map(|d| (d.action.as_str(), d.reason))
+}
+
 pub(crate) fn record(
     response: &Response,
     listener: &'static str,
@@ -115,6 +122,10 @@ pub(crate) fn record(
         .map_or_else(|| "unknown".into(), |id| id.to_string());
     // Time to response headers, never video download or complete playback time.
     let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
+    let trace_id = response
+        .extensions()
+        .get::<crate::diagnostics::TraceId>()
+        .map(|id| id.0.as_str());
     macro_rules! emit {
         ($level:expr) => {
             tracing::event!(
@@ -125,6 +136,7 @@ pub(crate) fn record(
                 method,
                 server_id = %server_id,
                 task_id = %task_id,
+                trace_id,
                 action = details.action.as_str(),
                 reason = details.reason,
                 status,

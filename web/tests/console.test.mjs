@@ -294,6 +294,7 @@ async function consolePage(
     "/api/v1/sync-runs": runs,
     "/api/v1/pending-deletes": pending,
     "/api/v1/playback-stats": { items: [] },
+    "/api/v1/playback-diagnostics": { remaining_secs: 0, capacity: 200, rows: [] },
     "/api/v1/playback-failures": {
       items: [],
       next_before: null,
@@ -4173,4 +4174,40 @@ test("task removal names the released root and only stops work after confirmatio
   await dialog.getByRole("button",{name:"确认",exact:true}).click();
   await page.waitForURL("**/#/tasks");
   assert.deepEqual(deletes,["?stop=true"]);
+});
+
+test("playback diagnostics link internal failures, export filtered rows and clear", async (t) => {
+  let enabled = false;
+  const common = {at_ms: Date.now(), method: "GET", elapsed_ms: 52, listener: "client", player: "VidHub", steps: []};
+  const rows = [
+    {...common, id: "progress", kind: "progress", status: 204, action: "passthrough", position_ticks: "750000000"},
+    {...common, id: "stream", kind: "stream", status: 500, action: "origin", reason: "playback_policy", resource: "shared", range: "bytes=321-"},
+    {...common, id: "internal", kind: "resolve", status: 404, action: "reject", reason: "resolver_scope", resource: "shared", listener: "internal"},
+  ];
+  const page = await consolePage(t, {handle(req) {
+    if (new URL(req.url()).pathname !== "/api/v1/playback-diagnostics") return;
+    if (req.method() === "PUT") {
+      enabled = req.postDataJSON().enabled;
+      return {status: 204};
+    }
+    return {json: {remaining_secs: enabled ? 900 : 0, capacity: 200, rows: enabled ? rows : []}};
+  }});
+  await go(page, "media/diagnostics");
+  const start = page.getByText("开启诊断 15 分钟");
+  await start.click();
+  await page.getByText(/进度 00:01:15/).waitFor();
+  await page.getByLabel("筛选播放追踪").fill("stream");
+  await page.getByText("最新在前 · 1 条").waitFor();
+  await page.locator("summary").filter({hasText: "500"}).click();
+  await page.getByText(/Range bytes=321-/).waitFor();
+  await page.getByText("同一片源 · shared").first().click();
+  await page.getByText("最新在前 · 2 条").waitFor();
+  await page.locator("summary").filter({hasText: "404"}).click();
+  await page.getByText(/内部解析白名单/).waitFor();
+  const download = page.waitForEvent("download");
+  await page.getByText("导出脱敏记录").click();
+  assert.deepEqual(JSON.parse(await readFile(await (await download).path(), "utf8")), rows.slice(1));
+  await page.getByText("停止并清空").click();
+  await start.waitFor();
+  assert.equal(enabled, false);
 });

@@ -12,6 +12,7 @@ use moka::future::Cache;
 
 mod access;
 pub mod auth;
+pub mod diagnostics;
 pub mod mapping;
 pub mod p_route;
 pub mod playback;
@@ -114,6 +115,7 @@ pub struct ProxyState {
     /// class hint for `:19798` lookups (§5.3).
     playback: ActivePlaybackWindow,
     usage: usage::Usage,
+    pub diagnostics: diagnostics::Diagnostics,
 }
 
 impl std::fmt::Debug for ProxyState {
@@ -178,6 +180,7 @@ impl ProxyState {
             playback_hints,
             playback,
             usage: usage::Usage::default(),
+            diagnostics: diagnostics::Diagnostics::default(),
         })
     }
 
@@ -330,7 +333,7 @@ impl ProxyState {
 }
 
 async fn record_response(
-    axum::extract::State(listener): axum::extract::State<&'static str>,
+    axum::extract::State((listener, state)): axum::extract::State<(&'static str, SharedState)>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -341,7 +344,7 @@ async fn record_response(
         proxy::access_kind(&req)
     };
     let method = access::method_label(req.method());
-    let res = next.run(req).await;
+    let res = state.diagnostics.observe(listener, kind, req, next).await;
     let status = match res.status().as_u16() {
         302 => "302",
         401 => "401",

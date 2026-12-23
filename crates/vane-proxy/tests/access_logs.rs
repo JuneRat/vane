@@ -555,3 +555,138 @@ async fn non_playback_requests_do_not_flood_logs_and_target_filter_can_mute_succ
     .await;
     assert!(log.is_empty());
 }
+
+#[tokio::test]
+async fn playback_diagnostics_correlate_without_exposing_headers_or_keys() {
+    let (up, resolver, state, _) = fixture().await;
+    oracle(&up).await;
+    resolver.link(KEY, LINK);
+    let internal = || {
+        state
+            .p_router()
+            .oneshot(req(Method::HEAD, &format!("/p/115/42/{KEY}.mkv")))
+    };
+    let rows = || serde_json::to_value(state.diagnostics.snapshot()).unwrap()["rows"].clone();
+    internal().await.unwrap();
+    assert_eq!(rows(), serde_json::json!([]));
+    state.diagnostics.start();
+    for range in ["bytes=123-", "private-invalid"] {
+        let mut r = req(Method::GET, &format!("{STREAM}&StartTimeTicks=12345678"));
+        r.headers_mut()
+            .insert(header::RANGE, range.parse().unwrap());
+        r.headers_mut()
+            .insert(header::USER_AGENT, "VidHub/private".parse().unwrap());
+        assert_eq!(
+            state.proxy_router(8097).oneshot(r).await.unwrap().status(),
+            302
+        );
+    }
+    state.diagnostics.start();
+    internal().await.unwrap();
+    let v = rows();
+    assert!(!v.to_string().contains("private"));
+    assert_eq!(v.as_array().unwrap().len(), 3);
+    assert!(v[0]["resource"].is_string());
+    assert_eq!(v[0]["resource"], v[2]["resource"]);
+    assert_ne!(v[1]["id"], v[2]["id"]);
+    assert_eq!(v[2]["player"], "VidHub");
+    assert_eq!(v[2]["start_ticks"], "12345678");
+    assert_eq!(v[2]["range"], "bytes=123-");
+    assert_eq!(v[1]["range"], "invalid");
+    assert!(v[2]["steps"].to_string().contains("item_lookup"));
+    assert!(v[1]["steps"].to_string().contains("item_hit"));
+    for _ in 0..201 {
+        internal().await.unwrap();
+    }
+    assert_eq!(rows().as_array().unwrap().len(), 200);
+    state.diagnostics.clear();
+    assert_eq!(rows(), serde_json::json!([]));
+    state.diagnostics.start();
+    internal().await.unwrap();
+    assert_ne!(rows()[0]["resource"], v[0]["resource"]);
+}
+
+#[tokio::test]
+async fn playback_diagnostics_preserve_reports_and_match_info() {
+    let (up, _, state, _) = fixture().await;
+    state.diagnostics.start();
+    for (uri, body) in [
+        (
+            "/emby/Items/private-item/PlaybackInfo?PlaySessionId=private-session",
+            r#"{"StartTimeTicks":"123000000","Other":"private"}"#,
+        ),
+        (
+            "/emby/Sessions/Playing/Progress",
+            r#"{"ItemId":"private-item","PlaySessionId":"private-session","PositionTicks":987000000,"Token":"private"}"#,
+        ),
+    ] {
+        Mock::given(path(uri.split('?').next().unwrap()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&up)
+            .await;
+        let mut r = req(Method::POST, uri);
+        *r.body_mut() = Body::from(body);
+        r.headers_mut()
+            .insert(header::CONTENT_LENGTH, body.len().into());
+        r.headers_mut()
+            .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        let res = state.proxy_router(8097).oneshot(r).await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert!(
+            up.received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| r.body == body.as_bytes())
+        );
+    }
+    let v = &serde_json::to_value(state.diagnostics.snapshot()).unwrap()["rows"];
+    assert!(!v.to_string().contains("private"));
+    assert_eq!(v[0]["kind"], "progress");
+    assert_eq!(v[0]["position_ticks"], "987000000");
+    assert_eq!(v[1]["start_ticks"], "123000000");
+    assert!(v[0]["item"].is_string());
+    assert_eq!(v[0]["item"], v[1]["item"]);
+    assert!(v[0]["session"].is_string());
+    assert_eq!(v[0]["session"], v[1]["session"]);
+}
+
+#[tokio::test]
+async fn diagnostics_keep_origin_failure_distinct_from_internal_denial() {
+    let (up, _, state, _) = fixture().await;
+    oracle(&up).await;
+    Mock::given(path("/emby/Videos/private-item/stream"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("private-upstream-error"))
+        .mount(&up)
+        .await;
+    let mut cfg = config();
+    cfg.playback_rules = PlaybackPolicy::new(
+        serde_json::from_value(serde_json::json!([
+            {"action":"origin", "user_agents":["private-ua"]}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    state.set_config(cfg);
+    state.diagnostics.start();
+    let (response, log) = capture(state.proxy_router(8097), req(Method::GET, STREAM), "info").await;
+    assert_eq!(response.status(), 500);
+    let mut internal = req(Method::GET, &format!("/p/115/42/{KEY}.mkv"));
+    internal
+        .headers_mut()
+        .insert("x-forwarded-for", "127.0.0.1".parse().unwrap());
+    assert_eq!(
+        state.p_router().oneshot(internal).await.unwrap().status(),
+        404
+    );
+    let v = &serde_json::to_value(state.diagnostics.snapshot()).unwrap()["rows"];
+    assert!(!v.to_string().contains("private"));
+    assert_event(&log, &["trace_id=", v[1]["id"].as_str().unwrap()]);
+    assert!(!log.contains(v[1]["resource"].as_str().unwrap()));
+    assert_eq!(v[1]["action"], "origin");
+    assert_eq!(v[1]["reason"], "playback_policy");
+    assert_eq!(v[0]["reason"], "resolver_scope");
+    assert!(v[1]["resource"].is_string());
+    assert_eq!(v[0]["resource"], v[1]["resource"]);
+    assert!(!v.to_string().contains("link_fetch"));
+}

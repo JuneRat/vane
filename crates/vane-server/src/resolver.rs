@@ -440,6 +440,7 @@ impl DirectLinkResolver {
         &self,
         req: ResolveRequest<'_>,
     ) -> std::result::Result<(ResolvedLink, AccountId, bool), ResolveError> {
+        use vane_proxy::diagnostics::{CacheEvent, record_cache};
         let hits = self
             .lookup
             .resolve(req.driver, &req.user_id, req.play_key, req.media_server_id)
@@ -464,9 +465,11 @@ impl DirectLinkResolver {
         }
         let key = CacheKey::new(&info, req.play_key, req.user_agent, req.client_ip);
         if let Some(c) = self.deps.cache.get(&key).await {
+            record_cache(CacheEvent::Hit);
             vane_core::metrics::cache("hit");
             return Ok((c.link, account, false));
         }
+        record_cache(CacheEvent::Miss);
         vane_core::metrics::cache("miss");
         #[cfg(feature = "test-hooks")]
         {
@@ -493,10 +496,12 @@ impl DirectLinkResolver {
                 .get(&key)
                 .cloned();
             if let Some(existing) = existing {
+                record_cache(CacheEvent::Shared);
                 vane_core::metrics::resolver("coalesced");
                 (existing, false)
             } else {
                 if let Some(c) = self.deps.cache.get(&key).await {
+                    record_cache(CacheEvent::RecheckHit);
                     return Ok((c.link, account, true));
                 }
                 let (tx, _) = watch::channel(None);
@@ -510,6 +515,7 @@ impl DirectLinkResolver {
             }
         };
         if is_initiator {
+            record_cache(CacheEvent::Fetch);
             Self::spawn_fetch(
                 Arc::clone(&self.fetches),
                 Arc::clone(&self.deps),

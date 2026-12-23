@@ -348,6 +348,7 @@ fn known_field(key: &str) -> bool {
             | "server_id"
             | "task"
             | "task_id"
+            | "trace_id"
             | "account"
             | "run"
             | "file"
@@ -387,6 +388,7 @@ fn safe_field(key: &str, value: &str) -> bool {
         return false;
     }
     match key {
+        "trace_id" => Uuid::parse_str(value).is_ok(),
         "server" | "server_id" | "task" | "task_id" | "account" | "run" | "file" | "entity" => {
             value == "unknown" || Uuid::parse_str(value).is_ok()
         }

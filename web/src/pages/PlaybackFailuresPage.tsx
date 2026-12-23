@@ -13,6 +13,7 @@ import { Drawer } from "../components/ui/Drawer";
 import { DataList } from "../components/ui/DataList";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Field, Select, HelpTip } from "../components/ui/FormControls";
+import { PlaybackDiagnostics } from "./PlaybackDiagnostics";
 import { PlaybackStats } from "../components/domain/PlaybackStats";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { useConsole } from "../lib/console";
@@ -79,6 +80,7 @@ export function PlaybackFailuresPage() {
 
   return (
     <div className="space-y-5">
+      <PlaybackDiagnostics servers={servers.data} />
       <PlaybackStats
         call={call}
         seconds={seconds}
@@ -91,7 +93,7 @@ export function PlaybackFailuresPage() {
         title={
           <span className="inline-flex items-center gap-1.5">
             近期播放失败诊断
-            <HelpTip text="仅统计内存缓存内的 HTTP 4xx/5xx 请求（本机 2000 条、每代理 200 条）。302 跳转后的 CDN 拒绝或解码失败需客户端日志确认。" />
+            <HelpTip text="仅统计内存缓存内的 HTTP 4xx/5xx 请求（服务日志与播放日志共用最近 2000 条）。302 跳转后的 CDN 拒绝或解码失败需客户端日志确认。" />
           </span>
         }
         description={
