@@ -11,6 +11,14 @@ import backup
 
 
 class CurrentBackupTests(unittest.TestCase):
+    def test_backup_requires_exact_embedded_migration_versions(self):
+        migrations = Path(__file__).resolve().parents[2] / "crates/vane-db/migrations"
+        versions = {p.name.split("_", 1)[0] for p in migrations.glob("*.sql")}
+        self.assertEqual(backup.SCHEMA_VERSIONS, versions)
+        for version in versions:
+            with self.subTest(missing=version), self.assertRaisesRegex(ValueError, "unsupported"):
+                backup.validate_schema({"migrations": dict.fromkeys(versions - {version}, "digest")})
+
     def test_unsupported_schema_is_rejected(self):
         for migrations in ({}, {"40": "digest"},
                            dict.fromkeys(("2026121201", "2026122001", "2026122002"), "digest"), dict.fromkeys(backup.SCHEMA_VERSIONS, None),
