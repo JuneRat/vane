@@ -77,3 +77,5 @@ export async function changePassword(
   }
   return view(response);
 }
+
+export const MIN_PASSWORD_CHARS = 8;

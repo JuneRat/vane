@@ -2,7 +2,7 @@ import { formatError } from "../lib/format";
 import { VaneMark } from "../components/ui/VaneMark";
 import { PasswordInput, Field } from "../components/ui/FormControls";
 import { useRef, useState } from "react";
-import { loginMode, passwordSession, startSession, type BrowserSession } from "../api";
+import { MIN_PASSWORD_CHARS, loginMode, passwordSession, startSession, type BrowserSession } from "../api";
 import { Button } from "../components/ui/Button";
 import { ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 
@@ -37,7 +37,7 @@ export function LoginPage({
             {setup ? "创建管理密码" : "登录控制台"}
           </h1>
           <p className="mt-1 text-xs text-muted">
-            {setup ? "填写容器首次启动日志中的一次性初始化码（或自定义的 VANE_SETUP_CODE），再设置至少 12 个字符的新密码。" : legacy ? "输入管理员令牌以管理网盘、入库和播放。" : "使用管理密码登录 Vane。"}
+            {setup ? `填写容器首次启动日志中的一次性初始化码（或自定义的 VANE_SETUP_CODE），再设置至少 ${MIN_PASSWORD_CHARS} 个字符的新密码。` : legacy ? "输入管理员令牌以管理网盘、入库和播放。" : "使用管理密码登录 Vane。"}
           </p>
 
           <form
@@ -50,8 +50,8 @@ export function LoginPage({
               setError("");
               try {
                 const trimmedCode = code.trim();
-                if (setup && (token !== repeat || token.trim().length < 12 || trimmedCode === token)) {
-                  setError("密码至少 12 个字符，两次输入须相同，并与初始化码不同");
+                if (setup && (token !== repeat || Array.from(token.trim()).length < MIN_PASSWORD_CHARS || trimmedCode === token)) {
+                  setError(`密码至少 ${MIN_PASSWORD_CHARS} 个字符，两次输入须相同，并与初始化码不同`);
                   return;
                 }
                 const session = legacy ? await startSession(token) : await passwordSession(token, setup ? trimmedCode : undefined);
@@ -89,7 +89,7 @@ export function LoginPage({
                 autoComplete={legacy ? "off" : setup ? "new-password" : "current-password"}
                 autoFocus={!setup}
                 required
-                placeholder={legacy ? "粘贴 VANE_ADMIN_TOKEN" : setup ? "设置至少 12 位管理密码" : "输入管理密码"}
+                placeholder={legacy ? "粘贴 VANE_ADMIN_TOKEN" : setup ? `设置至少 ${MIN_PASSWORD_CHARS} 位管理密码` : "输入管理密码"}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 className="font-mono"

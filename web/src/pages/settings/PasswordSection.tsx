@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { KeyRound } from "lucide-react";
-import { changePassword, loginMode } from "../../api";
+import { MIN_PASSWORD_CHARS, changePassword, loginMode } from "../../api";
 import { useConsole } from "../../lib/console";
 import { formatError } from "../../lib/format";
 import { Card } from "../../components/ui/Card";
@@ -40,8 +40,8 @@ export function PasswordSection() {
           e.preventDefault();
           if (busy) return;
           setError("");
-          if (next.trim().length < 12) {
-            setError("新密码至少需要 12 个字符");
+          if (Array.from(next.trim()).length < MIN_PASSWORD_CHARS) {
+            setError(`新密码至少需要 ${MIN_PASSWORD_CHARS} 个字符`);
             return;
           }
           if (next !== confirm) {
@@ -78,10 +78,10 @@ export function PasswordSection() {
             />
           </Field>
           <Field>
-            <span>新管理密码（至少 12 位）</span>
+            <span>新管理密码（至少 {MIN_PASSWORD_CHARS} 位）</span>
             <PasswordInput
               required
-              minLength={12}
+              minLength={MIN_PASSWORD_CHARS}
               autoComplete="new-password"
               value={next}
               onChange={(e) => setNext(e.target.value)}
@@ -91,7 +91,7 @@ export function PasswordSection() {
             <span>确认新密码</span>
             <PasswordInput
               required
-              minLength={12}
+              minLength={MIN_PASSWORD_CHARS}
               autoComplete="new-password"
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}

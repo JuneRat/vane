@@ -154,7 +154,10 @@ pub(super) async fn change_password(
             password::ChangeError::WeakNew => ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "weak_password",
-                "新密码须至少 12 个字符、不超过 512 字节，且不能与当前密码或初始化码相同",
+                format!(
+                    "新密码须至少 {} 个字符、不超过 512 字节，且不能与当前密码或初始化码相同",
+                    password::MIN_PASSWORD_CHARS
+                ),
             ),
             password::ChangeError::Busy => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,

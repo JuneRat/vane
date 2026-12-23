@@ -2613,15 +2613,15 @@ test("setup requires matching passwords and exchanges a one-time code",async t=>
     if(req.method()==="PUT"){sent=req.postDataJSON();return {status:401,json:{}};}
   }});
   await page.getByLabel("一次性初始化码").fill("fixture-setup-code");
-  await page.getByLabel("管理密码",{exact:true}).fill("fixture-password");
+  await page.getByLabel("管理密码",{exact:true}).fill("fixture8");
   await page.getByLabel("再次输入密码").fill("mismatch");
   await page.getByRole("button",{name:"进入控制台"}).click();
   await page.getByText(/两次输入须相同/).waitFor();
   assert.equal(sent,undefined);
-  await page.getByLabel("再次输入密码").fill("fixture-password");
+  await page.getByLabel("再次输入密码").fill("fixture8");
   await page.getByRole("button",{name:"进入控制台"}).click();
   await page.getByText(/初始化码无效/).waitFor();
-  assert.deepEqual(sent,{password:"fixture-password",setup_code:"fixture-setup-code"});
+  assert.deepEqual(sent,{password:"fixture8",setup_code:"fixture-setup-code"});
 });
 
 test("library groups shared and independent destinations without mixing server bindings", async t => {
@@ -3785,13 +3785,13 @@ test("admin password change validates locally, rotates browser CSRF session, and
   await go(page, "settings/security");
   await page.getByRole("heading", { name: "修改管理密码" }).waitFor();
   await page.getByLabel("当前管理密码").fill("wrong-current-pass");
-  await page.getByLabel("新管理密码（至少 12 位）").fill("rotated-secret-99");
+  await page.getByLabel("新管理密码（至少 8 位）").fill("rotate99");
   await page.getByLabel("确认新密码").fill("different-secret-99");
   await page.getByRole("button", { name: "更新管理密码" }).click();
   await page.getByText("两次输入的新密码须完全一致").waitFor();
   assert.equal(passwordCalls.length, 0);
 
-  await page.getByLabel("确认新密码").fill("rotated-secret-99");
+  await page.getByLabel("确认新密码").fill("rotate99");
   await page.getByRole("button", { name: "更新管理密码" }).click();
   await page.getByText("当前密码不正确").waitFor();
 

@@ -15,7 +15,7 @@
    - `PUID` / `PGID` / `UMASK`：默认 `1000` / `1000` / `022`，与 NAS 媒体目录属主对齐即可读写 `./media`。
    - `VANE_SETUP_CODE`：不填时首次启动自动生成 24 位一次性初始化码并打印在容器日志中；也可手动指定至少 16 位随机字母数字串。
    - `VANE_BIND_ADDR`：默认 `0.0.0.0`（仅用于可信局域网），可限定为私网网卡地址。
-3. 运行 `docker compose up -d`。等服务健康后执行 `docker compose logs vane` 查看一次性初始化码，访问 `http://NAS_IP:10032` 设置管理密码（至少 12 个字符）。设置完成后初始化码立即失效，之后直接用密码登录，并可在「系统设置 → 安全与密码」在线修改密码或管理 API 密钥；忘记密码时在宿主机执行 `docker compose exec vane vane reset-password` 并重启容器即可重新生成初始化码。
+3. 运行 `docker compose up -d`。等服务健康后执行 `docker compose logs vane` 查看一次性初始化码，访问 `http://NAS_IP:10032` 设置管理密码（至少 8 个字符，建议使用较长的独立密码）。设置完成后初始化码立即失效，之后直接用密码登录，并可在「系统设置 → 安全与密码」在线修改密码或管理 API 密钥；忘记密码时在宿主机执行 `docker compose exec vane vane reset-password` 并重启容器即可重新生成初始化码。
 4. 从首页按[四步向导](guide.md#从空项目到第一部影片)连接 115、创建同步目录，再打开「系统设置 → NAS 地址」。通过局域网 IP 访问时会预填地址，确认后保存。也可填写同 Docker 网络服务名（如 `vane`）、内网主机名、Tailscale CGNAT 或 IPv6 ULA 地址。此项决定 STRM 解析地址，不改变 Docker 端口绑定。
 
 ### 端口说明

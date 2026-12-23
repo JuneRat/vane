@@ -82,9 +82,15 @@ fn write_hash(data: &Path, password: &str, replace: bool) -> Result<(), ()> {
     Ok(())
 }
 
+pub(super) const MIN_PASSWORD_CHARS: usize = 8;
+
+fn valid_length(password: &str) -> bool {
+    password.len() <= 512 && password.trim().chars().count() >= MIN_PASSWORD_CHARS
+}
+
 fn verify(data: &Path, login: Login, code: Option<&str>) -> Result<(), Rejection> {
     let file = data.join(FILE);
-    if login.password.len() > 512 || login.password.trim().chars().count() < 12 {
+    if !valid_length(&login.password) {
         return Err(Rejection::Unauthorized);
     }
     let hash = match fs::read_to_string(&file) {
@@ -117,8 +123,7 @@ fn change_with_code(
     body: ChangePassword,
     code: Option<&str>,
 ) -> Result<(), ChangeError> {
-    if body.new_password.len() > 512
-        || body.new_password.trim().chars().count() < 12
+    if !valid_length(&body.new_password)
         || code.is_some_and(|c| body.new_password == c)
         || body.new_password == body.current_password
     {
@@ -207,21 +212,21 @@ mod tests {
                 env_code,
             )
         };
-        assert!(check("fixture-password", None, Some(code)).is_err());
-        assert!(check("fixture-password", Some(code), None).is_err());
-        assert!(check("fixture-password", Some("invalid"), Some(code)).is_err());
-        assert!(check("short", Some(code), Some(code)).is_err());
-        assert!(check("fixture-password", Some(code), Some(code)).is_ok());
+        assert!(check("fixture8", None, Some(code)).is_err());
+        assert!(check("fixture8", Some(code), None).is_err());
+        assert!(check("fixture8", Some("invalid"), Some(code)).is_err());
+        assert!(check(" fixture ", Some(code), Some(code)).is_err());
+        assert!(check("fixture8", Some(code), Some(code)).is_ok());
         assert!(check("another-password", Some(code), Some(code)).is_err());
         assert!(check("another-password", None, Some(code)).is_err());
-        assert!(check("fixture-password", None, Some(code)).is_ok());
+        assert!(check("fixture8", None, Some(code)).is_ok());
         // Once admin.phc exists, password login continues working even when VANE_SETUP_CODE is unset.
-        assert!(check("fixture-password", None, None).is_ok());
+        assert!(check("fixture8", None, None).is_ok());
         assert!(check("another-password", None, None).is_err());
         assert!(
             !fs::read_to_string(tmp.path().join(FILE))
                 .unwrap()
-                .contains("fixture-password")
+                .contains("fixture8")
         );
     }
 
@@ -234,7 +239,7 @@ mod tests {
                 tmp.path(),
                 ChangePassword {
                     current_password: "fixture-password".into(),
-                    new_password: "rotated-password-1".into(),
+                    new_password: "rotate99".into(),
                 },
                 Some(code),
             ),
@@ -254,13 +259,13 @@ mod tests {
                 tmp.path(),
                 ChangePassword {
                     current_password: "wrong-password".into(),
-                    new_password: "rotated-password-1".into(),
+                    new_password: "rotate99".into(),
                 },
                 Some(code),
             ),
             Err(ChangeError::InvalidCurrent)
         );
-        for weak in ["short", code, "fixture-password"] {
+        for weak in ["一二三四五六七", code, "fixture-password"] {
             assert_eq!(
                 change_with_code(
                     tmp.path(),
@@ -277,7 +282,7 @@ mod tests {
             tmp.path(),
             ChangePassword {
                 current_password: "fixture-password".into(),
-                new_password: "rotated-password-1".into(),
+                new_password: "rotate99".into(),
             },
             None,
         )
@@ -297,7 +302,7 @@ mod tests {
             verify(
                 tmp.path(),
                 Login {
-                    password: "rotated-password-1".into(),
+                    password: "rotate99".into(),
                     setup_code: None,
                 },
                 None,
