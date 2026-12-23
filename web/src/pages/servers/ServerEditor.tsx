@@ -2,7 +2,6 @@ import {
   Input,
   PasswordInput,
   Select,
-  Textarea,
   Field,
   FieldGrid,
   Switch,
@@ -32,10 +31,8 @@ const newServer: Server = {
   server_kind: "EMBY",
   upstream_url: "",
   route_host: null,
-  resolver_host: null,
-  resolver_allow_cidrs: [],
   listen_port: null,
-  path_prefix_map: [{ container: "/media", host: "/media" }],
+  path_prefix_map: [],
   enabled: true,
 };
 
@@ -53,13 +50,11 @@ export function ServerEditor({
     server_kind: s.server_kind,
     upstream_url: s.upstream_url,
     route_host: s.route_host || "",
-    resolver_host: s.resolver_host || "",
-    resolver_cidrs: (s.resolver_allow_cidrs || []).join("\n"),
     listen_port: s.listen_port?.toString() || "",
     path_prefix_map: s.path_prefix_map,
     enabled: s.enabled,
   });
-  const nas = usePollingQuery<{strict:boolean;ip:string|null;proxy_port:number}>(call, "/api/v1/settings/nas");
+  const nas = usePollingQuery<{ip:string|null;proxy_port:number}>(call, "/api/v1/settings/nas");
   const initial = fields(server || newServer);
   const draft = useDraftForm(initial),
     v = draft.value;
@@ -67,8 +62,6 @@ export function ServerEditor({
     [libraries, setLibraries] = useState<Library[]>([]),
     [reading, setReading] = useState(false);
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
-  const conflict = v.enabled && v.resolver_host.trim() && peers.find(peer =>
-    peer.id !== server?.id && peer.enabled && peer.resolver_host?.toLowerCase() === v.resolver_host.trim().toLowerCase());
   const singleZeroConfig = peers.filter(peer => peer.enabled && peer.id !== server?.id).length === 0;
   const defaultPort = !server && singleZeroConfig && !v.route_host.trim() ? nas.data?.proxy_port : undefined;
   const dirty = draft.dirty || key.length > 0;
@@ -176,14 +169,10 @@ export function ServerEditor({
           e.preventDefault();
           const secret = key;
           void act(async () => {
-            if (conflict) throw new Error("请先解决内部解析 Host 冲突");
-            if (v.path_prefix_map.length === 0)
-              throw new Error("请至少保留一条路径前缀映射（即使两端路径相同，也需填写如 /media → /media），否则 302 直链无法定位文件");
             const listenPort = portValue(v.listen_port) ?? defaultPort ?? null;
             if (!v.route_host.trim() && !listenPort) throw new Error("请填写访问域名或监听端口");
             if (setup && !server) {
               if (!nas.data) throw new Error("请先检查 NAS 地址设置");
-              if (nas.data.strict && !singleZeroConfig && !v.resolver_host.trim() && !v.resolver_cidrs.trim()) throw new Error("请先设置内部解析 Host 或来源地址");
               await call("/api/v1/media-servers/test","POST",{server_kind:v.server_kind,upstream_url:v.upstream_url,api_key:secret});
             }
             const saved = await call<Server>(
@@ -194,10 +183,6 @@ export function ServerEditor({
                 server_kind: v.server_kind,
                 upstream_url: v.upstream_url,
                 route_host: v.route_host.trim() || null,
-                resolver_host: v.resolver_host || null,
-                resolver_allow_cidrs: v.resolver_cidrs
-                  .split(/[\s,]+/)
-                  .filter(Boolean),
                 listen_port: listenPort,
                 path_prefix_map: v.path_prefix_map,
                 enabled: v.enabled,
@@ -310,7 +295,7 @@ export function ServerEditor({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
                   路径前缀映射
-                  <HelpTip text="将 Emby/Jellyfin 看到的路径前缀（容器内路径或 NAS 原生路径）转换为 Vane 容器内路径。必填：即使两端相同，也须保留如 /media → /media，否则 302 直链无法定位文件。" />
+                  <HelpTip text="将 Emby/Jellyfin 看到的路径前缀（容器内路径或 NAS 原生路径）转换为 Vane 容器内路径。路径一致可留空。发现与预热使用此映射。" />
                 </span>
                 <Button
                   variant="secondary"
@@ -332,7 +317,7 @@ export function ServerEditor({
               </div>
               {v.path_prefix_map.length === 0 && (
                 <p role="alert" className="text-xs text-warn">
-                  至少需要一条路径映射（即使两端路径相同，也须填写如 /media → /media），否则 302 播放无法匹配同步目录。
+                  路径一致可留空。在系统设置的 NAS 地址中允许媒体服务器访问内部解析入口。
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2">
@@ -394,42 +379,6 @@ export function ServerEditor({
                 </div>
               ))}
             </div>
-
-            {conflict && <p role="alert" className="text-sm text-danger wrap-anywhere">内部解析 Host 已由「{conflict.name}」使用。请给两台服务器分配不同的解析域名，或使用可区分的来源网段。</p>}
-            <details open={(nas.data?.strict && !singleZeroConfig) || undefined} className="rounded-xl border border-line bg-subtle/25 p-3.5">
-              <summary className="cursor-pointer text-xs font-semibold text-ink">
-                内部解析隔离 · {v.resolver_host || v.resolver_cidrs ? "已配置" : singleZeroConfig ? "单服务器默认自动放行" : "未配置"}
-              </summary>
-              <p className="mt-1.5 mb-3 text-xs text-muted">
-                {nas.data?.strict
-                  ? singleZeroConfig
-                    ? "当前仅此一台媒体服务器，局域网私网访问默认自动放行，可直接留空保存。后续添加第二台服务器时再分别填写解析 Host 或来源网段。"
-                    : "多服务器严格隔离已开启。请填写 STRM 内部地址的主机名或允许的来源网段。多个服务器不能共用同一个解析 Host，同时填写时两项都需匹配。"
-                  : "请核对当前隔离模式。共享入口无法解析多目标 STRM。"}
-              </p>
-              <FieldGrid>
-                <Field>
-                  <span>内部解析 Host</span>
-                  <Input
-                    className="font-mono"
-                    value={v.resolver_host}
-                    onChange={(e) =>
-                      draft.set({ ...v, resolver_host: e.target.value })
-                    }
-                  />
-                </Field>
-                <Field>
-                  <span>内部解析来源 CIDR（每行或逗号分隔）</span>
-                  <Textarea
-                    className="font-mono text-xs"
-                    value={v.resolver_cidrs}
-                    onChange={(e) =>
-                      draft.set({ ...v, resolver_cidrs: e.target.value })
-                    }
-                  />
-                </Field>
-              </FieldGrid>
-            </details>
 
             <div className="flex justify-end border-t border-line pt-3">
               <Button loading={busy} disabled={!!server && !dirty}>

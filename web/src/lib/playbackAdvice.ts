@@ -11,14 +11,14 @@ export const stages: Record<PlaybackFailureStage, { label: string; advice: strin
     advice: "检查请求 Host、监听端口与已启用媒体服务器的路由配置。",
   },
   scope: {
-    label: "任务与来源范围",
+    label: "内部取源范围",
     advice:
-      "核对媒体服务器绑定的任务。内部取链还需检查来源 CIDR、resolver Host 与隔离设置。",
+      "检查系统设置中允许内部取源的 IP 或 CIDR。",
   },
   mapping: {
     label: "文件映射",
     advice:
-      "核对托管文件状态、媒体服务器路径映射及媒体库扫描结果；在托管文件中检查或修复该文件。",
+      "核对 STRM 格式、网盘账号状态和媒体服务器返回的播放来源。",
   },
   quota: {
     label: "限流与配额",
@@ -45,11 +45,9 @@ export const reasons: Record<string, string> = {
   policy_user_lookup: "无法确认分流规则使用的媒体用户",
   unknown_server: "没有匹配到可用媒体服务器",
   resolver_scope: "内部解析来源或范围未通过校验",
-  empty_scope: "媒体服务器没有可用任务范围",
-  task_scope: "文件不在媒体服务器授权任务范围内",
   invalid_path: "播放路径无效",
-  file_not_found: "文件未找到、非活跃或不可见",
-  ambiguous_file: "文件映射存在多个候选",
+  file_not_found: "网盘账号或播放来源不可用",
+  ambiguous_file: "同一 UID 对应多个账号",
   link_rate_limited: "取链受到限流或冷却限制",
   resolver_upstream: "取链上游请求未完成",
   invalid_redirect: "直链响应未通过验证",
@@ -65,13 +63,11 @@ export const reasons: Record<string, string> = {
 export function playbackAdvice(row: PlaybackFailure) {
   switch (row.reason) {
     case "resolver_scope":
-      return "检查 STRM 中的主机名和媒体服务器实际来源 IP，核对内部解析 Host 与来源网段。双服不要共用同一解析 Host。";
+      return "在系统设置的 NAS 地址中核对媒体服务器直连 IP。多台服务器共用同一份白名单，请勿经公网反代取源。";
     case "authorization_lookup":
       return "先确认客户端已登录且用户能访问该媒体库，再测试服务器连接。若测连返回 401，请核对上游地址和 API Key。";
     case "missing_token":
       return "请在客户端重新登录。若经过反向代理，请检查认证头是否保留。";
-    case "empty_scope":
-      return "请为同步目录绑定当前服务器，保存后重新试播。";
     default:
       return (stages[row.stage] ?? stages.unknown).advice;
   }

@@ -198,3 +198,22 @@ pub async fn save(
     tx.commit().await?;
     Ok(Saved::Applied)
 }
+
+/// The UID identifies the account. Only the client entrance requires a live media route.
+pub async fn playback_accounts(
+    conn: &mut sqlx::PgConnection,
+    driver: vane_core::enums::DriverKind,
+    uid: &vane_core::ids::UserIdentity,
+    server: Option<vane_core::ids::MediaServerId>,
+) -> Result<Vec<uuid::Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT a.id FROM account_115_identities i JOIN accounts a ON a.id=i.account_id
+ WHERE i.user_id=$1 AND a.driver_kind=$2 AND a.status='ACTIVE'
+ AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM media_servers WHERE id=$3 AND enabled)) LIMIT 2",
+    )
+    .bind(uid.as_str())
+    .bind(driver.as_str())
+    .bind(server.map(|s| s.as_uuid()))
+    .fetch_all(conn)
+    .await?)
+}

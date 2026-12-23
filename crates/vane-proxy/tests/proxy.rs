@@ -23,7 +23,6 @@ use common::*;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 use vane_core::{enums::QuotaClass, ids::PlayKey, ids::TaskId};
-use vane_proxy::PRouteScope;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path, query_param},
@@ -233,13 +232,10 @@ async fn mount_common(up: &MockServer) {
     }
 }
 
-/// Server A (host `a.media`) may serve tasks t1 (/media) and t2 (/other); server B
-/// (host `b.media`) may serve only t2 but knows both roots for inference and
-/// sees the library through a `/container` prefix.
+/// Different library bindings and path prefixes do not restrict playback.
 fn two_servers(up_a: &str, up_b: &str) -> (TaskId, TaskId, Vec<vane_proxy::MediaServerRoute>) {
     let t1 = TaskId::generate();
     let t2 = TaskId::generate();
-    let roots = vec![(t1, "/media"), (t2, "/other")];
     let a = server(
         1,
         ServerSpec {
@@ -247,7 +243,6 @@ fn two_servers(up_a: &str, up_b: &str) -> (TaskId, TaskId, Vec<vane_proxy::Media
             port: None,
             upstream: up_a.to_owned(),
             scope: vec![t1, t2],
-            roots: roots.clone(),
             prefixes: vec![],
         },
     );
@@ -258,7 +253,6 @@ fn two_servers(up_a: &str, up_b: &str) -> (TaskId, TaskId, Vec<vane_proxy::Media
             port: None,
             upstream: up_b.to_owned(),
             scope: vec![t2],
-            roots,
             prefixes: vec![("/container", "/")],
         },
     );
@@ -458,12 +452,12 @@ async fn token_with_control_characters_is_refused_before_any_upstream_call() {
 }
 
 #[tokio::test]
-async fn authorized_direct_play_gets_single_hop_302_with_narrowed_scope_and_cached_auth() {
+async fn authorized_direct_play_gets_single_hop_302_with_cached_auth() {
     let up = MockServer::start().await;
     mount_common(&up).await;
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdnfhnfile.115cdn.net/key1.mkv?t=1&u=2");
-    let (t1, _, servers) = two_servers(&up.uri(), &up.uri());
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let app = state(config(), servers, resolver.clone()).proxy_router(8097);
 
     let res = app
@@ -487,11 +481,6 @@ async fn authorized_direct_play_gets_single_hop_302_with_narrowed_scope_and_cach
     assert_eq!(res.headers().get(header::VARY).unwrap(), "user-agent");
     let calls = resolver.calls().await;
     assert_eq!(calls.len(), 1);
-    assert_eq!(
-        calls[0].allowed,
-        Some([t1].into()),
-        "Item.Path /media/movies → narrowed to task t1"
-    );
     assert_eq!(
         calls[0].ua, "Lavf/61.7.100",
         "player UA forwarded to the netdisk"
@@ -593,10 +582,10 @@ async fn auth_cache_expiry_refetches_the_oracle() {
 }
 
 #[tokio::test]
-async fn task_outside_server_scope_is_forbidden() {
+async fn visible_item_is_playable_outside_sync_bindings() {
     let up = MockServer::start().await;
     mount_policy(&up).await;
-    // Oracle says the item lives under /media (task t1), which server B is not allowed to serve.
+    // Item.Path is unrelated to playback permissions.
     Mock::given(method("GET"))
         .and(path("/emby/Items"))
         .and(header("X-Emby-Token", GOOD))
@@ -616,8 +605,8 @@ async fn task_outside_server_scope_is_forbidden() {
     req.headers_mut()
         .insert(header::HOST, "b.media".parse().unwrap());
     let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert!(resolver.calls().await.is_empty());
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(resolver.calls().await.len(), 1);
 }
 
 #[tokio::test]
@@ -798,7 +787,7 @@ async fn multi_instance_isolation_same_item_id_resolves_per_server() {
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdn.example/key1.mkv");
     resolver.link("key2", "https://cdn.example/key2.mkv");
-    let (t1, t2, servers) = two_servers(&up_a.uri(), &up_b.uri());
+    let (_, t2, servers) = two_servers(&up_a.uri(), &up_b.uri());
     let app = state(config(), servers, resolver.clone()).proxy_router(8097);
 
     // Server A: item 42 → key1 via its own upstream.
@@ -815,8 +804,7 @@ async fn multi_instance_isolation_same_item_id_resolves_per_server() {
         res.headers().get(header::LOCATION).unwrap(),
         "https://cdn.example/key1.mkv"
     );
-    // Server B: the same item id 42 → key2 via B's own upstream; the container
-    // path maps to /other (t2), which is inside B's scope → narrowed to {t2}.
+    // The same item ID on server B has a different authorized source.
     let mut req = stream("/emby/Videos/42/stream?Static=true", Some(GOOD), "UA");
     req.headers_mut()
         .insert(header::HOST, "b.media".parse().unwrap());
@@ -825,9 +813,7 @@ async fn multi_instance_isolation_same_item_id_resolves_per_server() {
         res.headers().get(header::LOCATION).unwrap(),
         "https://cdn.example/key2.mkv"
     );
-    let calls = resolver.calls().await;
-    assert_eq!(calls[0].allowed, Some([t1].into()));
-    assert_eq!(calls[1].allowed, Some([t2].into()));
+    assert_eq!(resolver.calls().await.len(), 2);
     assert_eq!(hits(&up_a, "/emby/Items").await, 1);
     assert_eq!(hits(&up_b, "/emby/Items").await, 1);
 
@@ -841,7 +827,6 @@ async fn multi_instance_isolation_same_item_id_resolves_per_server() {
             port: Some(8098),
             upstream: up_b.uri(),
             scope: vec![t2],
-            roots: vec![(t1, "/media"), (t2, "/other")],
             prefixes: vec![("/container", "/")],
         },
     );
@@ -864,7 +849,6 @@ async fn multi_instance_isolation_same_item_id_resolves_per_server() {
                 port: Some(8098),
                 upstream: up_b.uri(),
                 scope: vec![t2],
-                roots: vec![],
                 prefixes: vec![],
             },
         )],
@@ -926,7 +910,6 @@ async fn websocket_upgrade_is_piped_end_to_end() {
             port: None,
             upstream: format!("http://{up_addr}"),
             scope: vec![],
-            roots: vec![],
             prefixes: vec![],
         },
     );
@@ -1011,7 +994,6 @@ async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
             port: None,
             upstream: up.uri(),
             scope: vec![t1],
-            roots: vec![(t1, "/media")],
             prefixes: vec![],
         },
         vane_media::ServerKind::Jellyfin,
@@ -1027,7 +1009,6 @@ async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
         StatusCode::FOUND,
         "Jellyfin playback must resolve"
     );
-    assert_eq!(resolver.calls().await[0].allowed, Some([t1].into()));
     assert_eq!(
         hits(&up, "/Items/42").await,
         1,
@@ -1107,7 +1088,6 @@ async fn dialects_keep_multisource_playback_info_and_head_downloads_consistent()
                 port: None,
                 upstream: up.uri(),
                 scope: vec![task],
-                roots: vec![(task, "/media")],
                 prefixes: vec![],
             },
             kind,
@@ -1278,7 +1258,6 @@ async fn local_only_items_pass_through_without_oracle_storms() {
             port: None,
             upstream: up.uri(),
             scope: vec![t1],
-            roots: vec![(t1, "/media")],
             prefixes: vec![],
         },
     );
@@ -1506,8 +1485,14 @@ async fn playback_signals_on_8097_keep_managed_keys_active() {
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let state = state(config(), servers, resolver.clone());
     let app = state.proxy_router(8097);
-    let key1 = PlayKey::new("key1").unwrap();
-    let key2 = PlayKey::new("key2").unwrap();
+    let key1 = (
+        vane_core::ids::UserIdentity::parse("42").unwrap(),
+        PlayKey::new("key1").unwrap(),
+    );
+    let key2 = (
+        vane_core::ids::UserIdentity::parse("42").unwrap(),
+        PlayKey::new("key2").unwrap(),
+    );
     assert!(state.playback().is_empty());
 
     // PlaybackInfo listing a managed /p/ source.
@@ -1582,7 +1567,7 @@ async fn playback_signals_on_8097_keep_managed_keys_active() {
         ":8097 playbacks are always P0"
     );
     // …and the :19798 route now promotes the active key end to end.
-    let p_app = state.p_router(PRouteScope::Shared);
+    let p_app = state.p_router();
     let mut req = request(Method::GET, "/p/115/42/key1.mkv");
     req.headers_mut()
         .insert(header::USER_AGENT, "Lavf/61.7.100".parse().unwrap());
@@ -2169,7 +2154,6 @@ async fn jellyfin_rejects_tokens_with_quote_injection_before_upstream() {
             port: None,
             upstream: up.uri(),
             scope: vec![t1],
-            roots: vec![(t1, "/media")],
             prefixes: vec![],
         },
         vane_media::ServerKind::Jellyfin,

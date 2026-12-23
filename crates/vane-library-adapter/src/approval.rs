@@ -230,9 +230,6 @@ impl LibraryRuntime {
         let task = sync_tasks::get(pool, task_id)
             .await?
             .ok_or(AdapterError::TaskNotFound(task_id))?;
-        if task.retired_at().is_some() {
-            return Err(AdapterError::TaskRetired(task_id));
-        }
         let pending: Vec<PendingDeleteRow> = pending_deletes::list_pending(pool, task_id)
             .await?
             .into_iter()

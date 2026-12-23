@@ -59,7 +59,7 @@ fn failures_only_include_valid_failed_playback_inside_the_time_window() {
     let mut failed = entry(401, "missing_token");
     failed.at = at() - time::Duration::minutes(60);
     logs.push(failed);
-    let page = logs.failures_at(&Query::default(), Instant::now(), at());
+    let page = logs.failures_at(&Query::default(), at());
     assert_eq!(page.summary.failures, 1);
     assert_eq!(page.items[0].stage, Stage::Authorization);
     assert_eq!(page.items[0].elapsed_ms, Some(12.5));
@@ -123,7 +123,7 @@ fn exact_filters_and_summaries_are_independent_of_the_page_cursor() {
         limit: Some(1),
         ..Query::default()
     };
-    let first = logs.failures_at(&query, Instant::now(), at());
+    let first = logs.failures_at(&query, at());
     assert_eq!(first.items.len(), 1);
     assert_eq!(first.summary.failures, 3);
     assert_eq!(first.summary.affected_nodes, 1);
@@ -136,7 +136,6 @@ fn exact_filters_and_summaries_are_independent_of_the_page_cursor() {
             before: first.next_before,
             ..query
         },
-        Instant::now(),
         at(),
     );
     assert_eq!(next.summary.failures, 3);
@@ -147,7 +146,6 @@ fn exact_filters_and_summaries_are_independent_of_the_page_cursor() {
             server_id: Some(Uuid::now_v7()),
             ..Query::default()
         },
-        Instant::now(),
         at(),
     );
     assert_eq!(empty.summary.failures, 0);
@@ -156,33 +154,12 @@ fn exact_filters_and_summaries_are_independent_of_the_page_cursor() {
 }
 
 #[test]
-fn replacement_remote_snapshots_report_staleness_and_expire_without_duplication() {
+fn local_failures_respect_ring_and_page_limits() {
     let logs = store("core");
-    let edge = store("edge");
-    let now = Instant::now();
-    edge.push(entry(502, "resolver_upstream"));
-    assert!(logs.receive_at(edge.report(), now));
-    assert!(logs.receive_at(edge.report(), now));
-    let page = logs.failures_at(&Query::default(), now + Duration::from_secs(90), at());
-    assert_eq!(page.summary.failures, 1);
-    assert_eq!(page.items[0].node_id.as_str(), "edge");
-    assert!(page.sources[1].stale);
-    let mut bad = edge.report();
-    bad.items[0].fields.insert("cookie".into(), "SECRET".into());
-    assert!(!logs.receive_at(bad, now));
-    assert_eq!(
-        logs.failures_at(&Query::default(), now, at())
-            .summary
-            .failures,
-        1
-    );
-    let page = logs.failures_at(&Query::default(), now + REMOTE_TTL, at());
-    assert_eq!(page.summary.failures, 0);
-    assert_eq!(page.sources.len(), 1);
     for _ in 0..LOCAL_CAPACITY + 10 {
         logs.push(entry(401, "missing_token"));
     }
-    let page = logs.failures_at(&Query::default(), now, at());
+    let page = logs.failures_at(&Query::default(), at());
     assert_eq!(page.summary.failures, LOCAL_CAPACITY);
     assert_eq!(page.items.len(), 50);
 }

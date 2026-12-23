@@ -31,17 +31,11 @@ export function InitializationChecklist({
 
   // Guide one real task through setup. Don't combine a binding from one
   // task with the scan history of another, or restart for each new task.
-  const enabled = tasks.filter(t => !t.retired_at && t.enabled &&
+  const enabled = tasks.filter(t =>  t.enabled &&
     accounts.some(a => a.id === t.account_id && a.status === "ACTIVE"));
-  const liveTasks = tasks.filter(t => !t.retired_at);
+  const liveTasks = tasks;
   const enabledServers = servers.filter(s => s.enabled);
-  const singleZeroConfig =
-    enabledServers.length === 1 &&
-    !enabledServers[0].resolver_host &&
-    !enabledServers[0].resolver_allow_cidrs?.length;
-  const ready = enabledServers.filter(
-    s => !nas.strict || singleZeroConfig || s.resolver_host || s.resolver_allow_cidrs?.length,
-  );
+  const ready=enabledServers;
   const matches = (t: Task) => ready.filter(s => t.summary?.bound_servers?.some(b => b.id === s.id) || (!t.summary?.bound_servers && s.bound_tasks?.includes(t.id)));
   const bound = enabled.filter(t => matches(t).length > 0);
   const task = bound.find(t => t.has_records) ?? bound[0] ?? enabled[0];
@@ -63,7 +57,7 @@ export function InitializationChecklist({
     {
       label: "媒体服务器", done: ready.length > 0,
       title: !servers.length ? "连接 Emby 或 Jellyfin" : enabledServers.length ? "检查媒体服务器" : "媒体服务器已停用",
-      hint: servers.length && !enabledServers.length ? "请启用用于首次入库的服务器，再测试连接。" : enabledServers.length > 1 && nas.strict ? "多服务器严格隔离模式下，请为各服务器配置内部解析 Host 或允许的来源地址。" : "测试连接、读取媒体库，再确认路径映射与播放入口。",
+      hint: servers.length && !enabledServers.length ? "请启用用于首次入库的服务器，再测试连接。" : "测试连接、读取媒体库，再确认路径映射与播放入口。",
       path: servers.length ? "media/servers" : "media/servers/new?from=setup",
       action: servers.length ? "查看服务器" : "添加媒体服务器",
     },

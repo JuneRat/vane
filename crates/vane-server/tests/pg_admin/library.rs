@@ -2224,3 +2224,28 @@ async fn offline_mount_queues_output_catchup_while_file_conflict_remains_manual(
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn full_scan_adopts_unchanged_strm_after_task_recreation() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, source, token, _) = setup(&pool).await;
+        let account = sync_tasks::get(&pool,source).await.unwrap().unwrap().account_id();
+        let id = submit(&fx,&token,"original","Movie").await;
+        wait_state(&fx.app,id,State::Succeeded).await;
+        let root = format!("{}/library",fx.root());
+        let file = format!("{root}/Movie/Movie.strm");
+        let bytes = std::fs::read(&file).unwrap();
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let deleted = admin_call(fx.app.clone(),"DELETE",&format!("/api/v1/sync-tasks/{source}"),Some(TOKEN),None).await;
+        assert_eq!(deleted.0,204,"{deleted:?}");
+        let (next, _) = create_task(&fx.app,account,root,None).await;
+        assert_ne!(next,source);
+        let run = manual(&fx,next,"rebuild",Some("/"),false).await;
+        wait_state(&fx.app,run,State::Succeeded).await;
+        assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM media_files WHERE task_id=$1 AND play_key='pcr1' AND status='ACTIVE')").bind(next.as_uuid()).fetch_one(&pool).await.unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(),bytes);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(),modified);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}

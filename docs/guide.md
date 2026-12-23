@@ -23,7 +23,7 @@
 | Emby 或 Jellyfin | STRM 中的内部解析地址 | `http://NAS_IP:10032`（与管理端口复用；可选开启独立 `:20000`） |
 | Vane | 媒体服务器原有上游 | 填该实例实际可达的地址和端口 |
 
-只向可信来源开放管理和内部解析端口。多实例分别核对 Host、来源范围、授权目录和[代理节点授权](features.md#播放与隔离)。一个实例播放成功不能证明其他实例的隔离有效。
+在「系统设置 → NAS 地址」填写允许内部取源的媒体服务器直连地址。不要填手机或电视地址。多台服务器可共用内部地址，客户端按播放域名或端口选择实例。参见[播放与隔离](features.md#播放与隔离)。
 
 ## 日常操作
 
@@ -58,7 +58,7 @@
 
 ### 日志与监控
 
-管理端 `GET /api/v1/logs` 可按 `kind=service` 或 `kind=playback`、最低级别和节点筛选。每页默认 100，最多 200，使用 `before` 翻页。日志仅保留近期内存记录。`/metrics` 默认要求管理 Bearer。可按账号核对事件缺口 `vane_event_source_coverage_gap`，按任务核对积压 `vane_event_queue` 和预热状态 `vane_prewarm_state`。
+管理端 `GET /api/v1/logs` 可按 `kind=service` 或 `kind=playback`、最低级别筛选。每页默认 100，最多 200，使用 `before` 翻页。日志仅保留近期内存记录。`/metrics` 默认要求管理 Bearer。可按账号核对事件缺口 `vane_event_source_coverage_gap`，按任务核对积压 `vane_event_queue` 和预热状态 `vane_prewarm_state`。
 
 ## 外部触发
 
@@ -124,7 +124,7 @@ docker compose exec -T vane vane admin playback-stats
 
 | 命令 | 现有 API / 行为 |
 | --- | --- |
-| `overview` / `nodes` / `playback-stats` | 查询总览、活跃代理节点、进程生命周期播放统计 |
+| `overview` / `playback-stats` | 查询总览、进程生命周期播放统计 |
 | `recovery status` / `recovery pause` / `recovery resume` / `recovery admit` | 查询暂停状态与模式 / 在线暂停后台调度 / 日常继续后台调度（不改动目录身份与核验状态，无法绕过 `recovery` 保护）/ 备份恢复确认（核对挂载、重绑目录身份并清空旧恢复状态，成功返回 HTTP 204） |
 | `accounts list` / `accounts show UUID` | 查询账号及配额、事件摘要，输出不含网盘凭据 |
 | `servers list` / `servers show UUID` | 查询媒体实例与路由配置，输出不含 API Key |
@@ -142,7 +142,7 @@ docker compose exec -T vane vane admin playback-stats
 | `runs wait UUID [--poll-secs N] [--wait-secs N]` | 轮询指定运行至终态，默认每 2 秒查询、最多等待 300 秒 |
 | `prewarm show TASK_UUID` / `prewarm run TASK_UUID` | 查询预热 / 按已保存策略入队一次，仍遵守 P2 让步、间隔与 NFO Saver 边界 |
 
-手动扫描必须显式选模式。FULL 用 `/` 选根或填相对目录，INCREMENTAL 不带目录。停用任务可用 `--force` 单次运行，退役任务不能强制执行。重试提交须沿用任务、模式、目录、force 和原幂等键，省略键会创建新工作。请求尚未分配运行时 `run=null`，用 `requests wait` 跟踪到结算。取消不撤销已发生的写入。
+使用 `vane admin tasks delete <UUID> --confirm` 永久删除任务，保留磁盘和网盘文件。只想暂停时使用 disable。手动扫描必须显式选模式。FULL 用 `/` 选根或填相对目录，INCREMENTAL 不带目录。停用任务可用 `--force` 单次运行。重试提交须沿用任务、模式、目录、force 和原幂等键，省略键会创建新工作。请求尚未分配运行时 `run=null`，用 `requests wait` 跟踪到结算。取消不撤销已发生的写入。
 
 CLI 等待轮询 1–60 秒，总期限 1–86400 秒。下表的请求等待状态也适用于 `trigger_path.py wait`。超时不取消服务端任务。
 

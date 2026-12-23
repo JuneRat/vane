@@ -13,7 +13,7 @@ pub async fn enqueue_on(conn: &mut PgConnection, task: TaskId, generation: Uuid)
     sqlx::query("INSERT INTO media_refresh_intents AS q (task_id,media_server_id,generation,due_at)
         SELECT b.task_id,b.media_server_id,$2,NOW()+interval '45 seconds'
         FROM task_media_servers b JOIN sync_tasks t ON t.id=b.task_id
-        WHERE b.task_id=$1 AND t.enabled AND t.retired_at IS NULL
+        WHERE b.task_id=$1 AND t.enabled
         ORDER BY b.media_server_id
         ON CONFLICT (task_id,media_server_id) DO UPDATE SET generation=EXCLUDED.generation,
         first_pending_at=CASE WHEN q.generation=q.settled_generation OR q.generation=q.sending_generation THEN NOW() ELSE q.first_pending_at END,
@@ -34,7 +34,7 @@ pub async fn enqueue_waiting(pool: &PgPool, task: TaskId) -> Result<()> {
         FROM task_media_servers b JOIN sync_tasks t ON t.id=b.task_id
         JOIN media_servers s ON s.id=b.media_server_id
         LEFT JOIN media_refresh_intents old ON old.task_id=b.task_id AND old.media_server_id=b.media_server_id
-        WHERE b.task_id=$1 AND t.enabled AND t.retired_at IS NULL AND s.enabled
+        WHERE b.task_id=$1 AND t.enabled AND s.enabled
         AND (old.id IS NULL OR (old.generation=old.settled_generation AND old.sending_generation IS NULL))
         AND EXISTS (SELECT 1 FROM prewarm_targets p WHERE p.task_id=b.task_id AND p.media_server_id=b.media_server_id
             AND p.ready_at IS NULL AND (old.covered_before IS NULL OR p.created_at>old.covered_before))

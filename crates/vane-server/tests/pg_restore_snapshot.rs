@@ -1,6 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! Explicitly opt-in: disposable database, real pg_dump/pg_restore, real proxy
-//! process, and 90 seconds of wall time. Never targets the default database.
+//! Real pg_dump/pg_restore in an isolated database with the built-in proxy.
 use vane_library::enums::SyncRunStatus;
 use vane_media::{MediaServer, ServerKind};
 mod common;
@@ -8,111 +7,17 @@ use common::*;
 use sqlx::ConnectOptions;
 use std::{
     io::Write,
-    net::SocketAddr,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Duration,
 };
-use vane_core::{entity::UpstreamUrl, node::NodeId, secret::SecretString};
+use vane_core::{entity::UpstreamUrl, secret::SecretString};
 use vane_db::{
     pool::{connect, migrate},
-    repos::{media_servers, proxy_grants},
+    repos::media_servers,
 };
 use vane_drivers::open115::{Open115Bases, Open115Driver};
-use vane_server::{App, sidecar::CoreSidecar};
-
-struct Child(std::process::Child);
-impl Drop for Child {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-fn free_address() -> SocketAddr {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap()
-}
-fn proxy(
-    core: SocketAddr,
-    play: SocketAddr,
-    health: SocketAddr,
-    config: &std::path::Path,
-) -> Child {
-    Child(
-        Command::new(env!("CARGO_BIN_EXE_vane"))
-            .args([
-                "proxy",
-                "--config",
-                config.to_str().unwrap(),
-                "--core-url",
-                &format!("http://{core}"),
-                "--sidecar-token",
-                "restore-fixture",
-                "--proxy-listen",
-                &play.to_string(),
-                "--metrics-listen",
-                &health.to_string(),
-                "--sidecar-poll-secs",
-                "1",
-                "--node-id",
-                "restore-edge",
-            ])
-            .env_clear()
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    )
-}
-async fn healthy(client: &reqwest::Client, addr: SocketAddr, child: &mut Child) {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            assert!(child.0.try_wait().unwrap().is_none());
-            if client
-                .get(format!("http://{addr}/healthz"))
-                .send()
-                .await
-                .is_ok_and(|r| r.status() == 200)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .unwrap();
-}
-async fn serve(
-    app: &Arc<App>,
-    addr: SocketAddr,
-    etags: Arc<Mutex<Vec<Option<String>>>>,
-) -> tokio::task::JoinHandle<()> {
-    let router = CoreSidecar::with_grants(
-        app.proxy.clone(),
-        app.pool.clone(),
-        app.nodes.clone(),
-        app.logs.clone(),
-    )
-    .router()
-    .layer(axum::middleware::from_fn(
-        move |req: axum::extract::Request, next: axum::middleware::Next| {
-            let etags = etags.clone();
-            async move {
-                if req.uri().path().ends_with("/snapshot") {
-                    etags.lock().unwrap().push(
-                        req.headers()
-                            .get("if-none-match")
-                            .and_then(|v| v.to_str().ok())
-                            .map(str::to_owned),
-                    );
-                }
-                next.run(req).await
-            }
-        },
-    ));
-    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() })
-}
+use vane_server::App;
 
 async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid {
     use vane_cloud::account::Account;
@@ -418,7 +323,7 @@ async fn seed_disposition(app: &Arc<App>, reviewed: bool) -> uuid::Uuid {
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL container and 90 seconds of wall time"]
-async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_routes() {
+async fn database_restore_reloads_builtin_routes_and_preserves_evidence() {
     let (Ok(url), Ok(container)) = (
         std::env::var("VANE_TEST_DATABASE_URL"),
         std::env::var("VANE_TEST_RESTORE_CONTAINER"),
@@ -456,15 +361,11 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         sqlx::query("UPDATE sync_runs SET started_at=now()-interval '41 days' WHERE id=$1").bind(archived_observation).execute(&pool).await.unwrap();
         sqlx::query("UPDATE library_cleanup_observations SET completed_at=(SELECT completed_at FROM library_observations WHERE request_id=$1) WHERE run_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
         assert_eq!(vane_db::repos::library_observations::prune_details(&pool,1,0).await.unwrap(),1);
-        let retired_task:uuid::Uuid=sqlx::query_scalar("SELECT task_id FROM library_requests WHERE id=$1").bind(archived_observation).fetch_one(&pool).await.unwrap();
-        vane_db::repos::sync_tasks::retire(&pool,vane_core::ids::TaskId::from_uuid(retired_task)).await.unwrap();
         let retired_rule:uuid::Uuid=sqlx::query_scalar("SELECT rule_id FROM organizer_executions WHERE id=$1").bind(disposition).fetch_one(&pool).await.unwrap();
         let mut tx=pool.begin().await.unwrap();vane_db::repos::organizer::retire(&mut tx,retired_rule).await.unwrap();tx.commit().await.unwrap();
 
         let server=MediaServer::register("restore",ServerKind::Emby,UpstreamUrl::new(&media.uri()).unwrap(),SecretString::new("fixture-key"),Some("restored.fixture"),None,vec![]).unwrap();
         media_servers::insert(&pool,&server,&app.key).await.unwrap();app.reload_servers().await.unwrap();
-        let node=NodeId::new("restore-edge").unwrap();
-        proxy_grants::create(&pool,&node,&blake3::hash(b"restore-fixture").to_hex(),&[server.id().as_uuid()]).await.unwrap();
         let old_revision=app.proxy.snapshot().config_revision;
         let cleanup_evidence:Vec<serde_json::Value>=sqlx::query_scalar("SELECT to_jsonb(c) FROM library_cleanup_observations c ORDER BY run_id").fetch_all(&pool).await.unwrap();
         assert_eq!(cleanup_evidence.len(),2);
@@ -473,14 +374,7 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         sqlx::query("UPDATE library_subtree_members SET fact='unknown',observed_at=now()").execute(&pool).await.unwrap();
         sqlx::query("UPDATE media_servers SET route_host='newer.fixture' WHERE id=$1").bind(server.id().as_uuid()).execute(&pool).await.unwrap();
         app.reload_servers().await.unwrap();let newer=app.proxy.snapshot().config_revision;assert!(newer>old_revision);
-        let (core_addr,play_addr,health_addr)=(free_address(),free_address(),free_address());
-        let etags=Arc::new(Mutex::new(Vec::new()));let core=serve(&app,core_addr,etags.clone()).await;
-        let client=reqwest::Client::builder().timeout(Duration::from_secs(2)).build().unwrap();
-        let mut edge=proxy(core_addr,play_addr,health_addr,&config);healthy(&client,health_addr,&mut edge).await;
-        tokio::time::timeout(Duration::from_secs(5),async{while !etags.lock().unwrap().iter().any(Option::is_some){tokio::time::sleep(Duration::from_millis(50)).await;}}).await.unwrap();
-        let applied=etags.lock().unwrap().iter().flatten().last().unwrap().clone();
-        assert_eq!(client.get(format!("http://{play_addr}/System/Info/Public")).header("host","newer.fixture").send().await.unwrap().text().await.unwrap(),"restored-media");
-        core.abort();let _=core.await;app.shutdown(Duration::from_secs(1)).await;drop(app);
+        app.shutdown(Duration::from_secs(1)).await;drop(app);
         let mut restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U",&database_user,"-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         restore.stdin.take().unwrap().write_all(&dump.stdout).unwrap();assert!(restore.wait().unwrap().success(),"isolated pg_restore failed");
         assert_eq!(subtree_snapshot(&pool).await,subtrees,"original scopes, versions, timestamps and pending members survive pg_restore");
@@ -500,11 +394,9 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         assert_eq!(vane_db::repos::library_observations::get(&pool,observation).await.unwrap().unwrap().state,"complete");
         let facts:i64=sqlx::query_scalar("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(observation).fetch_one(&pool).await.unwrap();assert_eq!(facts,1);
         vane_db::repos::sync_tasks::verify_lifecycle(&pool).await.unwrap();
-        assert!(vane_db::repos::sync_tasks::get(&pool,vane_core::ids::TaskId::from_uuid(retired_task)).await.unwrap().unwrap().retired_at().is_some());
         assert!(vane_db::repos::organizer::get(&pool,retired_rule).await.unwrap().unwrap().retired_at.is_some());
         let archived=vane_db::repos::library_observations::get(&pool,archived_observation).await.unwrap().unwrap();assert!(archived.details_archived_at.is_some());
         let trimmed:i64=sqlx::query_scalar("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(archived_observation).fetch_one(&pool).await.unwrap();assert_eq!(trimmed,0);
-        assert!(vane_db::repos::sync_runs::start(&pool,vane_core::ids::TaskId::from_uuid(retired_task),vane_library::enums::SyncRunMode::Full,0,0).await.is_err());
         let recovery=vane_db::repos::recovery::prepare(&pool).await.unwrap();
         assert!(recovery.held);
         let held_dump=Command::new("docker").args(["exec",&container,"pg_dump","-U",&database_user,"-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();
@@ -516,21 +408,7 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         assert!(!vane_db::repos::recovery::allowed(&pool).await.unwrap());
         assert_eq!(restored.proxy.snapshot().config_revision,old_revision);
         assert_eq!(restored.proxy.servers().servers()[0].route_host.as_deref(),Some("restored.fixture"));
-        etags.lock().unwrap().clear();let core=serve(&restored,core_addr,etags.clone()).await;
-        let start=Instant::now();
-        // Deliberately real time: no SnapshotHealth::mark or virtual clock.
-        tokio::time::sleep(Duration::from_secs(91)).await;
-        assert_eq!(client.get(format!("http://{health_addr}/healthz")).send().await.unwrap().status(),503);
-        let requests=etags.lock().unwrap().clone();assert!(requests.len()>=2);
-        assert!(requests.iter().all(|tag|tag.as_deref()==Some(applied.as_str())),"rejected rollback must not acknowledge the lower ETag");
-        println!("restored revision {old_revision} < proxy revision {newer}; real elapsed {:?}; health 503; applied ETag unchanged across {} polls",start.elapsed(),requests.len());
-        // Remove the disposable edge from traffic by stopping its listener.
-        drop(edge);assert!(tokio::net::TcpStream::connect(play_addr).await.is_err());
-        etags.lock().unwrap().clear();let mut restarted=proxy(core_addr,play_addr,health_addr,&config);healthy(&client,health_addr,&mut restarted).await;
-        assert!(etags.lock().unwrap().first().unwrap().is_none(),"fresh bootstrap is unconditional");
-        assert_eq!(client.get(format!("http://{play_addr}/System/Info/Public")).header("host","restored.fixture").send().await.unwrap().text().await.unwrap(),"restored-media");
-        println!("proxy restarted: health 200, restored host routed to fixture; traffic validation passed");
-        drop(restarted);core.abort();let _=core.await;restored.shutdown(Duration::from_secs(1)).await;drop(restored);pool.close().await;
+        restored.shutdown(Duration::from_secs(1)).await;drop(restored);pool.close().await;
     }).await;
     sqlx::query(&format!("DROP DATABASE {cleanup_name} WITH (FORCE)"))
         .execute(&admin)

@@ -55,7 +55,7 @@ async fn dispatch(client: &Client, c: &Config, id: uuid::Uuid) {
 pub(super) async fn run(
     c: &Config,
     path: &Path,
-    tokens: &[String],
+    addresses: &[String],
     pool: &sqlx::PgPool,
     seed_secs: f64,
     db_bytes: i64,
@@ -63,7 +63,7 @@ pub(super) async fn run(
 ) -> Value {
     let client = client();
     // The existing short-window pair remains directly comparable to earlier runs.
-    let (children, ports) = start(c, path, tokens, 4).await;
+    let (children, ports) = start(c, path, addresses, 4).await;
     let short_baseline = playback(client.clone(), ports, 30, 500).await;
     stop(c, children).await;
 
@@ -81,7 +81,7 @@ pub(super) async fn run(
     .unwrap();
     crate::common::insert_registered(pool, &secondary, None).await;
 
-    let (children, ports) = start(c, path, tokens, 4).await;
+    let (children, ports) = start(c, path, addresses, 4).await;
     let (status, accepted) = http(
         &client,
         c,
@@ -160,7 +160,7 @@ pub(super) async fn run(
     for sample in &actual {
         counts[sample.session] += 1;
     }
-    let (children, ports) = start(c, path, tokens, 4).await;
+    let (children, ports) = start(c, path, addresses, 4).await;
     let (_tx, rx) = tokio::sync::watch::channel(false);
     eprintln!("capacity: full-window matched baseline {counts:?}; actual {seconds:.2}s");
     let baseline = players(client.clone(), ports, rx, Some(counts)).await;

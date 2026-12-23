@@ -366,7 +366,7 @@ async fn refresh_rechecks_binding_disable_retirement_and_recovery_before_post() 
                 .execute(&pool)
                 .await
                 .unwrap();
-            sqlx::query("UPDATE sync_tasks SET enabled=TRUE,retired_at=NULL WHERE id=$1")
+            sqlx::query("UPDATE sync_tasks SET enabled=TRUE WHERE id=$1")
                 .bind(task.as_uuid())
                 .execute(&pool)
                 .await
@@ -382,7 +382,7 @@ async fn refresh_rechecks_binding_disable_retirement_and_recovery_before_post() 
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE sync_tasks SET retired_at=NOW(),enabled=FALSE WHERE id=$1")
+        sqlx::query("UPDATE sync_tasks SET enabled=FALSE WHERE id=$1")
             .bind(task.as_uuid())
             .execute(&pool)
             .await

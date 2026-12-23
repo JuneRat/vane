@@ -149,7 +149,7 @@ pub async fn create_client(
     }
     let mut tx = pool.begin().await.map_err(unavailable)?;
     let active: Option<bool> =
-        sqlx::query_scalar("SELECT retired_at IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE")
+        sqlx::query_scalar("SELECT stop_token IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE")
             .bind(task)
             .fetch_optional(&mut *tx)
             .await
@@ -248,7 +248,7 @@ impl Store for PgStore {
             .await
             .map_err(unavailable)?;
         let active: Option<bool> =
-            sqlx::query_scalar("SELECT retired_at IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE")
+            sqlx::query_scalar("SELECT stop_token IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE")
                 .bind(target.binding.task_id)
                 .fetch_optional(&mut *tx)
                 .await
@@ -352,7 +352,7 @@ impl ManualStore for PgStore {
             return Ok(original);
         }
         let binding: Option<(i64, bool)> = sqlx::query_as(
-            "SELECT library_generation,retired_at IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE",
+            "SELECT library_generation,stop_token IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE",
         )
         .bind(target.binding.task_id)
         .fetch_optional(&mut *tx)

@@ -6,7 +6,7 @@
 //! * `GET/HEAD /Videos/{id}/(stream|original).*` and `/Items/{id}/Download` →
 //!   Layer-2 oracle (dialect-specific `Items` lookup with the *client's* token;
 //!   no token → 401 without touching upstream) → managed
-//!   source → task-scoped `LinkResolver` → single-hop `302`;
+//!   source → UID-scoped `LinkResolver` → single-hop `302`;
 //! * `PlaybackInfo` → cache original managed paths; present Jellyfin's managed
 //!   direct-play HTTP sources as files so clients build authenticated streams;
 //! * everything else (HLS, transcode, …) → transparent pass-through.
@@ -20,7 +20,7 @@
 //! * only requests that omit `MediaSourceId` fall back to the item's default
 //!   managed source; an explicit `MediaSourceId` must match exactly.
 
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 use vane_media::ServerKind;
 
 use axum::{
@@ -31,7 +31,7 @@ use axum::{
     response::Response,
 };
 use http::request::Parts;
-use vane_core::{enums::QuotaClass, ids::TaskId, playback_policy::PlaybackAction};
+use vane_core::{enums::QuotaClass, playback_policy::PlaybackAction};
 use vane_media::permission::{ItemLookup, lookup_response, lookup_url};
 
 use crate::{
@@ -305,32 +305,16 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
             if let Some(item) = stream_item(&path) {
                 record_item(&state, &server, item).await;
             }
-            let observation = if (path.ends_with("/master.m3u8") || path.ends_with("/main.m3u8"))
-                && let Some(item) = stream_item(&path)
-                && let Some(token) = extract_client_token(&parts)
-            {
-                Some(
-                    state
-                        .cached_task(&AuthKey::for_route(&server, &token, item))
-                        .await,
-                )
-            } else {
-                None
-            };
+            let observe = (path.ends_with("/master.m3u8") || path.ends_with("/main.m3u8"))
+                && stream_item(&path).is_some()
+                && extract_client_token(&parts).is_some();
             let response = passthrough(&state, &server, parts, body).await;
-            if response.status().is_success()
-                && let Some(task) = observation
-            {
+            if response.status().is_success() && observe {
                 state
                     .usage()
-                    .record(server.id, task, crate::usage::Action::Transcode);
+                    .record(server.id, None, crate::usage::Action::Transcode);
             }
-            note(
-                response,
-                Action::Transcode,
-                "streaming_manifest",
-                observation.flatten(),
-            )
+            note(response, Action::Transcode, "streaming_manifest", None)
         }
     };
     access::server(response, server.id)
@@ -411,8 +395,9 @@ async fn passthrough(
                 };
                 // The client asked how to play this item: mark it active so a
                 // transcode that follows on :19798 is promoted to P0.
-                state.playback().record(&reference.play_key);
-                hint.get_or_insert(reference.play_key);
+                let key = (reference.user_id, reference.play_key);
+                state.playback().record(&key);
+                hint.get_or_insert(key);
                 // Jellyfin Web directly opens an Http source's Path, even
                 // when it names a Docker-only resolver. File protocol makes
                 // it construct /Videos/{id}/stream with Static=true, the
@@ -516,14 +501,11 @@ async fn intercept(
         // keep its key active (only possible when the mapping is cached,
         // i.e. after a PlaybackInfo or an earlier play).
         record_item(&state, server, &item).await;
-        let task = state
-            .cached_task(&AuthKey::for_route(server, &token, &item))
-            .await;
         let response = passthrough(&state, server, parts, body).await;
         if response.status().is_success() {
             state.usage().record(
                 server.id,
-                task,
+                None,
                 if transcode {
                     crate::usage::Action::Transcode
                 } else {
@@ -543,7 +525,7 @@ async fn intercept(
             } else {
                 "head_passthrough"
             },
-            task,
+            None,
         );
     }
     let client_ip = parts.extensions.get::<ClientIp>().map(|c| c.0);
@@ -565,7 +547,7 @@ async fn intercept(
         let mut decision = slot.lock().await;
         match result {
             Ok(lookup) => {
-                let Some(item_grant) = authorized_item(&cfg, server, &lookup) else {
+                let Some(item_grant) = authorized_item(&cfg, &lookup) else {
                     decision.apply(ticket, None);
                     return note(
                         plain(StatusCode::NOT_FOUND, "invalid managed source"),
@@ -593,7 +575,7 @@ async fn intercept(
                 if let Some(Some(source)) = grant.sources.get(&None) {
                     state
                         .playback_hints
-                        .insert(key, source.play_key.clone())
+                        .insert(key, (source.user_id.clone(), source.play_key.clone()))
                         .await;
                 } else {
                     state.playback_hints.invalidate(&key).await;
@@ -604,12 +586,7 @@ async fn intercept(
                 if resp.status().is_client_error() {
                     decision.apply(ticket, None);
                 }
-                return note(
-                    *resp,
-                    Action::Reject,
-                    "authorization_lookup",
-                    cached.and_then(|grant| grant.task),
-                );
+                return note(*resp, Action::Reject, "authorization_lookup", None);
             }
         }
     };
@@ -618,7 +595,7 @@ async fn intercept(
             plain(StatusCode::NOT_FOUND, "media source unavailable"),
             Action::Reject,
             "unknown_source",
-            grant.task,
+            None,
         );
     };
     let Some(m) = source else {
@@ -626,35 +603,9 @@ async fn intercept(
             passthrough(&state, server, parts, body).await,
             Action::Origin,
             "unmanaged_source",
-            grant.task,
-        );
-    };
-    let allowed: HashSet<TaskId> = match grant.task {
-        Some(t) if server.allowed_tasks.contains(&t) => HashSet::from([t]),
-        Some(_) => {
-            return note(
-                plain(
-                    StatusCode::NOT_FOUND,
-                    "task outside this media server's scope",
-                ),
-                Action::Reject,
-                "task_scope",
-                None,
-            );
-        }
-        None => (*server.allowed_tasks).clone(),
-    };
-    if allowed.is_empty() {
-        return note(
-            plain(StatusCode::NOT_FOUND, "no authorised task"),
-            Action::Reject,
-            "empty_scope",
             None,
         );
-    }
-    let observed_task = (allowed.len() == 1)
-        .then(|| allowed.iter().next().copied())
-        .flatten();
+    };
     let ua = parts
         .headers
         .get(header::USER_AGENT)
@@ -689,12 +640,7 @@ async fn intercept(
         Ok(user) => user,
         Err(response) => {
             slot.lock().await.refuse(action);
-            return note(
-                *response,
-                Action::Reject,
-                "policy_user_lookup",
-                observed_task,
-            );
+            return note(*response, Action::Reject, "policy_user_lookup", None);
         }
     };
     let current = || async {
@@ -710,7 +656,7 @@ async fn intercept(
             plain(StatusCode::FORBIDDEN, "superseded permission lookup"),
             Action::Reject,
             "authorization_lookup",
-            observed_task,
+            None,
         )
     };
     if !current().await {
@@ -722,15 +668,17 @@ async fn intercept(
         .action(&client, ua, Some(&user), client_ip)
         == PlaybackAction::Origin
     {
-        // The same Layer-2 oracle and task scope were checked above. No CDN request is needed.
-        state.playback().record(&m.play_key);
+        // The item and action were authorized above. No CDN request is needed.
+        state
+            .playback()
+            .record(&(m.user_id.clone(), m.play_key.clone()));
         let response = passthrough(&state, server, parts, body).await;
         if response.status().is_success() {
             state
                 .usage()
-                .record(server.id, observed_task, crate::usage::Action::Origin);
+                .record(server.id, None, crate::usage::Action::Origin);
         }
-        return note(response, Action::Origin, "playback_policy", observed_task);
+        return note(response, Action::Origin, "playback_policy", None);
     }
     match state
         .resolver
@@ -739,7 +687,6 @@ async fn intercept(
             user_id: m.user_id.clone(),
             play_key: &m.play_key,
             media_server_id: Some(server.id),
-            allowed_tasks: Some(&allowed),
             user_agent: ua,
             client_ip,
             // A client is playing this right now (§5.3).
@@ -754,26 +701,26 @@ async fn intercept(
             }
             // Keep the key in the active-playback window so the media
             // server's follow-up transcode fetches on :19798 rank as P0 too.
-            state.playback().record(&m.play_key);
+            state
+                .playback()
+                .record(&(m.user_id.clone(), m.play_key.clone()));
             match cfg.direct_link_rewrites.rewrite(&link.location) {
                 Ok(location) => {
                     let response = redirect_response(&location);
                     if response.status() == StatusCode::FOUND {
-                        state.usage().record(
-                            server.id,
-                            observed_task,
-                            crate::usage::Action::Redirect,
-                        );
-                        note(response, Action::Redirect, "direct_play", observed_task)
+                        state
+                            .usage()
+                            .record(server.id, None, crate::usage::Action::Redirect);
+                        note(response, Action::Redirect, "direct_play", None)
                     } else {
-                        note(response, Action::Reject, "invalid_redirect", observed_task)
+                        note(response, Action::Reject, "invalid_redirect", None)
                     }
                 }
                 Err(_) => note(
                     plain(StatusCode::BAD_GATEWAY, "invalid direct link rewrite"),
                     Action::Reject,
                     "invalid_rewrite",
-                    observed_task,
+                    None,
                 ),
             }
         }
@@ -790,7 +737,7 @@ async fn intercept(
             ),
             Action::Resolve,
             access::resolve_reason(&e),
-            observed_task,
+            None,
         ),
     }
 }
@@ -1052,22 +999,8 @@ async fn oracle_lookup(
     }
 }
 
-fn infer_task(server: &MediaServerRoute, lookup: &ItemLookup) -> Option<TaskId> {
-    let host_path = lookup.path().map(|p| {
-        server
-            .map_item_path_to_host(p)
-            .unwrap_or_else(|| p.to_owned())
-    });
-    host_path.as_deref().and_then(|h| server.infer_task(h))
-}
-
 /// Replace all versions together, including explicit local versions.
-fn authorized_item(
-    cfg: &crate::ProxyConfig,
-    server: &MediaServerRoute,
-    lookup: &ItemLookup,
-) -> Option<AuthorizedItem> {
-    let task = infer_task(server, lookup);
+fn authorized_item(cfg: &crate::ProxyConfig, lookup: &ItemLookup) -> Option<AuthorizedItem> {
     let mut sources = std::collections::HashMap::new();
     let mut first: Option<ManagedSource> = None;
     for src in lookup.sources() {
@@ -1088,7 +1021,6 @@ fn authorized_item(
             user_id: r.user_id,
             play_key: r.play_key,
             ext: r.ext,
-            task,
         });
         if let Some(id) = src.id() {
             sources.insert(Some(id.to_owned()), managed.clone());
@@ -1098,7 +1030,7 @@ fn authorized_item(
         }
     }
     sources.insert(None, first);
-    Some(AuthorizedItem { task, sources })
+    Some(AuthorizedItem { sources })
 }
 
 fn cors_preflight(headers: &HeaderMap) -> Response {

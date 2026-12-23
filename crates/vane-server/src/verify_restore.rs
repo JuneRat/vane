@@ -80,9 +80,6 @@ pub(super) async fn run() -> Result<(), &'static str> {
     vane_db::repos::library_observations::verify_restore(&pool)
         .await
         .map_err(|_| "library observation recovery record is invalid")?;
-    vane_db::repos::proxy_grants::list(&pool)
-        .await
-        .map_err(|_| "proxy grant record is invalid")?;
     println!("Master key verified");
     println!(
         "Credentials verified: {} accounts, {} media servers, {} event sources, {} notification settings, {} organizer AI settings",

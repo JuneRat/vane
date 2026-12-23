@@ -130,12 +130,9 @@ pub(super) async fn submit_manual(
         return Ok((StatusCode::ACCEPTED, Json(view(&request))));
     }
     vane_db::repos::recovery::require(&state.app.pool).await?;
-    let task_row = sync_tasks::get(&state.app.pool, TaskId::from_uuid(task))
+    sync_tasks::get(&state.app.pool, TaskId::from_uuid(task))
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
-    if task_row.retired_at().is_some() {
-        return Err(AdapterError::TaskRetired(task_row.id()).into());
-    }
     let (binding, _) = repo::binding(&state.app.pool, task, crate::library::revision(&state.app))
         .await
         .map_err(error)?;

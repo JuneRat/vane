@@ -152,7 +152,7 @@ impl BrowserSessions {
 
     pub fn authorize(&self, request: &Request, admin: &SecretString) -> Result<(), Rejection> {
         if request.headers().contains_key(header::AUTHORIZATION) {
-            return if crate::sidecar::bearer_matches(request, admin) {
+            return if crate::bearer::bearer_matches(request, admin) {
                 Ok(())
             } else {
                 Err(Rejection::Unauthorized)

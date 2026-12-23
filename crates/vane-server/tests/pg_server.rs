@@ -8,10 +8,8 @@ use vane_cloud::enums::AccountStatus;
 #[path = "pg_server/authorization.rs"]
 mod authorization;
 mod common;
-#[path = "pg_server/proxy_grants.rs"]
-mod proxy_grant_cases;
 
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use common::*;
 use sqlx::PgPool;
@@ -252,7 +250,6 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
         user_id,
         play_key: &play_key,
         media_server_id: None,
-        allowed_tasks: None,
         user_agent: "Lavf/61.7.100",
         client_ip: None,
         class: vane_core::enums::QuotaClass::Playback,
@@ -275,7 +272,13 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
     );
     assert!(driver.download_calls().is_empty());
 
-    // Scoped to task 1 → the real row resolves and the link is fetched once.
+    // A real account resolves even after the entire registered task is gone.
+    sqlx::query("DELETE FROM sync_tasks WHERE id=$1")
+        .bind(t2.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+    // A client route also requires an enabled media server.
     let server = vane_media::MediaServer::register(
         &format!("server-{}", tag()),
         vane_media::ServerKind::Emby,
@@ -292,14 +295,12 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
     vane_db::repos::media_servers::set_task_bindings(&pool, t1, &[(server.id(), None)])
         .await
         .unwrap();
-    let scoped = HashSet::from([t1]);
     let link = resolver
         .resolve(ResolveRequest {
             user_id: uid(&a1),
             driver: DriverKind::Open115,
             play_key: &PlayKey::new(&pk).unwrap(),
             media_server_id: Some(server.id()),
-            allowed_tasks: Some(&scoped),
             user_agent: "Lavf/61.7.100",
             client_ip: None,
             class: vane_core::enums::QuotaClass::Playback,

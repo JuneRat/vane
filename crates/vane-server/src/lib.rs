@@ -41,7 +41,8 @@ pub mod browser_sessions;
 mod directory_path;
 pub mod media;
 mod metrics;
-pub mod nodes;
+
+mod bearer;
 pub mod operator;
 mod organizer;
 /// KEEP executor and explicit recovery; cloud admission is disabled by default.
@@ -53,7 +54,6 @@ mod quota_flush;
 pub mod recovery;
 pub mod resolver;
 pub mod scheduler;
-pub mod sidecar;
 pub mod token;
 mod upstream;
 pub mod webhook;
@@ -66,9 +66,9 @@ use time::OffsetDateTime;
 use vane_cloud::credentials::CredentialStoreError;
 use vane_core::{
     enums::DriverKind,
-    ids::{AccountId, MediaServerId, PlayKey, TaskId},
+    ids::{AccountId, MediaServerId, PlayKey},
 };
-use vane_db::{DbError, repos::accounts, rows::ResolveHit};
+use vane_db::{DbError, repos::account_auth, repos::accounts};
 use vane_drivers::DriverError;
 
 pub use app::{App, BootError, BootstrapDeps, ReloadSource, RunRegistry};
@@ -247,20 +247,17 @@ fn account_info_from_row(
     }))
 }
 
-/// Active-row lookup for `(driver_kind, user_id, play_key)` (database.md §3.2). The
-/// caller applies the fail-closed rule to the hits.
+/// Resolve a verified identity independently of local sync records.
 #[async_trait]
 pub trait ManagedLookup: Send + Sync {
-    /// Every `ACTIVE` hit inside both the claimed task set and the instance's
-    /// committed enabled bindings. Only `(None, None)` denotes shared mode.
+    /// Return active accounts for the exact driver and UID.
     async fn resolve(
         &self,
         driver: DriverKind,
         user_id: &vane_core::ids::UserIdentity,
-        play_key: &PlayKey,
-        allowed_tasks: Option<&[TaskId]>,
+        _play_key: &PlayKey,
         media_server_id: Option<MediaServerId>,
-    ) -> Result<Vec<ResolveHit>>;
+    ) -> Result<Vec<uuid::Uuid>>;
 }
 
 /// `vane-db` implementation of [`ManagedLookup`].
@@ -283,41 +280,19 @@ impl ManagedLookup for PgManagedLookup {
         &self,
         driver: DriverKind,
         user_id: &vane_core::ids::UserIdentity,
-        play_key: &PlayKey,
-        allowed_tasks: Option<&[TaskId]>,
+        _play_key: &PlayKey,
         media_server_id: Option<MediaServerId>,
-    ) -> Result<Vec<ResolveHit>> {
-        match (media_server_id, allowed_tasks) {
-            (Some(server), Some(tasks)) => {
-                #[cfg(feature = "capacity-tests")]
-                let started = std::time::Instant::now();
-                #[cfg(feature = "capacity-tests")]
-                let mut conn = self.pool.acquire().await.map_err(vane_db::DbError::from)?;
-                #[cfg(feature = "capacity-tests")]
-                let acquired = std::time::Instant::now();
-                #[cfg(feature = "capacity-tests")]
-                let executor = &mut *conn;
-                #[cfg(not(feature = "capacity-tests"))]
-                let executor = &self.pool;
-                let hits = vane_db::repos::media_files::resolve_authorized(
-                    executor, driver, user_id, play_key, tasks, server,
-                )
-                .await?;
-                #[cfg(feature = "capacity-tests")]
-                capacity_timing::lookup(started, acquired);
-                return Ok(hits);
-            }
-            (None, None) => {}
-            _ => return Ok(Vec::new()),
-        }
-        Ok(vane_db::repos::media_files::resolve_candidates(
-            &self.pool,
-            driver,
-            user_id,
-            play_key,
-            allowed_tasks,
-        )
-        .await?)
+    ) -> Result<Vec<uuid::Uuid>> {
+        #[cfg(feature = "capacity-tests")]
+        let started = std::time::Instant::now();
+        let mut conn = self.pool.acquire().await.map_err(vane_db::DbError::from)?;
+        #[cfg(feature = "capacity-tests")]
+        let acquired = std::time::Instant::now();
+        let hits =
+            account_auth::playback_accounts(&mut conn, driver, user_id, media_server_id).await?;
+        #[cfg(feature = "capacity-tests")]
+        capacity_timing::lookup(started, acquired);
+        Ok(hits)
     }
 }
 

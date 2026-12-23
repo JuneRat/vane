@@ -293,8 +293,6 @@ async function consolePage(
     "/api/v1/sync-tasks": tasks,
     "/api/v1/sync-runs": runs,
     "/api/v1/pending-deletes": pending,
-    "/api/v1/nodes": [],
-    "/api/v1/proxy-grants": [],
     "/api/v1/playback-stats": { items: [] },
     "/api/v1/playback-failures": {
       items: [],
@@ -765,14 +763,13 @@ test("settings omit empty proxy panel and reveal individual maintenance instruct
   const page = await consolePage(t, { viewport: { width: 390, height: 844 } });
   await go(page, "settings/notifications");
   const nav = page.getByRole("navigation", { name: "系统设置导航" });
-  const nodes = nav.getByRole("button", { name: "服务与代理节点" });
+  const nodes = nav.getByRole("button", { name: "服务状态" });
   await nav.getByText("运维工具").waitFor();
   assert.equal(await nodes.isVisible(), false);
   await nav.getByText("运维工具").click();
   await nodes.click();
   await page.waitForURL("**/#/settings/nodes");
-  await page.getByText("活跃代理", { exact: true }).waitFor();
-  await page.getByText("活跃代理", { exact: true }).locator("..").getByText("0", { exact: true }).waitFor();
+  await page.getByRole("heading",{name:"核心服务状态"}).waitFor();
   assert.equal(await page.getByRole("heading", { name: "活跃代理节点" }).count(), 0);
   await go(page, "settings/reference");
   await nav.getByRole("button", { name: "运维与备份参考" }).waitFor();
@@ -1335,7 +1332,7 @@ test("organizer KEEP execution confirms only selected items, persists cancel, re
       if (path.endsWith("/resume")) { current = { ...current, status: "COMPLETED", cancel_requested: false, steps: current.steps.map((s) => ({ ...s, status: "VERIFIED" })) }; return { status: 202, json: current }; }
       if (path.endsWith("/audit")) return { json: { checkpoints: [{ revision: "0", status: "PENDING", recorded_at: "2026-12-07T00:00:00Z", detail: { step_changes: [] } }], controls: [{ kind: "CANCEL_REQUESTED", recorded_at: "2026-12-07T00:01:00Z" }], next_revision: "0" } };
       if (path.endsWith("/sync")) return { json: current.status === "COMPLETED" ? { captured: true, next_step: null, items: [
-        { request_id: "request1", directory: { step_index: 0, directory_id: "9007199254740993", name: "ABP-123", absolute_path: "/Archive/ABP-123" }, task: { task_id: "a", root_id: "20", root_path: "/Archive", relative_path: "ABP-123" }, status: "ACCEPTED", issue_code: null, sync_run: { id: "sync1", status: "COMPLETED" } },
+        { request_id: "request1", directory: { step_index: 0, directory_id: "9007199254740993", name: "ABP-123", absolute_path: "/Archive/ABP-123" }, task: { task_id: "a", root_id: "20", root_path: "/Archive", relative_path: "ABP-123" }, status: "ACCEPTED", issue_code: null, sync_run: { id: "sync1", status: "COMPLETED", archived: true } },
         { request_id: "request2", directory: { step_index: 3, directory_id: "9007199254740994", name: "MUKD-586", absolute_path: "/Archive/MUKD-586" }, task: { task_id: "a", root_id: "20", root_path: "/Archive", relative_path: "MUKD-586" }, status: "PENDING", issue_code: "task_disabled", sync_run: null },
       ] } : { captured: false, next_step: null, items: [] } };
       if (path === "/api/v1/organizer/executions/exec1") return { json: current };
@@ -1368,7 +1365,8 @@ test("organizer KEEP execution confirms only selected items, persists cancel, re
   await sync.getByRole("button", { name: "刷新同步状态", exact: true }).click();
   await sync.getByText("同步已受理", { exact: true }).waitFor();
   await sync.getByText("任务停用，等待启用", { exact: true }).waitFor();
-  assert.equal(await sync.getByRole("link", { name: "同步已完成 · 查看同步运行" }).getAttribute("href"), "#/activity/runs?run_id=sync1");
+  await sync.getByText("同步已完成 · 同步任务已删除", {exact:true}).waitFor();
+  assert.equal(await sync.getByRole("link", { name: /查看同步运行/ }).count(), 0);
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
   for (const width of [390,1440]) {
     await page.setViewportSize({width,height:width===390?844:900});
@@ -1508,33 +1506,6 @@ test("organizer disposition keeps original steps visible and permanently removes
   assert.deepEqual(writes, ["/api/v1/organizer/rules/org1/plan"]);
 });
 
-test("retired task history paginates and hides every task write action", async (t) => {
-  const retiredTask = task("retired-a", "退役电影", {enabled: false, retired_at: "2026-12-07T00:00:00Z"});
-  const historyReads = [];
-  const page = await consolePage(t, {handle: (req) => {
-    const url=new URL(req.url()); const method=req.method();
-    if (url.pathname === "/api/v1/sync-tasks" && url.searchParams.get("retired") === "true") {
-      historyReads.push(url.searchParams.get("after"));
-      return {json: {items: url.searchParams.has("after") ? [task("retired-b", "退役剧集", {enabled:false,retired_at:retiredTask.retired_at})] : [retiredTask], next: url.searchParams.has("after") ? null : "retired-a"}};
-    }
-    if (url.pathname === "/api/v1/sync-tasks/retired-a" && method === "GET") return {json:retiredTask};
-  }});
-  await go(page,"tasks");
-  await page.getByRole("button",{name:"退役历史",exact:true}).click();
-  await page.getByText("退役电影",{exact:true}).waitFor();
-  assert.equal(await page.getByRole("button",{name:"首次扫描",exact:true}).count(),0);
-  assert.equal(await page.getByRole("button",{name:"增量",exact:true}).count(),0);
-  await page.getByRole("button",{name:"下一页",exact:true}).click();
-  await page.getByText("退役剧集",{exact:true}).waitFor();
-  await page.getByRole("button",{name:"第一页",exact:true}).click();
-  await page.getByText("退役电影",{exact:true}).click();
-  await page.getByText("同步目录已退役",{exact:true}).waitFor();
-  assert.equal(await page.getByRole("button",{name:"保存同步目录设置",exact:true}).count(),0);
-  assert.equal(await page.getByRole("button",{name:"增量",exact:true}).count(),0);
-  assert.ok(historyReads.includes("retired-a"));
-  await page.screenshot({path:new URL("../../target/web-console-review/lifecycle-retired-task.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});
-});
-
 test("retired rule history keeps execution access and disables editing planning and reactivation", async (t) => {
   const retiredRule={...organizerRule,config:organizerConfig,enabled:false,retired_at:"2026-12-07T00:00:00Z"};
   const page = await consolePage(t,{handle:(req) => {
@@ -1579,7 +1550,6 @@ test("explicit disposition submits the displayed revision and hash for both canc
 
 test("resource limits preserve decimals and drafts, publish versions and show bounded capacity on mobile", async (t) => {
   let policy = policySettings();
-  policy.effect.proxies = [{ node_id: "edge-a", applied: false }, { node_id: "edge-b", applied: true }];
   const writes = [];
   const resets = [];
   const page = await consolePage(t, { viewport: { width: 390, height: 844 }, handle: req => {
@@ -1598,13 +1568,10 @@ test("resource limits preserve decimals and drafts, publish versions and show bo
   } });
   await go(page, "settings/resources");
   await page.getByText("本机策略已生效", { exact: true }).waitFor();
-  await page.getByText("edge-a 待确认").waitFor();
-  assert.equal(await page.getByText("edge-b 已同步").isVisible(), false);
   const revision = page.getByText(/^修订 r/);
   assert.equal(await revision.isVisible(), false);
   await page.getByText("同步详情", { exact: true }).click();
   await revision.waitFor();
-  await page.getByText("edge-b 已同步").waitFor();
   await page.getByText("同步详情", { exact: true }).click();
   await page.locator("summary").filter({ hasText: "调整限流与并发" }).click();
   assert.equal(await page.getByRole("spinbutton").count(), 2);
@@ -2444,13 +2411,14 @@ test("NAS address settings persist the resolver IP with its revision", async t =
   const page = await consolePage(t, { handle(req) {
     if (new URL(req.url()).pathname !== "/api/v1/settings/nas") return;
     if (req.method() === "PUT") {
-      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", resolver_port: 10032, version: null });
+      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", resolver_port: 10032, resolver_sources:["192.168.1.12","172.18.0.0/24"], version: null });
       saved = { ip: "192.168.1.21", version: "new", base: "http://192.168.1.21:10032" };
     }
     return { json: saved };
   }});
   await go(page, "settings/nas");
   await page.getByLabel("NAS IP").fill("192.168.1.21");
+  await page.getByLabel(/允许内部取源/).fill("192.168.1.12\n172.18.0.0/24");
   await page.getByRole("button", { name: "保存 NAS 地址" }).click();
   await page.getByText("当前解析地址 http://192.168.1.21:10032").waitFor();
 });
@@ -2744,7 +2712,7 @@ test("port-only NAS changes require acknowledgement and preserve revision", asyn
   await dialog.getByRole("checkbox").check();
   await confirm.click();
   await page.getByText("NAS 地址已保存").waitFor();
-  assert.deepEqual(writes,[{ip:"192.168.1.20",version:"v1",resolver_port:39798,confirmed_videos:4}]);
+  assert.deepEqual(writes,[{ip:"192.168.1.20",version:"v1",resolver_port:39798,resolver_sources:[],confirmed_videos:4}]);
 });
 
 test("first playback uses only a ready bound server and links its own diagnostics", async t=>{
@@ -2765,14 +2733,6 @@ test("single zero-config media server satisfies strict checklist without CIDR", 
     "/api/v1/sync-tasks": [task("a", "家庭电影")],
   }});
   await page.getByText("http://192.168.1.10:8097", {exact: true}).waitFor();
-});
-
-test("second server warns about an occupied resolver host before saving", async t=>{
-  const page=await consolePage(t,{extra:{"/api/v1/media-servers":[server("old","客厅",{resolver_host:"192.168.1.10"})]}});
-  await go(page,"media/servers/new");
-  await page.locator("summary").filter({hasText:"内部解析隔离"}).click();
-  await page.getByLabel("内部解析 Host").fill("192.168.1.10");
-  await page.getByText(/内部解析 Host 已由「客厅」使用/).waitFor();
 });
 
 test("organizer write permission toggles directly in Web UI with confirmation", async t=>{
@@ -2837,7 +2797,7 @@ test("home refresh binds by server, preserves retry deadlines and scopes playbac
   await page.getByText("自动刷库 · 等待重试").waitFor();
   await page.getByText(/最早重试时间/).waitFor();
   assert.equal(await page.getByText("自动刷库 · 已受理").count(),0);
-  await page.getByText(/双服不要共用同一解析 Host/).waitFor();
+  await page.getByText(/多台服务器共用同一份白名单/).waitFor();
   assert.equal(await page.getByRole("link",{name:"查看同类失败"}).getAttribute("href"),"#/media/diagnostics?minutes=60&stage=scope&status=404&listener=internal");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
 });
@@ -3304,7 +3264,7 @@ test("stale NAS draft can be discarded without leaving settings", async (t) => {
   assert.equal(await ip.inputValue(),nas.ip);
 });
 
-test("server editor detects peer host conflicts and probes only an explicit draft key", async (t) => {
+test("server editor probes only an explicit draft key", async (t) => {
   const current = server("srv-1","主实例",{resolver_host:"one.local"});
   const other = server("srv-2","副实例",{resolver_host:"two.local"});
   const probes = [];
@@ -3317,13 +3277,6 @@ test("server editor detects peer host conflicts and probes only an explicit draf
     }
   }});
   await go(page,"media/servers/srv-1");
-  await page.locator("summary").filter({hasText:"内部解析隔离"}).click();
-  const host = page.getByLabel("内部解析 Host",{exact:true});
-  await host.fill("TWO.local");
-  const conflict = page.getByText(/内部解析 Host 已由「副实例」/);
-  await conflict.waitFor();
-  await host.fill("one.local");
-  await page.getByText(/内部解析 Host 已由/).waitFor({state:"hidden"});
   const probe = page.getByRole("button",{name:"测试连接并读取媒体库"});
   assert.equal(await probe.isDisabled(),true);
   await page.getByPlaceholder("留空沿用当前已加密密钥").fill("test-key");
@@ -3751,58 +3704,6 @@ test("webhook client credentials can be created with one-time token and revoked 
   assert.deepEqual(calls, [{ create: { name: "MoviePilot" } }, { revoke: "wc-1" }]);
 });
 
-test("proxy node grants can be created, edited, and rotated from Settings -> Nodes", async (t) => {
-  const grants = [];
-  const calls = [];
-  const page = await consolePage(t, {
-    viewport: { width: 390, height: 844 },
-    handle(req) {
-      const path = new URL(req.url()).pathname;
-      if (path === "/api/v1/proxy-grants" && req.method() === "GET") {
-        return { json: grants };
-      }
-      if (path === "/api/v1/proxy-grants" && req.method() === "POST") {
-        const body = req.postDataJSON();
-        calls.push({ create: body });
-        grants.push({ node_id: body.node_id, enabled: true, generation: 1, server_ids: body.server_ids });
-        return { status: 201, json: { node_id: body.node_id, generation: 1, token: "vane_proxy_initial01" } };
-      }
-      if (path === "/api/v1/proxy-grants/edge-hk-1" && req.method() === "PUT") {
-        const body = req.postDataJSON();
-        calls.push({ replace: body });
-        grants[0] = { node_id: "edge-hk-1", enabled: body.enabled, generation: body.generation + 1, server_ids: body.server_ids };
-        return { status: 204 };
-      }
-      if (path === "/api/v1/proxy-grants/edge-hk-1/rotate" && req.method() === "POST") {
-        const body = req.postDataJSON();
-        calls.push({ rotate: body });
-        grants[0].generation = body.generation + 1;
-        return { json: { node_id: "edge-hk-1", generation: grants[0].generation, token: "vane_proxy_rotated02" } };
-      }
-    },
-  });
-  await go(page, "settings/nodes");
-  await page.getByLabel("新代理节点 ID").fill("edge-hk-1");
-  await page.getByRole("checkbox", { name: "nas-emby" }).check();
-  await page.getByRole("button", { name: "创建节点授权" }).click();
-  await page.getByText("vane_proxy_initial01", { exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.getByRole("button", { name: "我已保存，关闭提示" }).click();
-  await page.getByRole("button", { name: "编辑授权" }).click();
-  await page.getByRole("switch", { name: "启用该代理节点授权" }).click();
-  await page.getByRole("button", { name: "保存授权" }).click();
-  await page.getByText("已停用", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "轮换令牌" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
-  await page.getByText("vane_proxy_rotated02", { exact: true }).waitFor();
-  assert.deepEqual(calls, [
-    { create: { node_id: "edge-hk-1", server_ids: ["srv-1"] } },
-    { replace: { generation: 1, enabled: false, server_ids: ["srv-1"] } },
-    { rotate: { generation: 2 } },
-  ]);
-});
-
 test("admin password change validates locally, rotates browser CSRF session, and shows reset CLI hint", async (t) => {
   const newCsrf = "b".repeat(64);
   const passwordCalls = [];
@@ -4031,8 +3932,8 @@ test("single zero-config server saves in strict setup wizard without CIDR or exp
   await page.waitForFunction(() => location.hash.startsWith("#/overview"));
   assert.equal(writes.length, 1);
   assert.equal(writes[0].listen_port, 10033);
-  assert.equal(writes[0].resolver_host, null);
-  assert.deepEqual(writes[0].resolver_allow_cidrs, []);
+  assert.equal(writes[0].resolver_host, undefined);
+  assert.deepEqual(writes[0].resolver_allow_cidrs, undefined);
 });
 
 test("NAS setup step returns to overview after saving and hides STRM migration when zero managed videos exist", async t => {
@@ -4128,7 +4029,7 @@ test("organizer editor enables merge_existing_folders for library-root SEASONS r
   assert.equal(savedPayloads[0].config.merge_existing_folders, true);
 });
 
-test("new media server prefills default path mapping and blocks empty mapping on save", async t => {
+test("new media server accepts empty mapping and uses global resolver settings", async t => {
   const writes = [];
   const page = await consolePage(t, {
     handle(req) {
@@ -4139,15 +4040,14 @@ test("new media server prefills default path mapping and blocks empty mapping on
     },
   });
   await go(page, "media/servers/new");
-  assert.equal(await page.getByLabel("媒体服务容器路径").inputValue(), "/media");
-  assert.equal(await page.getByLabel("Vane 本地路径").inputValue(), "/media");
+  await page.getByLabel(/访问域名/).fill("home.example");
   await page.getByLabel("服务器名称").fill("测试服");
   await page.getByLabel("上游地址").fill("http://192.168.1.30:8096");
   await page.getByLabel("API Key").fill("secret");
-  await page.getByRole("button", { name: "移除路径映射" }).click();
   await page.getByRole("button", { name: "保存服务器" }).first().click();
-  await page.getByText(/至少保留一条路径前缀映射/).waitFor();
-  assert.equal(writes.length, 0);
+  await page.waitForFunction(()=>location.hash.indexOf("srv-new")>=0);
+  assert.equal(writes.length,1);
+  assert.deepEqual(writes[0].path_prefix_map,[]);
 });
 
 test("scoped API keys can be created, shown once, and revoked under security settings", async t => {
@@ -4200,4 +4100,28 @@ test("playback guide on overview can be dismissed and re-expanded", async t => {
   await page.getByRole("button", { name: "重新展开向导" }).waitFor();
   await page.getByRole("button", { name: "重新展开向导" }).click();
   await page.getByText("http://192.168.1.10:10033", { exact: true }).waitFor();
+});
+
+test("task removal names the released root and only stops work after confirmation", async t => {
+  const source = task("a","电影");
+  source.summary.active_run = {id:"running",status:"RUNNING"};
+  const deletes = [];
+  const page = await consolePage(t, {handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname !== "/api/v1/sync-tasks/a") return;
+    if (req.method() !== "DELETE") return {json:source};
+    deletes.push(url.search);
+    return {status:204};
+  }});
+  await go(page, "tasks/a/settings");
+  const button = page.getByRole("button", {name:"停止并删除同步任务",exact:true});
+  await button.click();
+  const dialog = page.getByRole("dialog",{name:"确认操作"});
+  await dialog.getByText(source.local_root,{exact:false}).waitFor();
+  await dialog.getByRole("button",{name:"取消",exact:true}).click();
+  assert.deepEqual(deletes,[]);
+  await button.click();
+  await dialog.getByRole("button",{name:"确认",exact:true}).click();
+  await page.waitForURL("**/#/tasks");
+  assert.deepEqual(deletes,["?stop=true"]);
 });

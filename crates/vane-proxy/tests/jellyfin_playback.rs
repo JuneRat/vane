@@ -49,7 +49,6 @@ fn route(up: &MockServer, kind: ServerKind) -> vane_proxy::MediaServerRoute {
             port: None,
             upstream: up.uri(),
             scope: vec![task],
-            roots: vec![(task, "/media")],
             prefixes: vec![],
         },
         kind,

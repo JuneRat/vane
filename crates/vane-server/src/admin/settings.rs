@@ -54,6 +54,7 @@ pub(super) async fn reset(State(state): State<Arc<AdminState>>) -> ApiResult<Res
 #[serde(deny_unknown_fields)]
 pub(super) struct NasInput {
     confirmed_videos: Option<i64>,
+    resolver_sources: Option<Vec<String>>,
     resolver_port: Option<std::num::NonZeroU16>,
     #[serde(default)]
     ip: Option<String>,
@@ -76,7 +77,7 @@ pub(super) async fn get_nas(
     Ok(Json(serde_json::json!({
         "managed_videos":videos,
         "resolver_port":nas.map_or(default_port, |n| n.resolver_port),
-        "strict":state.app.cfg().resolver_isolation_mode==vane_core::config::ResolverIsolationMode::Strict,
+        "resolver_sources": nas.map(|n|n.sources.as_slice()).unwrap_or_default(),
         "proxy_port":state.app.cfg().proxy_listen.port(),
         "ip": nas.map(|n| n.host.as_str()),
         "host": nas.map(|n| n.host.as_str()),
@@ -128,10 +129,27 @@ pub(super) async fn put_nas(
     if history.len() > 32 || history.len() + startup.internal_base_aliases.len() + 2 > 128 {
         return Err(ApiError::bad_request("历史解析地址过多，请先检查旧 STRM"));
     }
+    let sources = match input.resolver_sources {
+        None => previous.map(|n| n.sources.clone()).unwrap_or_default(),
+        Some(values) if values.len() <= 64 => values
+            .into_iter()
+            .map(|v| {
+                let v = v.trim();
+                let normalized = match v.parse::<std::net::IpAddr>() {
+                    Ok(ip) => format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }),
+                    Err(_) => v.to_owned(),
+                };
+                vane_core::isolation::ResolverCidr::new(&normalized)
+                    .map_err(|_| ApiError::bad_request("请填写有效的 IP 或 CIDR"))
+            })
+            .collect::<ApiResult<Vec<_>>>()?,
+        _ => return Err(ApiError::bad_request("最多允许 64 个内部来源")),
+    };
     let raw = serde_json::to_string(&(
         &host,
         history.iter().map(|b| b.as_str()).collect::<Vec<_>>(),
         port,
+        sources,
     ))
     .map_err(|_| ApiError::internal("无法保存 NAS 地址"))?;
     if !settings::set_nas_address(&state.app.pool, input.version, (Uuid::new_v4(), raw)).await? {

@@ -2,7 +2,6 @@ import { OutputTargets } from "./OutputTargets";
 import { useState } from "react";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
-import { date } from "../../lib/format";
 import { useConsole, usePageAction } from "../../lib/console";
 import { useRoute, navigate, href } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -48,7 +47,6 @@ function TaskQuickActions({
   onQuickScan?: () => void;
 }) {
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
-  if (task.retired_at) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {onQuickScan && (
@@ -98,9 +96,6 @@ export function TasksPage() {
     creating = route.id === "new",
     section = route.section || "sync";
   const [statsTask, setStatsTask] = useState("");
-  const [showRetired, setShowRetired] = useState(false);
-  const [historyAfter, setHistoryAfter] = useState<string | null>(null);
-  const retired = usePollingQuery<{items: Task[]; next: string | null}>(call, !route.id && showRetired ? `/api/v1/sync-tasks?retired=true${historyAfter ? `&after=${historyAfter}` : ""}` : null, seconds);
   const [scanTask, setScanTask] = useState<Task | null>(null);
   const [scanDir, setScanDir] = useState("");
 
@@ -119,11 +114,11 @@ export function TasksPage() {
   const { act, revision } = usePageAction(query.reload);
   const task =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
-  const taskList = showRetired ? retired.data?.items : Array.isArray(query.data) ? query.data : undefined;
+  const taskList = Array.isArray(query.data) ? query.data : undefined;
 
   const groups = new Map<string, Task[]>();
   for (const item of taskList || []) {
-    const source = showRetired ? item.id : item.source_task_id || item.id;
+    const source = item.source_task_id || item.id;
     const group = groups.get(source) || [];
     if (item.id === source) group.unshift(item);
     else group.push(item);
@@ -132,12 +127,12 @@ export function TasksPage() {
 
   return (
     <div className="space-y-5">
-      {(query.error || retired.error) && (
+      {(query.error) && (
         <p
           role="alert"
           className="rounded-lg border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn"
         >
-          数据可能过期：{retired.error || query.error}
+          数据可能过期：{query.error}
         </p>
       )}
 
@@ -175,7 +170,7 @@ export function TasksPage() {
                       {task.name}
                     </h2>
                     <Badge tone={task.enabled ? "good" : "neutral"} dot>
-                      {task.retired_at ? "已退役" : task.enabled ? "已启用" : "已停用"}
+                      {task.enabled ? "已启用" : "已停用"}
                     </Badge>
                     {task.summary?.active_run && (
                       <Badge tone={runTones[task.summary.active_run.status]} dot>
@@ -194,15 +189,15 @@ export function TasksPage() {
               <TaskQuickActions task={task} call={call} act={act} />
             </div>
 
-            {!task.retired_at && route.query.get("created") === "binding" && section === "media" && task.summary?.server_count === "0" &&
+            {route.query.get("created") === "binding" && section === "media" && task.summary?.server_count === "0" &&
               <p role="alert" className="text-sm text-warn">同步目录已创建，绑定未保存。请在下方选择服务器并保存，无需重复创建。</p>}
-            {!task.retired_at && task.summary?.server_count === "0" && section !== "media" && (
+            {task.summary?.server_count === "0" && section !== "media" && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-xs text-warn" role="note">
-                <span>要使用直链播放和自动刷库，请先绑定媒体服务器。</span>
+                <span>如需自动刷库或预热，可绑定媒体服务器。</span>
                 <ButtonLink size="sm" href={href(`tasks/${task.id}/media`)}>前往绑定媒体库</ButtonLink>
               </div>
             )}
-            {!task.retired_at && !task.has_records && !task.summary?.active_run &&
+            {!task.has_records && !task.summary?.active_run &&
               Number(task.summary?.server_count) > 0 && section !== "sync" && (
                 <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>前往首次扫描</ButtonLink>
               )}
@@ -242,7 +237,7 @@ export function TasksPage() {
               onChange={(s) => navigate(`tasks/${task.id}/${s}`)}
             />
 
-            {task.retired_at ? (<div className="space-y-5"><Card title="同步目录已退役" description="保留文件登记、根绑定和播放映射。未完成工作与待核对证据仍保留，此任务不能重新启用。"><p className="text-xs text-muted">退役时间：{date(task.retired_at)}</p><ButtonLink variant="ghost" href={href("activity/runs", {task_id: task.id})}>查看运行历史</ButtonLink><ButtonLink variant="ghost" href={href("activity/files", {task_id: task.id})}>查看受管文件</ButtonLink></Card>{section === "media" && <MediaRefreshStatus key={task.id} taskId={task.id} call={call} seconds={seconds} />}</div>) : section === "settings" ? (
+            {section === "settings" ? (
               <div className="space-y-5">
                 <TaskEditor
                   key={task.id}
@@ -319,16 +314,16 @@ export function TasksPage() {
       ) : (
         <Card
           flush
-          title={showRetired ? "已退役同步目录" : taskList && `${groups.size} 个同步目录`}
+          title={taskList && `${groups.size} 个同步目录`}
           actions={
-            <div className="flex gap-2"><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setHistoryAfter(null);}}>{showRetired ? "当前同步目录" : "退役历史"}</Button>{!!taskList?.length && !showRetired && <Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建同步目录</Button>}</div>
+            <div className="flex gap-2">{!!taskList?.length && <Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建同步目录</Button>}</div>
           }
         >
           {taskList && taskList.length > 0 ? (
             <div className="divide-y divide-line">
               {Array.from(groups, ([source, outputs]) => (
                 <section key={source} aria-label={outputs[0].name} className="min-w-0">
-                  {!showRetired && <div className="flex flex-wrap items-center gap-2 bg-subtle/50 px-5 py-3 text-xs text-secondary">
+                  {<div className="flex flex-wrap items-center gap-2 bg-subtle/50 px-5 py-3 text-xs text-secondary">
                     <FolderSync size={15} className="text-accent"/>
                     <span className="min-w-0 wrap-anywhere">{accounts.data?.find(a => a.id === outputs[0].account_id)?.name || "网盘"} · {outputs[0].remote_root_path}</span>
                     <span className="ml-auto">{outputs.length} 个输出目录</span>
@@ -353,7 +348,7 @@ export function TasksPage() {
                               {t.name}
                             </a>
                             <Badge tone={t.enabled ? "good" : "neutral"} dot>
-                              {t.retired_at ? "已退役" : t.enabled ? "已启用" : "已停用"}
+                              {t.enabled ? "已启用" : "已停用"}
                             </Badge>
                             {t.summary?.active_run && (
                               <Badge tone={runTones[t.summary.active_run.status]} dot>
@@ -366,17 +361,16 @@ export function TasksPage() {
                           </div>
 
                           <div className="text-xs text-secondary wrap-anywhere">
-                            {showRetired && <span>{t.remote_root_path} → </span>}
                             {t.source_task_id ? "独立输出" : outputs.length > 1 ? "主输出" : "STRM 输出"} · <code>{t.local_root}</code>
                           </div>
                           <div className="flex flex-wrap items-center gap-2 text-xs">
                             {Number(t.summary?.server_count) > 1 && <Badge tone="info">共享目录</Badge>}
                             {t.summary?.bound_servers?.map(server => <a key={server.id} href={href(`media/servers/${server.id}`)} className="text-secondary wrap-anywhere">{server.name} · {server.server_kind}</a>)}
-                            {!t.retired_at && <a className="text-accent" href={href(`tasks/${t.id}/media`)}>输出与绑定</a>}
+                            {<a className="text-accent" href={href(`tasks/${t.id}/media`)}>输出与绑定</a>}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {!t.retired_at && t.summary?.server_count === "0" && (
+                            {t.summary?.server_count === "0" && (
                               <a href={href(`tasks/${t.id}/media`)} className="hover:no-underline">
                                 <Badge tone="warn" dot>未绑定服务器</Badge>
                               </a>
@@ -442,9 +436,9 @@ export function TasksPage() {
           ) : taskList ? (
             <EmptyState
               icon={FolderSync}
-              title={showRetired ? "此页没有退役同步目录" : "还没有同步目录"}
-              description={showRetired ? undefined : accounts.data?.length === 0 ? "先连接 115 网盘，再选择要同步的目录。" : "将网盘视频生成本地 STRM 文件，供 Emby 或 Jellyfin 读取。"}
-              action={!showRetired && (accounts.data?.length === 0 ?
+              title={"还没有同步目录"}
+              description={accounts.data?.length === 0 ? "先连接 115 网盘，再选择要同步的目录。" : "将网盘视频生成本地 STRM 文件，供 Emby 或 Jellyfin 读取。"}
+              action={(accounts.data?.length === 0 ?
                 <ButtonLink variant="primary" href={href("storage/sources", { add: "task" })}>添加网盘账号</ButtonLink> :
                 <Button onClick={() => navigate("tasks/new")}>
                   <Play size={13} />
@@ -454,10 +448,9 @@ export function TasksPage() {
             />
           ) : (
             <p className="px-4 py-8 text-center text-xs text-muted">
-              {(showRetired ? retired.error : query.error) ? "请刷新数据后重试。" : "正在读取同步目录…"}
+              {(query.error) ? "请刷新数据后重试。" : "正在读取同步目录…"}
             </p>
           )}
-          {showRetired && <div className="flex gap-2 px-4 pb-3"><Button variant="ghost" size="sm" disabled={!historyAfter} onClick={() => setHistoryAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!retired.data?.next} onClick={() => setHistoryAfter(retired.data!.next)}>下一页</Button></div>}
         </Card>
       )}
 

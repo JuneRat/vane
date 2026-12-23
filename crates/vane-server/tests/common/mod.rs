@@ -727,9 +727,8 @@ impl ManagedLookup for MockLookup {
         _driver: DriverKind,
         _user_id: &vane_core::ids::UserIdentity,
         play_key: &PlayKey,
-        allowed: Option<&[TaskId]>,
         _media_server_id: Option<vane_core::ids::MediaServerId>,
-    ) -> Result<Vec<ResolveHit>> {
+    ) -> Result<Vec<uuid::Uuid>> {
         self.calls.fetch_add(1, SeqCst);
         Ok(self
             .hits
@@ -737,8 +736,7 @@ impl ManagedLookup for MockLookup {
             .unwrap()
             .iter()
             .filter(|(k, _)| k == play_key.as_str())
-            .map(|(_, h)| h.clone())
-            .filter(|h| allowed.is_none_or(|a| a.iter().any(|t| t.as_uuid() == h.task_id)))
+            .map(|(_, h)| h.account_id)
             .collect())
     }
 }

@@ -338,7 +338,7 @@ impl LibraryRuntime {
             let current = vane_db::repos::sync_tasks::get(&self.pool, id)
                 .await?
                 .ok_or(AdapterError::TaskNotFound(id))?;
-            if current.retired_at().is_some() || current.local_root().as_str() != expected_root {
+            if current.local_root().as_str() != expected_root {
                 return Ok(OutputProbe::Changed);
             }
             let Some(expected_identity) =

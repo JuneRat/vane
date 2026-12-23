@@ -87,13 +87,12 @@ impl vane_library::retry::RetryStore for PgStore {
                 return Err(Error::Changed);
             }
         }
-        let generation: Option<(i64, bool)> = sqlx::query_as(
-            "SELECT library_generation,retired_at IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE",
-        )
-        .bind(task)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(unavailable)?;
+        let generation: Option<(i64, bool)> =
+            sqlx::query_as("SELECT library_generation,true FROM sync_tasks WHERE id=$1 FOR SHARE")
+                .bind(task)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(unavailable)?;
         if generation != Some((original.target().binding.generation, true)) {
             return Err(Error::Changed);
         }

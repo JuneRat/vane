@@ -861,7 +861,7 @@ pub(super) async fn execution_sync(
     };
     let mut items = Vec::with_capacity(requests.len());
     for request in requests {
-        let run = if request.sync_run_id.is_some() {
+        let run = if request.sync_run_id.is_some() && request.archived_result.is_none() {
             vane_db::repos::organizer_sync::bound_run(pool, &request.handoff).await?
         } else {
             None
@@ -870,7 +870,14 @@ pub(super) async fn execution_sync(
             .map(|run| -> ApiResult<Value> {
                 Ok(json!({"id":run.id,"status":run.status()?.as_str()}))
             })
-            .transpose()?;
+            .transpose()?
+            .or_else(|| {
+                request.archived_result.map(|status| {
+                    json!({
+                        "id": request.sync_run_id, "status": status.as_str(), "archived": true
+                    })
+                })
+            });
         use vane_library::Store;
         let request_id = Uuid::parse_str(&request.handoff.snapshot().request_id)
             .map_err(|_| ApiError::internal("invalid handoff identity"))?;

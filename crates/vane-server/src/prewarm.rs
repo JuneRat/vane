@@ -129,7 +129,14 @@ impl PrewarmEnvironment for Environment<'_> {
             info.sync_cooldown_until(),
             info.playback_cooldown_until(),
         );
-        if play_key.is_some_and(|key| self.0.proxy.playback().is_active(key)) {
+        if let Some(key) = play_key
+            && self.0.proxy.playback().is_active(&(
+                vane_db::repos::account_auth::required_identity(&self.0.pool, account)
+                    .await
+                    .map_err(|_| EnvironmentError)?,
+                key.clone(),
+            ))
+        {
             return Ok(ResourceState::Wait(Duration::from_secs(5)));
         }
         Ok(match self.0.governor.check_background(account) {

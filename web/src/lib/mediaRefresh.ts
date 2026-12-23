@@ -12,7 +12,6 @@ export const refreshStates: Record<MediaRefreshState, { label: string; tone: Ton
 };
 export const blockers: Record<MediaRefreshBlocker, string> = {
   recovery_held: "恢复保护尚未解除，自动刷新暂停。",
-  task_retired: "任务已退役，保留刷新记录并停止后续执行。",
   task_disabled: "任务已停用，启用后才能继续自动刷新。",
   server_disabled: "媒体实例已停用，启用后才能继续刷新。",
   invalid_configuration: "保存的媒体配置或库绑定无法验证，请检查配置。",

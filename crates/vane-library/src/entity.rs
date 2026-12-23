@@ -126,7 +126,6 @@ pub struct SyncTask {
     sync_options: crate::sync_options::SyncOptions,
     incremental_cron_expr: Option<Box<str>>,
     enabled: bool,
-    retired_at: Option<OffsetDateTime>,
 }
 
 /// Everything needed to rebuild a [`SyncTask`] from a database row.
@@ -246,17 +245,6 @@ impl SyncTask {
 
     /// Rebuild from stored values, enforcing every invariant.
     pub fn rehydrate(p: SyncTaskParams) -> Result<Self, LibraryInvariantError> {
-        Self::restore_lifecycle(p, None)
-    }
-
-    /// Retirement is separate from scheduling and cannot be restored as enabled.
-    pub fn restore_lifecycle(
-        p: SyncTaskParams,
-        retired_at: Option<OffsetDateTime>,
-    ) -> Result<Self, LibraryInvariantError> {
-        if retired_at.is_some() && p.enabled {
-            return Err(fail("retired task cannot be enabled"));
-        }
         check_name("sync task name", &p.name, 128)?;
         if p.soft_delete_scans == 0 {
             return Err(fail("soft_delete_scans must be >= 1"));
@@ -276,14 +264,7 @@ impl SyncTask {
             sync_options: p.sync_options,
             incremental_cron_expr,
             enabled: p.enabled,
-            retired_at,
         })
-    }
-
-    /// Permanent exit from normal work; ownership and recovery identity survive.
-    #[must_use]
-    pub fn retired_at(&self) -> Option<OffsetDateTime> {
-        self.retired_at
     }
 
     /// Primary key.
@@ -715,21 +696,6 @@ mod tests {
             incremental_cron_expr: None,
             enabled: true,
         };
-        let retired_at = OffsetDateTime::UNIX_EPOCH;
-        assert!(SyncTask::restore_lifecycle(base_params.clone(), Some(retired_at)).is_err());
-        let disabled = SyncTaskParams {
-            enabled: false,
-            ..base_params.clone()
-        };
-        assert!(
-            SyncTask::rehydrate(disabled.clone())
-                .unwrap()
-                .retired_at()
-                .is_none()
-        );
-        let retired = SyncTask::restore_lifecycle(disabled, Some(retired_at)).unwrap();
-        assert_eq!(retired.retired_at(), Some(retired_at));
-        assert!(!retired.enabled());
         let bad_scans = SyncTaskParams {
             soft_delete_scans: 0,
             ..base_params.clone()

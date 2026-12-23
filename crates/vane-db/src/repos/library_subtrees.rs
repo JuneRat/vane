@@ -72,7 +72,7 @@ async fn admit(tx: &mut Transaction<'_, Postgres>, request: Uuid) -> Result<Targ
     if !allowed {
         return Err(DbError::RecoveryHeld);
     }
-    let saved: Option<(serde_json::Value,)> = sqlx::query_as("SELECT q.target FROM library_requests q JOIN sync_tasks t ON t.id=q.task_id JOIN accounts a ON a.id=t.account_id WHERE q.id=$1 AND q.status='running' AND NOT q.cancel_requested AND t.enabled AND t.retired_at IS NULL AND a.status='ACTIVE' AND q.actions='reconcile' AND q.scope_kind='directory' FOR SHARE OF q,t,a")
+    let saved: Option<(serde_json::Value,)> = sqlx::query_as("SELECT q.target FROM library_requests q JOIN sync_tasks t ON t.id=q.task_id JOIN accounts a ON a.id=t.account_id WHERE q.id=$1 AND q.status='running' AND NOT q.cancel_requested AND t.enabled AND a.status='ACTIVE' AND q.actions='reconcile' AND q.scope_kind='directory' FOR SHARE OF q,t,a")
         .bind(request).fetch_optional(&mut **tx).await?;
     let target: Target =
         serde_json::from_value(saved.ok_or_else(invalid)?.0).map_err(|_| invalid())?;

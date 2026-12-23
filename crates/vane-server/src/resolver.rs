@@ -31,7 +31,7 @@ use vane_core::{
     enums::QuotaClass,
     ids::{AccountId, PlayKey},
 };
-use vane_db::rows::fail_closed_select;
+
 use vane_drivers::DriverRegistry;
 use vane_library_adapter::{Channel, domain_of};
 use vane_proxy::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
@@ -405,9 +405,6 @@ impl LinkResolver for DirectLinkResolver {
         &self,
         req: ResolveRequest<'_>,
     ) -> std::result::Result<ResolvedLink, ResolveError> {
-        if req.media_server_id.is_some() != req.allowed_tasks.is_some() {
-            return Err(ResolveError::NotFound);
-        }
         let (link, account, waited) = self.resolve_inner(req.clone()).await?;
         if !waited {
             // Immediate in-memory cache hit right after the initial
@@ -416,16 +413,9 @@ impl LinkResolver for DirectLinkResolver {
         }
         // Revalidate after waiting for the CDN/singleflight or gate lock.
         // Revocation during the wait must not release a fresh URL.
-        let tasks = collect_tasks(req.allowed_tasks);
         let hits = self
             .lookup
-            .resolve(
-                req.driver,
-                &req.user_id,
-                req.play_key,
-                req.allowed_tasks.map(|_| tasks.as_slice()),
-                req.media_server_id,
-            )
+            .resolve(req.driver, &req.user_id, req.play_key, req.media_server_id)
             .await
             .map_err(|_| ResolveError::Upstream("authorization lookup failed".into()))?;
         let current = self
@@ -437,11 +427,10 @@ impl LinkResolver for DirectLinkResolver {
         if current.status() != AccountStatus::Active || current.driver_kind() != req.driver {
             return Err(ResolveError::NotFound);
         }
-        match fail_closed_select(hits) {
-            vane_db::rows::ResolveOutcome::Single(hit) if hit.account_id == account.as_uuid() => {
-                Ok(link)
-            }
-            _ => Err(ResolveError::NotFound),
+        if hits == [account.as_uuid()] {
+            Ok(link)
+        } else {
+            Err(ResolveError::NotFound)
         }
     }
 }
@@ -451,36 +440,19 @@ impl DirectLinkResolver {
         &self,
         req: ResolveRequest<'_>,
     ) -> std::result::Result<(ResolvedLink, AccountId, bool), ResolveError> {
-        let tasks = collect_tasks(req.allowed_tasks);
-        let allowed = req.allowed_tasks.map(|_| tasks.as_slice());
         let hits = self
             .lookup
-            .resolve(
-                req.driver,
-                &req.user_id,
-                req.play_key,
-                allowed,
-                req.media_server_id,
-            )
+            .resolve(req.driver, &req.user_id, req.play_key, req.media_server_id)
             .await
             .map_err(|e| {
                 tracing::error!(error = %e, "playback lookup failed");
                 ResolveError::Upstream(e.to_string())
             })?;
-        let hit = match fail_closed_select(hits) {
-            vane_db::rows::ResolveOutcome::NotFound => return Err(ResolveError::NotFound),
-            vane_db::rows::ResolveOutcome::Ambiguous { accounts } => {
-                vane_core::metrics::resolver("ambiguous");
-                // Never guess by ordering: two accounts claim the same play key.
-                tracing::error!(
-                    ?accounts,
-                    "cross-account play_key collision: refusing to resolve"
-                );
-                return Err(ResolveError::Ambiguous { accounts });
-            }
-            vane_db::rows::ResolveOutcome::Single(h) => h,
+        let account = match hits.as_slice() {
+            [] => return Err(ResolveError::NotFound),
+            [id] => AccountId::from_uuid(*id),
+            _ => return Err(ResolveError::Ambiguous { accounts: hits }),
         };
-        let account: AccountId = AccountId::from_uuid(hit.account_id);
         let info = self
             .deps
             .directory
@@ -571,10 +543,4 @@ impl DirectLinkResolver {
         crate::capacity_timing::link_wait(wait);
         result.map(|link| (link, account, true))
     }
-}
-
-fn collect_tasks(
-    set: Option<&std::collections::HashSet<vane_core::ids::TaskId>>,
-) -> Vec<vane_core::ids::TaskId> {
-    set.map(|s| s.iter().copied().collect()).unwrap_or_default()
 }

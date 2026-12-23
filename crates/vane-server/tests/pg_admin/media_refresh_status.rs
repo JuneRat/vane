@@ -210,14 +210,14 @@ async fn refresh_status_reports_current_configuration_and_recovery_blockers_with
         assert!(item(&body, server)["next_attempt_at"].is_null());
         assert!(item(&body, server)["library_id"].is_null());
         assert!(!body.to_string().contains("secret"));
-        sqlx::query("UPDATE sync_tasks SET enabled=FALSE,retired_at=NOW() WHERE id=$1")
+        sqlx::query("UPDATE sync_tasks SET enabled=FALSE WHERE id=$1")
             .bind(task.as_uuid())
             .execute(&pool)
             .await
             .unwrap();
         assert_eq!(
             item(&view(&fx.app, task).await, server)["blocked_by"],
-            json!(["task_retired", "invalid_configuration"])
+            json!(["task_disabled", "invalid_configuration"])
         );
         media_servers::set_task_bindings(&pool, task, &[])
             .await

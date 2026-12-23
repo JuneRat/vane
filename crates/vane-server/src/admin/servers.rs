@@ -21,10 +21,6 @@ pub(super) struct MediaServerOut {
     pub(super) server_kind: String,
     pub(super) upstream_url: String,
     pub(super) route_host: Option<String>,
-    #[serde(default)]
-    pub(super) resolver_host: Option<String>,
-    #[serde(default)]
-    pub(super) resolver_allow_cidrs: Vec<String>,
     pub(super) listen_port: Option<u16>,
     pub(super) path_prefix_map: Vec<PrefixMapOut>,
     pub(super) enabled: bool,
@@ -53,14 +49,6 @@ pub(super) fn server_snapshot(row: MediaServerRow, bound: Vec<Uuid>) -> ApiResul
         server_kind: row.server_kind,
         upstream_url: row.upstream_url,
         route_host: row.route_host,
-        resolver_host: row.resolver_host,
-        resolver_allow_cidrs: serde_json::from_value::<Vec<vane_core::isolation::ResolverCidr>>(
-            row.resolver_allow_cidrs,
-        )
-        .map_err(|_| ApiError::internal("invalid resolver CIDRs"))?
-        .iter()
-        .map(ToString::to_string)
-        .collect(),
         listen_port: row.listen_port.and_then(|p| u16::try_from(p).ok()),
         path_prefix_map: map,
         enabled: row.enabled,
@@ -106,10 +94,6 @@ pub(super) struct MediaServerCreate {
     #[serde(default)]
     pub(super) route_host: Option<String>,
     #[serde(default)]
-    pub(super) resolver_host: Option<String>,
-    #[serde(default)]
-    pub(super) resolver_allow_cidrs: Vec<String>,
-    #[serde(default)]
     pub(super) listen_port: Option<u16>,
     #[serde(default)]
     pub(super) path_prefix_map: Vec<PrefixMapIn>,
@@ -119,17 +103,6 @@ pub(super) struct MediaServerCreate {
 
 pub(super) fn default_true() -> bool {
     true
-}
-
-pub(super) fn parse_resolver_cidrs(
-    raw: Vec<String>,
-) -> ApiResult<Vec<vane_core::isolation::ResolverCidr>> {
-    raw.iter()
-        .map(|value| {
-            vane_core::isolation::ResolverCidr::new(value)
-                .map_err(|e| ApiError::bad_request(e.to_string()))
-        })
-        .collect()
 }
 
 pub(super) fn parse_prefix_map(map: Vec<PrefixMapIn>) -> ApiResult<Vec<PathPrefixMapping>> {
@@ -164,8 +137,6 @@ pub(super) async fn servers_create(
         upstream_url: server.upstream_url().clone(),
         api_key: server.api_key().clone(),
         route_host: server.route_host().map(str::to_owned),
-        resolver_host: body.resolver_host,
-        resolver_allow_cidrs: parse_resolver_cidrs(body.resolver_allow_cidrs)?,
         listen_port: server.listen_port(),
         path_prefix_map: server.path_prefix_map().to_vec(),
         enabled: body.enabled,
@@ -329,9 +300,6 @@ pub(super) struct MediaServerPatch {
     #[serde(default, deserialize_with = "double_option")]
     pub(super) route_host: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
-    pub(super) resolver_host: Option<Option<String>>,
-    pub(super) resolver_allow_cidrs: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "double_option")]
     pub(super) listen_port: Option<Option<u16>>,
     pub(super) path_prefix_map: Option<Vec<PrefixMapIn>>,
     pub(super) enabled: Option<bool>,
@@ -367,13 +335,6 @@ pub(super) async fn server_patch(
         route_host: match body.route_host {
             Some(v) => v,
             None => current.route_host().map(str::to_owned),
-        },
-        resolver_host: body
-            .resolver_host
-            .unwrap_or_else(|| current.resolver_host().map(str::to_owned)),
-        resolver_allow_cidrs: match body.resolver_allow_cidrs {
-            Some(raw) => parse_resolver_cidrs(raw)?,
-            None => current.resolver_allow_cidrs().to_vec(),
         },
         listen_port: match body.listen_port {
             Some(v) => v,

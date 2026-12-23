@@ -62,7 +62,7 @@ impl Store for PgStore {
             .execute(&mut *tx)
             .await
             .map_err(unavailable)?;
-        let Some(task) = sqlx::query_as::<_, Task>("SELECT account_id,remote_root_id,remote_root_path,library_generation,incremental_schedule_generation,incremental_cron_expr FROM sync_tasks WHERE id=$1 AND enabled AND retired_at IS NULL AND incremental_cron_expr<>'' FOR SHARE")
+        let Some(task) = sqlx::query_as::<_, Task>("SELECT account_id,remote_root_id,remote_root_path,library_generation,incremental_schedule_generation,incremental_cron_expr FROM sync_tasks WHERE id=$1 AND enabled AND incremental_cron_expr<>'' FOR SHARE")
             .bind(task_id).fetch_optional(&mut *tx).await.map_err(unavailable)? else { return Ok(None); };
         let schedule = CronSchedule::parse(&task.incremental_cron_expr)?;
         let cursor = sqlx::query_as::<_, Cursor>(

@@ -168,7 +168,7 @@ export type OrganizerSyncPage = {
     task: { task_id: string; root_id: string; root_path: string; relative_path: string } | null;
     status: "PENDING" | "ACCEPTED" | "SKIPPED" | "NO_MATCH" | "NEEDS_REVIEW";
     issue_code: string | null;
-    sync_run: { id: string; status: string } | null;
+    sync_run: { id: string; status: string; archived?: boolean } | null;
     library_request?: { state: string; issue: string | null; cancel_requested: boolean } | null;
   }[];
 };

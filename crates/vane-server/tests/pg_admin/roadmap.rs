@@ -6,8 +6,8 @@ use vane_server::prewarm as worker;
 #[tokio::test]
 #[ignore]
 async fn playback_observation_is_admin_only_and_filters_removed_routes() {
-    use vane_core::{ids::MediaServerId, node::NodeId};
-    use vane_proxy::usage::{Action, Row};
+    use vane_core::ids::MediaServerId;
+    use vane_proxy::usage::Action;
     with_database(|pool| async move {
     let fx = fixture(&pool).await;
     let account = create_account(&fx.app, &format!("usage-{}", fx.tag)).await;
@@ -34,16 +34,6 @@ async fn playback_observation_is_admin_only_and_filters_removed_routes() {
         .proxy
         .usage()
         .record(server_id, Some(task), Action::Redirect);
-    fx.app.nodes.record_usage(
-        NodeId::new("edge-usage").unwrap(),
-        vec![Row {
-            server_id: server_id.to_string(),
-            task_id: Some(task.to_string()),
-            redirects: "9007199254740993".into(),
-            origins: "2".into(),
-            transcodes: "1".into(),
-        }],
-    );
     assert_eq!(
         admin_call(fx.app.clone(), "GET", "/api/v1/playback-stats", None, None)
             .await
@@ -65,8 +55,8 @@ async fn playback_observation_is_admin_only_and_filters_removed_routes() {
         .iter()
         .filter(|r| r["server_id"] == server_id.to_string())
         .collect();
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().any(|r| r["redirects"] == "9007199254740993"));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["redirects"],"1");
     assert!(!body.to_string().contains("never-show-me"));
     assert_eq!(
         admin_call(

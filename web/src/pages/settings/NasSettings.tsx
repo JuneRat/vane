@@ -6,11 +6,11 @@ import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
-import { Field, Input } from "../../components/ui/FormControls";
+import { Field, Input, Textarea } from "../../components/ui/FormControls";
 import { Button } from "../../components/ui/Button";
 import { Progress } from "../../components/ui/Progress";
 
-type Nas = { resolver_port?: number; managed_videos?: number; ip: string | null; host?: string | null; base: string; version: string | null };
+type Nas = { resolver_sources?: string[]; resolver_port?: number; managed_videos?: number; ip: string | null; host?: string | null; base: string; version: string | null };
 type TaskMigration = {
   task_id: string;
   task_name: string;
@@ -71,7 +71,7 @@ export function NasSettings() {
   const fromSetup = useRoute().query.get("from") === "setup";
   const { data, error, reload } = usePollingQuery<Nas>(call, endpoint);
   const { act, busy } = useAsyncAction(reload);
-  const [draft, setDraft] = useState<{ ip: string; port: string; version: string | null } | null>(null);
+  const [draft, setDraft] = useState<{ ip: string; port: string; sources: string; version: string | null } | null>(null);
   const [job, setJob] = useState<MigrationJob | null>(null);
 
   const hasManagedVideos = (data?.managed_videos ?? 0) > 0;
@@ -94,6 +94,8 @@ export function NasSettings() {
   const ip = draft?.ip ?? currentSavedHost ?? suggestion;
   const savedPort = data?.resolver_port ?? 10032;
   const port = draft?.port ?? String(savedPort);
+  const savedSources = (data?.resolver_sources ?? []).join("\n");
+  const sources = draft?.sources ?? savedSources;
   const stale = draft && draft.version !== data?.version;
 
   const activeJob = job && data && job.target_base === data.base ? job : null;
@@ -101,7 +103,7 @@ export function NasSettings() {
   const activeMigration = activeJob?.status === "completed" ? activeJob.report : null;
 
   const setHostDraft = (nextHost: string) =>
-    setDraft({ ip: nextHost, port, version: draft ? draft.version : data?.version ?? null });
+    setDraft({ ip: nextHost, port, sources, version: draft ? draft.version : data?.version ?? null });
 
   return <div className="space-y-5">
     <Card title="NAS 地址" description="填写 Jellyfin 或 Emby 能访问的 NAS 局域网 IPv4、Tailscale IP、IPv6 ULA，或同 Docker 网络服务名 / 内网主机名。保存后新生成的 STRM 会使用这个地址。">
@@ -111,8 +113,8 @@ export function NasSettings() {
         if (stale || !ip.trim()) return;
         void act(async () => {
           const count = data.managed_videos || 0;
-          if (count && !await confirmAction(`已有 ${count} 条受管视频记录。新地址仅用于后续生成的 STRM，旧地址不可达时已有影片可能无法播放。保存后可使用下方「受管 STRM 地址迁移」批量更新历史文件。`, {ackLabel:"我了解旧 STRM 不会自动更新，确认变更地址。"})) return "";
-          await call(endpoint, "PUT", { ip: ip.trim(), resolver_port: Number(port), version: data.version, ...(count ? {confirmed_videos:count} : {}) });
+          if ((ip.trim() !== currentSavedHost || Number(port) !== savedPort) && count && !await confirmAction(`已有 ${count} 条受管视频记录。新地址仅用于后续生成的 STRM，旧地址不可达时已有影片可能无法播放。保存后可使用下方「受管 STRM 地址迁移」批量更新历史文件。`, {ackLabel:"我了解旧 STRM 不会自动更新，确认变更地址。"})) return "";
+          await call(endpoint, "PUT", { ip: ip.trim(), resolver_port: Number(port), resolver_sources: sources.split(/[\s,]+/).filter(Boolean), version: data.version, ...(count ? {confirmed_videos:count} : {}) });
           setDraft(null);
           setJob(null);
           if (fromSetup) navigate("overview");
@@ -139,17 +141,25 @@ export function NasSettings() {
         <Field>
           <span>STRM 解析端口</span>
           <Input type="number" min={1} max={65535} required value={port} disabled={busy}
-            onChange={e => setDraft({ip, port: e.target.value, version: draft ? draft.version : data.version})} />
+            onChange={e => setDraft({ip, sources, port: e.target.value, version: draft ? draft.version : data.version})} />
         </Field>
         <p className="text-sm text-muted">默认复用管理端口 10032；若自定义了宿主映射（如 30032:10032）或单独启用了解析端口，请填实际宿主端口。保存不会修改 Docker 配置。</p>
         <p className="text-sm text-secondary wrap-anywhere">当前解析地址 {data.base}</p>
-        <p className="text-sm text-muted">已有 STRM 不会自动改写。修改地址后请核对媒体服务器的内部解析 Host，必要时使用下方批量迁移。</p>
+        <p className="text-sm text-muted">已有 STRM 不会自动改写。修改后请确认媒体服务器仍能访问旧地址，必要时使用下方批量迁移。</p>
+        <Field>
+          <span>允许内部取源的 IP 或 CIDR</span>
+          <Textarea className="font-mono text-sm" rows={3} value={sources} disabled={busy}
+            placeholder={"192.168.1.101\n192.168.1.102"}
+            onChange={e=>setDraft({ip, port, sources: e.target.value, version: draft ? draft.version : data.version})} />
+        </Field>
+        <p className="text-sm text-muted">每行一个，留空仅允许本机回环。填写 Vane 看到的媒体服务器直连地址。所有媒体服务器共用此列表，手机和电视无需添加。</p>
+        <p className="text-sm text-warn">获准设备知道 UID 和播放键后，可绕过媒体用户权限获取未同步文件的直链。添加网段或 NAT 出口会放行其后的所有设备。请勿公开管理口或 /p/。</p>
         {stale && <p role="alert">地址已更新，当前草稿无法直接保存。
           <Button type="button" variant="secondary" disabled={busy || !!error} onClick={() => setDraft(null)}>
             放弃草稿并使用最新地址
           </Button>
         </p>}
-        <Button type="submit" disabled={busy || !!stale || !ip.trim() || !port || (ip.trim() === currentSavedHost && Number(port) === savedPort)}>保存 NAS 地址</Button>
+        <Button type="submit" disabled={busy || !!stale || !ip.trim() || !port || (ip.trim() === currentSavedHost && Number(port) === savedPort && sources === savedSources)}>保存 NAS 地址</Button>
       </form>}
     </Card>
 

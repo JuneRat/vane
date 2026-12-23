@@ -1,4 +1,4 @@
-//! Retirement admission, rollback and bounded history in disposable databases.
+//! Removal admission, rollback and root reuse in disposable databases.
 use super::*;
 use serde_json::json;
 use uuid::Uuid;
@@ -33,222 +33,56 @@ async fn client(pool: &PgPool, task: TaskId) -> Uuid {
 }
 #[tokio::test]
 #[ignore]
-async fn retired_task_preserves_identity_cancels_work_and_rejects_force_and_new_clients() {
-    event_cases::with_event_database(|pool| async move {
-        let (fx, task, target) = task_fixture(&pool).await;
-        let caller = client(&pool, task).await;
-        let store = requests::PgStore(pool.clone());
-        let original = store.accept(caller, "original", &target).await.unwrap();
-        let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
-            .await
-            .unwrap();
-        let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncTask, task.as_uuid())
-            .await
-            .unwrap();
-        let url = format!("/api/v1/sync-tasks/{task}");
-        assert_eq!(
-            admin_call(fx.app.clone(), "DELETE", &url, Some(TOKEN), None)
-                .await
-                .0,
-            409
-        );
-        guard.unlock().await.unwrap();
-        assert_eq!(
-            admin_call(fx.app.clone(), "DELETE", &url, None, None)
-                .await
-                .0,
-            401
-        );
-        for _ in 0..2 {
-            assert_eq!(
-                admin_call(fx.app.clone(), "DELETE", &url, Some(TOKEN), None)
-                    .await
-                    .0,
-                204
-            );
-        }
-        let retired = sync_tasks::get(&pool, task).await.unwrap().unwrap();
-        let timestamp = retired.retired_at().unwrap();
-        assert!(!retired.enabled());
-        assert!(sync_tasks::list(&pool).await.unwrap().is_empty());
-        let mut tx = pool.begin().await.unwrap();
-        assert_eq!(
-            sync_tasks::list_in_tx(&mut tx).await.unwrap()[0].id(),
-            task,
-            "routing survives"
-        );
-        tx.rollback().await.unwrap();
-        assert!(
-            sync_tasks::local_roots(&pool)
-                .await
-                .unwrap()
-                .contains(&retired.local_root().as_str().to_owned())
-        );
-        assert!(
-            sync_runs::get(&pool, run.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .cancel_requested
-        );
-        assert!(store.get(original.id()).await.unwrap().unwrap().cancelled());
-        assert!(
-            !requests::client(&pool, caller)
-                .await
-                .unwrap()
-                .unwrap()
-                .enabled
-        );
-        assert_eq!(
-            store.accept(caller, "new", &target).await.unwrap_err(),
-            vane_library::Error::Changed
-        );
-        assert_eq!(
-            requests::create_client(
-                &pool,
-                Uuid::now_v7(),
-                task.as_uuid(),
-                "new",
-                &"b".repeat(64)
-            )
-            .await
-            .unwrap_err(),
-            vane_library::Error::Changed
-        );
-        for (method, path, body) in [
-            ("PATCH", url.clone(), json!({"enabled":true})),
-            (
-                "POST",
-                format!("{url}/run"),
-                json!({"mode":"FULL","directory":"/","force":true}),
-            ),
-        ] {
-            let (status, error) =
-                admin_call(fx.app.clone(), method, &path, Some(TOKEN), Some(body)).await;
-            assert_eq!(status, 409, "{error}");
-            assert_eq!(error["error"]["code"], "task_retired");
-        }
-        assert!(
-            sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
-                .await
-                .is_err()
-        );
-        assert!(
-            sqlx::query("UPDATE sync_tasks SET retired_at=NULL,enabled=true WHERE id=$1")
-                .bind(task.as_uuid())
-                .execute(&pool)
-                .await
-                .is_err()
-        );
-        vane_server::library::dispatch_for_test(&fx.app, original.id())
-            .await
-            .unwrap();
-        assert_eq!(
-            store.get(original.id()).await.unwrap().unwrap().state(),
-            State::Cancelled
-        );
-        sync_tasks::verify_lifecycle(&pool).await.unwrap();
-        assert_eq!(
-            sync_tasks::get(&pool, task)
-                .await
-                .unwrap()
-                .unwrap()
-                .retired_at(),
-            Some(timestamp)
-        );
-        let (_, page) = admin_call(
-            fx.app.clone(),
-            "GET",
-            "/api/v1/sync-tasks?retired=true",
-            Some(TOKEN),
-            None,
-        )
-        .await;
-        assert_eq!(page["items"][0]["id"], task.to_string());
-        assert!(page["next"].is_null());
-        fx.app.shutdown(Duration::from_secs(1)).await;
-    })
-    .await;
-}
-#[tokio::test]
-#[ignore]
-async fn task_retirement_rolls_back_all_flags_on_client_failure() {
+async fn removal_blocks_live_work_and_releases_root_without_touching_files() {
     event_cases::with_event_database(|pool|async move {
         let (fx,task,target)=task_fixture(&pool).await;
         let caller=client(&pool,task).await;
-        let original=requests::PgStore(pool.clone()).accept(caller,"original",&target).await.unwrap();
-        sqlx::raw_sql("CREATE FUNCTION refuse_retirement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture'; END $$; CREATE TRIGGER refuse_retirement BEFORE UPDATE ON library_clients FOR EACH ROW EXECUTE FUNCTION refuse_retirement();").execute(&pool).await.unwrap();
-        assert!(sync_tasks::retire(&pool,task).await.is_err());
-        assert!(sync_tasks::get(&pool,task).await.unwrap().unwrap().retired_at().is_none());
-        assert!(requests::client(&pool,caller).await.unwrap().unwrap().enabled);
-        assert!(!requests::PgStore(pool.clone()).get(original.id()).await.unwrap().unwrap().cancelled());
-        sqlx::query("DROP TRIGGER refuse_retirement ON library_clients").execute(&pool).await.unwrap();
-        assert!(sync_tasks::retire(&pool,task).await.unwrap());
+        let url=format!("/api/v1/sync-tasks/{task}");
+        let delete=||admin_call(fx.app.clone(),"DELETE",&url,Some(TOKEN),None);
+        let guard=PgAdvisoryLockGuard::acquire(&pool,LockDomain::SyncTask,task.as_uuid()).await.unwrap();
+        assert_eq!(delete().await.0,409);
+        guard.unlock().await.unwrap();
+        assert_eq!(admin_call(fx.app.clone(),"DELETE",&url,None,None).await.0,401);
+        let store=requests::PgStore(pool.clone());
+        store.accept(caller,"original",&target).await.unwrap();
+        assert_eq!(delete().await.0,409);
+        sqlx::query("UPDATE library_requests SET status='cancelled' WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        let file=format!("{}/library/sample.strm",fx.root());
+        std::fs::create_dir_all(format!("{}/library",fx.root())).unwrap();
+        std::fs::write(&file,b"untouched").unwrap();
+        let modified=std::fs::metadata(&file).unwrap().modified().unwrap();
+        sqlx::query("CREATE FUNCTION reject_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'rollback'; END $$").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TRIGGER reject_delete BEFORE DELETE ON sync_tasks FOR EACH ROW EXECUTE FUNCTION reject_delete()").execute(&pool).await.unwrap();
+        assert_ne!(delete().await.0,204);
+        assert!(sync_tasks::get(&pool,task).await.unwrap().is_some());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT enabled FROM library_clients WHERE id=$1").bind(caller).fetch_one(&pool).await.unwrap());
+        sqlx::query("DROP TRIGGER reject_delete ON sync_tasks").execute(&pool).await.unwrap();
+        let result=delete().await;assert_eq!(result.0,204,"{result:?}");
+        assert_eq!(delete().await.0,404);
+        assert!(store.accept(caller,"next",&target).await.is_err());
+        assert_eq!(std::fs::read(&file).unwrap(),b"untouched");
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(),modified);
+        assert!(sync_tasks::local_roots(&pool).await.unwrap().is_empty());
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
 #[tokio::test]
 #[ignore]
-async fn acceptance_racing_retirement_cannot_leave_uncancelled_work() {
+async fn removal_and_admission_cannot_both_succeed() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, target) = task_fixture(&pool).await;
         let caller = client(&pool, task).await;
-        let mut blocker = pool.begin().await.unwrap();
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(vane_db::lock::lock_key(
-                LockDomain::LibraryAdmission,
-                Uuid::nil(),
-            ))
-            .execute(&mut *blocker)
-            .await
-            .unwrap();
-        let accepting = tokio::spawn({
-            let pool = pool.clone();
-            let target = target.clone();
-            async move {
-                requests::PgStore(pool)
-                    .accept(caller, "race", &target)
-                    .await
-            }
-        });
-        let retiring = tokio::spawn({
-            let app = fx.app.clone();
-            async move {
-                admin_call(
-                    app,
-                    "DELETE",
-                    &format!("/api/v1/sync-tasks/{task}"),
-                    Some(TOKEN),
-                    None,
-                )
-                .await
-            }
-        });
-        tokio::time::sleep(Duration::from_millis(40)).await;
-        assert!(!accepting.is_finished());
-        assert!(!retiring.is_finished());
-        blocker.commit().await.unwrap();
-        let accepted = accepting.await.unwrap();
-        let (status, error) = retiring.await.unwrap();
-        assert_eq!(status, 204, "{error}");
-        match accepted {
-            Ok(request) => assert!(
-                requests::PgStore(pool.clone())
-                    .get(request.id())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .cancelled()
-            ),
-            Err(error) => assert_eq!(error, vane_library::Error::Changed),
-        }
-        assert!(
-            requests::PgStore(pool.clone())
-                .accept(caller, "after", &target)
-                .await
-                .is_err()
+        let url = format!("/api/v1/sync-tasks/{task}");
+        let store = requests::PgStore(pool.clone());
+        let (deleted, accepted) = tokio::join!(
+            admin_call(fx.app.clone(), "DELETE", &url, Some(TOKEN), None),
+            store.accept(caller, "race", &target)
         );
-        sync_tasks::verify_lifecycle(&pool).await.unwrap();
+        assert!(
+            matches!((deleted.0, accepted.is_ok()), (204, false) | (409, true)),
+            "{deleted:?}"
+        );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
@@ -490,27 +324,7 @@ async fn observation_archive_failure_rolls_back_marker_and_needs_review_stays_pr
 
 #[tokio::test]
 #[ignore]
-async fn retired_task_pages_have_exclusive_cursors_and_daily_list_stays_small() {
-    event_cases::with_event_database(|pool|async move {
-        let (fx,task,_)=task_fixture(&pool).await;
-        sqlx::query("INSERT INTO sync_tasks(id,name,account_id,remote_root_id,remote_root_path,local_root,delete_budget_config,soft_delete_scans,max_component_bytes,sync_options,enabled,retired_at)
-            SELECT gen_random_uuid(),'retired-'||i,t.account_id,(1000+i)::text,'/Retired/'||i,'/retired-fixture/'||i,t.delete_budget_config,t.soft_delete_scans,t.max_component_bytes,t.sync_options,false,now()
-            FROM sync_tasks t CROSS JOIN generate_series(1,102) i WHERE t.id=$1")
-            .bind(task.as_uuid()).execute(&pool).await.unwrap();
-        let (status,first)=admin_call(fx.app.clone(),"GET","/api/v1/sync-tasks?retired=true",Some(TOKEN),None).await;assert_eq!(status,200,"{first}");assert_eq!(first["items"].as_array().unwrap().len(),100);
-        let cursor=first["next"].as_str().unwrap();
-        assert_eq!(first["items"][99]["id"],cursor);
-        let (status,second)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/sync-tasks?retired=true&after={cursor}"),Some(TOKEN),None).await;assert_eq!(status,200,"{second}");assert_eq!(second["items"].as_array().unwrap().len(),2);assert!(second["next"].is_null());
-        assert!(second["items"].as_array().unwrap().iter().all(|row|row["id"].as_str().unwrap()>cursor));
-        let (_,daily)=admin_call(fx.app.clone(),"GET","/api/v1/sync-tasks",Some(TOKEN),None).await;assert_eq!(daily.as_array().unwrap().len(),1);assert_eq!(daily[0]["id"],task.to_string());
-        sync_tasks::verify_lifecycle(&pool).await.unwrap();
-        fx.app.shutdown(Duration::from_secs(1)).await;
-    }).await;
-}
-
-#[tokio::test]
-#[ignore]
-async fn physical_aliases_and_unverified_owners_block_registration_even_after_retirement() {
+async fn physical_aliases_and_unverified_owners_block_registration_until_removal() {
     use std::{fs, os::unix::fs::symlink};
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
@@ -576,8 +390,38 @@ async fn physical_aliases_and_unverified_owners_block_registration_even_after_re
                 .0,
             204
         );
-        assert_eq!(create(alternate, "104").await.0, 409);
+        assert_eq!(create(alternate, "104").await.0, 201);
         assert_eq!(create(format!("{root}/fresh"), "105").await.0, 201);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn stop_and_remove_settles_an_abandoned_run() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, _) = task_fixture(&pool).await;
+        sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+            .await
+            .unwrap();
+        let url = format!("/api/v1/sync-tasks/{task}");
+        assert_eq!(
+            admin_call(fx.app.clone(), "DELETE", &url, Some(TOKEN), None)
+                .await
+                .0,
+            409
+        );
+        let result = admin_call(
+            fx.app.clone(),
+            "DELETE",
+            &format!("{url}?stop=true"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(result.0, 204, "{result:?}");
+        assert!(sync_tasks::get(&pool, task).await.unwrap().is_none());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

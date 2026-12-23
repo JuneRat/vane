@@ -4,7 +4,6 @@ use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     fmt::{self, Write},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -21,9 +20,6 @@ mod messages;
 mod playback;
 
 pub const LOCAL_CAPACITY: usize = 2000;
-pub const REPORT_CAPACITY: usize = 200;
-const MAX_NODES: usize = 64;
-const REMOTE_TTL: Duration = Duration::from_secs(3600);
 const OMITTED: &str = "service event (unreviewed message omitted)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -121,16 +117,9 @@ pub struct Page {
     pub scope: &'static str,
 }
 
-struct Remote {
-    seen: Instant,
-    wall: OffsetDateTime,
-    items: Vec<Entry>,
-}
-
 pub struct LogStore {
     node: NodeId,
     local: Mutex<VecDeque<Entry>>,
-    remote: Mutex<BTreeMap<NodeId, Remote>>,
 }
 
 impl LogStore {
@@ -138,7 +127,6 @@ impl LogStore {
         Arc::new(Self {
             node,
             local: Mutex::new(VecDeque::new()),
-            remote: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -154,48 +142,7 @@ impl LogStore {
         rows.push_back(entry);
     }
 
-    /// A replacement snapshot: repeated reports do not duplicate events.
-    pub fn report(&self) -> Report {
-        let rows = self.local.lock().unwrap_or_else(|e| e.into_inner());
-        Report {
-            node_id: self.node.clone(),
-            items: rows.iter().rev().take(REPORT_CAPACITY).cloned().collect(),
-        }
-    }
-
-    pub fn receive(&self, report: Report) -> bool {
-        self.receive_at(report, Instant::now())
-    }
-
-    fn receive_at(&self, report: Report, now: Instant) -> bool {
-        let mut ids = HashSet::new();
-        if report.node_id == self.node
-            || report.items.len() > REPORT_CAPACITY
-            || report.items.iter().any(|e| !e.valid() || !ids.insert(e.id))
-        {
-            return false;
-        }
-        let mut nodes = self.remote.lock().unwrap_or_else(|e| e.into_inner());
-        nodes.retain(|_, r| now.saturating_duration_since(r.seen) < REMOTE_TTL);
-        if nodes.len() >= MAX_NODES && !nodes.contains_key(&report.node_id) {
-            return false;
-        }
-        nodes.insert(
-            report.node_id,
-            Remote {
-                seen: now,
-                wall: OffsetDateTime::now_utc(),
-                items: report.items,
-            },
-        );
-        true
-    }
-
     pub fn page(&self, query: &Query) -> Page {
-        self.page_at(query, Instant::now())
-    }
-
-    fn page_at(&self, query: &Query, now: Instant) -> Page {
         let needle = query.q.as_deref().unwrap_or("").to_lowercase();
         let matches = |node: &NodeId, entry: &Entry| {
             query.node_id.as_ref().is_none_or(|n| n == node)
@@ -221,35 +168,13 @@ impl LogStore {
                 entry: e.clone(),
             })
             .collect();
-        let mut sources = vec![Source {
+        let sources = vec![Source {
             node_id: self.node.clone(),
             local: true,
             stale: false,
             capacity: LOCAL_CAPACITY,
             last_report_at: None,
         }];
-        let mut nodes = self.remote.lock().unwrap_or_else(|e| e.into_inner());
-        nodes.retain(|_, r| now.saturating_duration_since(r.seen) < REMOTE_TTL);
-        for (node, remote) in nodes.iter() {
-            sources.push(Source {
-                node_id: node.clone(),
-                local: false,
-                stale: now.saturating_duration_since(remote.seen) >= Duration::from_secs(90),
-                capacity: REPORT_CAPACITY,
-                last_report_at: Some(remote.wall),
-            });
-            items.extend(
-                remote
-                    .items
-                    .iter()
-                    .filter(|e| matches(node, e))
-                    .map(|e| Item {
-                        node_id: node.clone(),
-                        entry: e.clone(),
-                    }),
-            );
-        }
-        drop(nodes);
         items.sort_unstable_by_key(|item| std::cmp::Reverse(item.entry.id));
         let limit = query.limit.unwrap_or(100).clamp(1, 200);
         let more = items.len() > limit;
@@ -267,20 +192,13 @@ impl LogStore {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Report {
-    pub node_id: NodeId,
-    pub items: Vec<Entry>,
-}
-
 /// Standalone read router shares the live admin credential without requiring a DB.
-pub fn router(store: Arc<LogStore>, token: crate::sidecar::TokenSource) -> axum::Router {
+pub fn router(store: Arc<LogStore>, token: crate::bearer::TokenSource) -> axum::Router {
     use axum::response::IntoResponse;
     router_with_authorization(
         store,
         Arc::new(move |req| {
-            if token().is_some_and(|value| crate::sidecar::bearer_matches(req, &value)) {
+            if token().is_some_and(|value| crate::bearer::bearer_matches(req, &value)) {
                 Ok(())
             } else {
                 Err(Box::new((axum::http::StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({"error":{"code":"unauthorized","message":"missing or invalid bearer token"}}))).into_response()))

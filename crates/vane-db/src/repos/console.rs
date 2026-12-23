@@ -21,11 +21,9 @@ pub async fn bindings(pool: &PgPool) -> Result<Vec<TaskMediaServerRow>> {
     )
 }
 pub async fn tasks(pool: &PgPool) -> Result<Vec<SyncTaskRow>> {
-    Ok(
-        sqlx::query_as("SELECT * FROM sync_tasks WHERE retired_at IS NULL ORDER BY name,id")
-            .fetch_all(pool)
-            .await?,
-    )
+    Ok(sqlx::query_as("SELECT * FROM sync_tasks ORDER BY name,id")
+        .fetch_all(pool)
+        .await?)
 }
 pub async fn pending(
     pool: &PgPool,
@@ -84,7 +82,7 @@ pub async fn task_summaries(
         'prewarm_automatic_pending',COALESCE(pwq.pending,0)::text)
     FROM sync_tasks t LEFT JOIN files f ON f.task_id=t.id LEFT JOIN pending p ON p.task_id=t.id LEFT JOIN bindings b ON b.task_id=t.id
     LEFT JOIN jobs j ON j.task_id=t.id LEFT JOIN task_prewarm pw ON pw.task_id=t.id LEFT JOIN prewarm_q pwq ON pwq.task_id=t.id
-    LEFT JOIN active a ON a.task_id=t.id WHERE (($1::uuid IS NULL AND t.retired_at IS NULL) OR t.id=$1)").bind(task).fetch_all(pool).await?;
+    LEFT JOIN active a ON a.task_id=t.id WHERE (($1::uuid IS NULL) OR t.id=$1)").bind(task).fetch_all(pool).await?;
     Ok(rows.into_iter().collect())
 }
 /// No credentials, path details, checkpoints or issue arrays enter the resident snapshot.
@@ -123,7 +121,7 @@ pub async fn recent_videos(pool: &PgPool) -> Result<Vec<serde_json::Value>> {
             'path',f.local_rel_path,'created_at',f.created_at)
          FROM media_files f JOIN sync_tasks t ON t.id=f.task_id
          WHERE f.file_category='VIDEO' AND f.status='ACTIVE' AND f.local_rel_path IS NOT NULL
-           AND t.retired_at IS NULL ORDER BY f.id DESC LIMIT 6",
+           ORDER BY f.id DESC LIMIT 6",
     )
     .fetch_all(pool)
     .await?)

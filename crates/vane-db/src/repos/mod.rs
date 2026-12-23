@@ -27,7 +27,6 @@ pub mod settings;
 pub mod library_cron;
 pub mod library_events;
 pub mod library_requests;
-pub mod proxy_grants;
 
 pub mod library_cleanup;
 pub mod library_observations;

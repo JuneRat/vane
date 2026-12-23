@@ -43,20 +43,8 @@ pub async fn admit(app: &App) -> Result<store::Status, Error> {
     drop(conn);
 
     let mut claimed = BTreeMap::new();
-    for owner in &registered {
-        if owner.retired
-            && let Some(identity) = owner.identity
-            && claimed.insert(identity, owner.id).is_some()
-        {
-            return Err(Error::DuplicateLocalRoot);
-        }
-    }
-
     let mut observed = Vec::new();
     for owner in registered {
-        if owner.retired && owner.identity.is_some() {
-            continue;
-        }
         let identity = app
             .engine
             .observe_root_identity(&owner.path)

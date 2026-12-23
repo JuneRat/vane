@@ -112,6 +112,12 @@ async fn capacity_core_worker() {
         .expect("only the capacity harness launches this worker");
     let c: Config = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
     let app = boot(&c).await;
+    let mut playback = Vec::new();
+    for addr in std::env::var("VANE_CAPACITY_LISTEN").unwrap().split(',') {
+        let listener = TcpListener::bind(addr).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        playback.push(serve(listener, app.proxy.proxy_router(port)).await);
+    }
     let admin = TcpListener::bind(&c.admin).await.unwrap();
     let admin_job = serve(
         admin,
@@ -182,6 +188,10 @@ async fn capacity_core_worker() {
     }
     if let Some(job) = scheduler {
         job.await.unwrap();
+    }
+    for listener in playback {
+        listener.abort();
+        let _ = listener.await;
     }
     admin_job.abort();
     control_job.abort();
@@ -299,17 +309,7 @@ async fn experiment(database: String) {
         Some(json!([{"media_server_id":server["id"],"library_id":"lib"}])),
     )
     .await;
-    let mut tokens = Vec::new();
-    for i in 0..4 {
-        let grant = api(
-            &app,
-            "POST",
-            "/api/v1/proxy-grants",
-            Some(json!({"node_id":format!("capacity-{i}"),"server_ids":[server["id"]]})),
-        )
-        .await;
-        tokens.push(grant["token"].as_str().unwrap().to_owned());
-    }
+    let ports = (0..4).map(|_| measure::unused_addr()).collect::<Vec<_>>();
     let rule=api(&app,"POST","/api/v1/organizer/rules",Some(json!({"name":"capacity Inbox","account_id":account.id().to_string(),"source_dir_id":"10","source_dir_path":"/Inbox","target_dir_id":"20","target_dir_path":"/Archive","config":{"cleanup_mode":"KEEP"}}))).await;
     c.rule = rule["id"].as_str().unwrap().into();
     let size: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())")
@@ -323,7 +323,7 @@ async fn experiment(database: String) {
     // This owned fixture file holds test-only credentials; never persisted in the report.
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let report = measure::run(&c, &config_path, &tokens, calls, seed_secs, size, videos).await;
+    let report = measure::run(&c, &config_path, &ports, calls, seed_secs, size, videos).await;
     let output = std::env::var("VANE_CAPACITY_REPORT").expect("VANE_CAPACITY_REPORT required");
     std::fs::write(&output, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     eprintln!("capacity: report written to {output}");

@@ -71,11 +71,6 @@ export type Policies = {
   effect: {
     core_applied: boolean;
     core_revision: string;
-    proxies: {
-      node_id: string;
-      applied: boolean;
-      last_seen_at: string | null;
-    }[];
   };
 };
 
@@ -162,19 +157,11 @@ export function PolicySyncBanner({
             <Badge tone={value.effect.core_applied ? "good" : "warn"} dot>
               {value.effect.core_applied ? "本机策略已生效" : "等待本机应用"}
             </Badge>
-            {value.effect.proxies.filter(node => !node.applied).map(node => (
-              <span key={node.node_id} className="wrap-anywhere text-warn">
-                {node.node_id} 待确认
-              </span>
-            ))}
             <details className="min-w-0 text-muted">
               <summary className="cursor-pointer py-2">同步详情</summary>
               <p className="font-mono wrap-anywhere">
                 修订 r{value.revision} · 本机 r{value.effect.core_revision}
               </p>
-              {value.effect.proxies.filter(node => node.applied).map(node => (
-                <p key={node.node_id} className="wrap-anywhere">{node.node_id} 已同步</p>
-              ))}
             </details>
           </>
         ) : (

@@ -82,7 +82,7 @@ impl Usage {
                 servers
                     .servers()
                     .iter()
-                    .any(|s| s.id == *id && task.is_none_or(|t| s.allowed_tasks.contains(&t)))
+                    .any(|s| s.id == *id && task.is_none_or(|t| s.bound_tasks.contains(&t)))
             });
     }
     pub fn prometheus(&self) -> String {

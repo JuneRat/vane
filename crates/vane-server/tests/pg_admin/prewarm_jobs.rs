@@ -63,8 +63,8 @@ async fn prewarm_jobs_preserve_disabled_targets_and_defer_cooling_accounts() {
         assert_eq!(store.candidates(16,&[]).await.unwrap().len(),16);
         assert!(store.next_target(tasks[0].0).await.unwrap().is_some(),"retained intent becomes eligible when the instance returns");
         assert!(inactive.received_requests().await.unwrap().is_empty());
-        for (task,_) in tasks {sync_tasks::delete(&pool,task).await.unwrap();}
-        sync_tasks::delete(&pool,base).await.unwrap();
+        for (task,_) in tasks {delete_fixture_row(&pool,task).await.unwrap();}
+        delete_fixture_row(&pool,base).await.unwrap();
     }).await;
 }
 
@@ -141,8 +141,8 @@ async fn prewarm_jobs_progress_other_tasks_recheck_pending_and_restore_cancelled
         assert_eq!(requests.iter().filter(|r|r.method=="POST").count(),1);
         assert_eq!(requests.iter().filter(|r|r.method=="GET").count(),2);
         assert_eq!(prewarm::get(&pool,base).await.unwrap().unwrap().state["offset"],3);
-        for task in tasks { sync_tasks::delete(&pool,task).await.unwrap(); }
-        sync_tasks::delete(&pool,base).await.unwrap();
+        for task in tasks { delete_fixture_row(&pool,task).await.unwrap(); }
+        delete_fixture_row(&pool,base).await.unwrap();
     }).await;
 }
 
@@ -170,6 +170,6 @@ async fn prewarm_service_rejects_probe_when_checkpoint_storage_fails() {
         assert!(record.next_run_at.unwrap()>time::OffsetDateTime::now_utc()+time::Duration::seconds(290));
         assert_eq!(up.received_requests().await.unwrap().len(),1);
         sqlx::query("DROP TRIGGER reject_probe_checkpoint ON task_prewarm").execute(&pool).await.unwrap();
-        sync_tasks::delete(&pool,task).await.unwrap();
+        delete_fixture_row(&pool,task).await.unwrap();
     }).await;
 }

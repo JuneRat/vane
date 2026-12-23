@@ -113,11 +113,8 @@ async fn fixture(reply: Reply, trust: bool) -> (std::net::SocketAddr, Tasks) {
         kind: ServerKind::Emby,
         upstream: UpstreamUrl::new(&format!("https://localhost:{upstream_port}")).unwrap(),
         route_host: Some("tls.media".to_owned()),
-        resolver_host: None,
-        resolver_allow_cidrs: Arc::from([]),
         listen_port: None,
-        allowed_tasks: Arc::new(HashSet::new()),
-        task_roots: Arc::from([]),
+        bound_tasks: Arc::new(HashSet::new()),
         path_prefix_map: Arc::from([]),
     };
     let mut state = ProxyState::new(
@@ -417,11 +414,8 @@ async fn stalled_media_lookups_fail_closed_without_leaking_query_credentials() {
         kind: ServerKind::Emby,
         upstream: UpstreamUrl::new(&up.uri()).unwrap(),
         route_host: Some("test.media".to_owned()),
-        resolver_host: None,
-        resolver_allow_cidrs: Arc::from([]),
         listen_port: None,
-        allowed_tasks: Arc::new(HashSet::from([TaskId::generate()])),
-        task_roots: Arc::from([]),
+        bound_tasks: Arc::new(HashSet::from([TaskId::generate()])),
         path_prefix_map: Arc::from([]),
     };
     let mut state =

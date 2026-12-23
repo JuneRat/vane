@@ -17,7 +17,6 @@ use thiserror::Error;
 
 use crate::{enums::LogLevel, ids::Ext, secret::SecretString, strm::InternalBase};
 
-pub use crate::isolation::ResolverIsolationMode;
 use crate::node::{NodeId, NodeRole};
 
 /// Environment variable names recognised by the loader.
@@ -29,7 +28,6 @@ pub const ENV_LOG_LEVEL: &str = "VANE_LOG_LEVEL";
 pub const ENV_PROXY_LISTEN: &str = "VANE_PROXY_LISTEN";
 pub const ENV_RESOLVER_LISTEN: &str = "VANE_RESOLVER_LISTEN";
 pub const ENV_ADMIN_LISTEN: &str = "VANE_ADMIN_LISTEN";
-pub const ENV_RESOLVER_ISOLATION_MODE: &str = "VANE_RESOLVER_ISOLATION_MODE";
 pub const ENV_TRUSTED_PROXY_HOPS: &str = "VANE_TRUSTED_PROXY_HOPS";
 pub const ENV_INTERNAL_BASE: &str = "VANE_INTERNAL_BASE";
 pub const ENV_INTERNAL_BASE_ALIASES: &str = "VANE_INTERNAL_BASE_ALIASES";
@@ -150,20 +148,6 @@ pub struct ConfigLayer {
     pub config_path: Option<PathBuf>,
     /// Controlled node identity.
     pub node_id: Option<String>,
-    /// Proxy operations listener (default loopback :19800).
-    pub metrics_listen: Option<SocketAddr>,
-    /// Enable the proxy operations listener (default true).
-    pub metrics_enabled: Option<bool>,
-    /// Independent proxy metrics bearer token.
-    #[serde(deserialize_with = "de_secret")]
-    pub metrics_token: Option<SecretString>,
-    /// Dedicated core/proxy protocol token; never the Admin token.
-    #[serde(deserialize_with = "de_secret")]
-    pub sidecar_token: Option<SecretString>,
-    /// Core control-plane HTTP(S) base for a stateless proxy.
-    pub core_url: Option<String>,
-    /// Snapshot poll interval (1–60 seconds).
-    pub sidecar_poll_secs: Option<u64>,
     /// Whether to bind the internal /p/ listener.
     pub resolver_enabled: Option<bool>,
     /// `VANE_DATABASE_URL` (redacted in `Debug`).
@@ -183,8 +167,6 @@ pub struct ConfigLayer {
     pub admin_listen: Option<SocketAddr>,
     /// Reverse-proxy hops in front of `:8097` whose `X-Forwarded-For` is trusted.
     pub trusted_proxy_hops: Option<u32>,
-    /// Fail-closed instance-scoped internal resolver; shared requires explicit opt-in.
-    pub resolver_isolation_mode: Option<ResolverIsolationMode>,
     /// Canonical base written into every `.strm`.
     pub internal_base: Option<String>,
     /// Historical bases still recognised when matching `PlaybackInfo` paths.
@@ -278,16 +260,6 @@ impl ConfigLayer {
         };
         Ok(Self {
             node_id: opt("VANE_NODE_ID"),
-            metrics_listen: opt("VANE_METRICS_LISTEN")
-                .map(|v| v.parse().map_err(|_| invalid("VANE_METRICS_LISTEN", &v)))
-                .transpose()?,
-            metrics_enabled: boolean("VANE_METRICS_ENABLED")?,
-            metrics_token: opt("VANE_METRICS_TOKEN").map(SecretString::new),
-            sidecar_token: opt("VANE_SIDECAR_TOKEN").map(SecretString::new),
-            core_url: opt("VANE_CORE_URL"),
-            sidecar_poll_secs: opt("VANE_SIDECAR_POLL_SECS")
-                .map(|v| v.parse().map_err(|_| invalid("VANE_SIDECAR_POLL_SECS", &v)))
-                .transpose()?,
             resolver_enabled: boolean("VANE_RESOLVER_ENABLED")?,
             config_path: opt(ENV_CONFIG).map(PathBuf::from),
             database_url: opt(ENV_DATABASE_URL).map(DatabaseUrl::new),
@@ -318,12 +290,6 @@ impl ConfigLayer {
                 .map(|v| {
                     v.parse::<u32>()
                         .map_err(|_| invalid(ENV_TRUSTED_PROXY_HOPS, &v))
-                })
-                .transpose()?,
-            resolver_isolation_mode: opt(ENV_RESOLVER_ISOLATION_MODE)
-                .map(|v| {
-                    v.parse()
-                        .map_err(|_| invalid(ENV_RESOLVER_ISOLATION_MODE, &v))
                 })
                 .transpose()?,
             internal_base: opt(ENV_INTERNAL_BASE),
@@ -392,12 +358,6 @@ impl ConfigLayer {
         }
         take!(
             node_id,
-            metrics_listen,
-            metrics_enabled,
-            metrics_token,
-            sidecar_token,
-            core_url,
-            sidecar_poll_secs,
             resolver_enabled,
             config_path,
             database_url,
@@ -408,7 +368,6 @@ impl ConfigLayer {
             resolver_listen,
             admin_listen,
             trusted_proxy_hops,
-            resolver_isolation_mode,
             internal_base,
             internal_base_aliases,
             video_extensions,
@@ -490,8 +449,6 @@ fn parse_bool(raw: &str) -> Option<bool> {
 pub struct StaticConfig {
     pub node_id: NodeId,
     pub role: NodeRole,
-    /// Dedicated core/proxy token; absence disables internal endpoints.
-    pub sidecar_token: Option<SecretString>,
     /// Bind the internal resolver (default true for all/core).
     pub resolver_enabled: bool,
     /// Config file that contributed TOML values, if any.
@@ -512,8 +469,8 @@ pub struct StaticConfig {
     pub admin_listen: SocketAddr,
     /// Trusted reverse-proxy hop count.
     pub trusted_proxy_hops: u32,
-    /// Internal resolver isolation, live-reloaded by SIGHUP.
-    pub resolver_isolation_mode: ResolverIsolationMode,
+    /// Global internal resolver origins from NAS settings.
+    pub resolver_sources: Vec<crate::isolation::ResolverCidr>,
     /// Canonical `.strm` base.
     pub internal_base: InternalBase,
     /// Historical bases still matched.
@@ -554,7 +511,6 @@ impl fmt::Display for StaticConfig {
             .field("proxy_listen", &self.proxy_listen)
             .field("resolver_listen", &self.resolver_listen)
             .field("admin_listen", &self.admin_listen)
-            .field("resolver_isolation_mode", &self.resolver_isolation_mode)
             .field("internal_base", &self.internal_base)
             .field("alert_webhook_url", &self.alert_webhook_url)
             .field("metrics_unauthenticated", &self.metrics_unauthenticated)
@@ -656,12 +612,6 @@ impl StaticConfig {
                 .to_ascii_lowercase(),
         )
         .map_err(|_| invalid("nfo_extension", "must match ^[a-z0-9]{1,8}$"))?;
-        let sidecar_token = layer
-            .sidecar_token
-            .filter(|s| !s.expose().trim().is_empty());
-        if sidecar_token.as_ref().is_some_and(|s| s == &admin_token) {
-            return Err(invalid("sidecar_token", "must differ from admin_token"));
-        }
         let alert_format = layer.alert_format.unwrap_or_default();
         let sync_runs_retention_days = layer.sync_runs_retention_days.unwrap_or(0);
         let sync_runs_retention_count = layer.sync_runs_retention_count.unwrap_or(0);
@@ -700,7 +650,6 @@ impl StaticConfig {
         Ok(Self {
             node_id: resolve_node_id(layer.node_id, role)?,
             role,
-            sidecar_token,
             resolver_enabled: layer
                 .resolver_enabled
                 .unwrap_or(layer.resolver_listen.is_some()),
@@ -719,9 +668,7 @@ impl StaticConfig {
                 .admin_listen
                 .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 10032))),
             trusted_proxy_hops: layer.trusted_proxy_hops.unwrap_or(0),
-            resolver_isolation_mode: layer
-                .resolver_isolation_mode
-                .unwrap_or(ResolverIsolationMode::Strict),
+            resolver_sources: Vec::new(),
             internal_base,
             internal_base_aliases,
             video_extensions: exts(
@@ -790,98 +737,6 @@ impl StaticConfig {
         std::iter::once(&self.internal_base)
             .chain(self.internal_base_aliases.iter())
             .collect()
-    }
-}
-
-/// Minimal bootstrap for the stateless proxy role; no database or netdisk keys.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProxyBootstrapConfig {
-    pub node_id: NodeId,
-    pub metrics_listen: Option<SocketAddr>,
-    pub metrics_token: Option<SecretString>,
-    pub metrics_unauthenticated: bool,
-    pub core_url: crate::entity::UpstreamUrl,
-    pub sidecar_token: SecretString,
-    pub proxy_listen: SocketAddr,
-    pub resolver_listen: Option<SocketAddr>,
-    pub sidecar_poll_secs: u64,
-    pub log_level: LogLevel,
-}
-impl ProxyBootstrapConfig {
-    pub fn load(cli: &ConfigLayer, env: &dyn EnvSource) -> Result<Self, ConfigError> {
-        Self::load_with(cli, env, DEFAULT_CONFIG_PATHS)
-    }
-    pub fn load_with(
-        cli: &ConfigLayer,
-        env: &dyn EnvSource,
-        paths: &[&str],
-    ) -> Result<Self, ConfigError> {
-        Self::resolve(ConfigLayer::load_merged(cli, env, paths)?.0)
-    }
-    pub fn resolve(layer: ConfigLayer) -> Result<Self, ConfigError> {
-        let core_url = crate::entity::UpstreamUrl::new(
-            &layer.core_url.ok_or(ConfigError::Missing("core_url"))?,
-        )
-        .map_err(|_| ConfigError::Invalid {
-            field: "core_url",
-            reason: "expected an HTTP(S) base without credentials, query or fragment".into(),
-        })?;
-        let sidecar_token = layer
-            .sidecar_token
-            .filter(|s| !s.expose().trim().is_empty())
-            .ok_or(ConfigError::Missing("sidecar_token"))?;
-        if layer
-            .admin_token
-            .as_ref()
-            .is_some_and(|s| s == &sidecar_token)
-        {
-            return Err(ConfigError::Invalid {
-                field: "sidecar_token",
-                reason: "must differ from admin_token".into(),
-            });
-        }
-        let sidecar_poll_secs = layer.sidecar_poll_secs.unwrap_or(5);
-        if !(1..=60).contains(&sidecar_poll_secs) {
-            return Err(ConfigError::Invalid {
-                field: "sidecar_poll_secs",
-                reason: "must be 1–60".into(),
-            });
-        }
-        let metrics_token = layer
-            .metrics_token
-            .or(layer.admin_token)
-            .filter(|s| !s.expose().trim().is_empty());
-        if metrics_token.as_ref().is_some_and(|s| s == &sidecar_token) {
-            return Err(ConfigError::Invalid {
-                field: "metrics_token",
-                reason: "must differ from sidecar_token".into(),
-            });
-        }
-        let enabled = layer
-            .resolver_enabled
-            .unwrap_or(layer.resolver_listen.is_some());
-        Ok(Self {
-            node_id: resolve_node_id(layer.node_id, NodeRole::Proxy)?,
-            metrics_listen: layer.metrics_enabled.unwrap_or(true).then(|| {
-                layer
-                    .metrics_listen
-                    .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 19800)))
-            }),
-            metrics_token,
-            metrics_unauthenticated: layer.metrics_unauthenticated.unwrap_or(false),
-            core_url,
-            sidecar_token,
-            proxy_listen: layer
-                .proxy_listen
-                .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 10033))),
-            resolver_listen: enabled.then(|| {
-                layer
-                    .resolver_listen
-                    .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 20000)))
-            }),
-            sidecar_poll_secs,
-            log_level: layer.log_level.unwrap_or_default(),
-        })
     }
 }
 
@@ -1010,102 +865,6 @@ mod tests {
             assert!(!format!("{err:?} {err}").contains("invalid-secret"));
         }
     }
-    #[test]
-    fn nodes_follow_role_defaults_and_metrics_never_reuse_sidecar_credentials() {
-        for role in [NodeRole::All, NodeRole::Core] {
-            let cfg = StaticConfig::load_with_for_role(
-                &ConfigLayer::default(),
-                &map(&required_env()),
-                &[],
-                role,
-            )
-            .unwrap();
-            assert_eq!(cfg.node_id, NodeId::for_role(role));
-            assert_eq!(cfg.role, role);
-        }
-        let env = map(&[
-            ("VANE_CORE_URL", "http://core"),
-            ("VANE_SIDECAR_TOKEN", "sidecar"),
-            ("VANE_NODE_ID", "env-node"),
-            ("VANE_METRICS_TOKEN", "metrics"),
-        ]);
-        let cfg = ProxyBootstrapConfig::load_with(
-            &ConfigLayer {
-                node_id: Some("cli-node".into()),
-                ..Default::default()
-            },
-            &env,
-            &[],
-        )
-        .unwrap();
-        assert_eq!(cfg.node_id.as_str(), "cli-node");
-        assert_eq!(
-            cfg.metrics_listen.unwrap(),
-            SocketAddr::from(([127, 0, 0, 1], 19800))
-        );
-        let mut layer = ConfigLayer::from_env(&env).unwrap();
-        layer.metrics_token = layer.sidecar_token.clone();
-        assert!(ProxyBootstrapConfig::resolve(layer).is_err());
-        let mut layer = ConfigLayer::from_env(&env).unwrap();
-        layer.node_id = Some("bad/node".into());
-        assert!(ProxyBootstrapConfig::resolve(layer).is_err());
-    }
-
-    #[test]
-    fn proxy_bootstrap_requires_only_dedicated_core_configuration() {
-        let cfg = ProxyBootstrapConfig::load_with(
-            &ConfigLayer::default(),
-            &map(&[
-                ("VANE_CORE_URL", "https://core.lan:19799"),
-                ("VANE_SIDECAR_TOKEN", "edge-secret"),
-            ]),
-            &[],
-        )
-        .unwrap();
-        assert_eq!(cfg.sidecar_poll_secs, 5);
-        assert_eq!(cfg.resolver_listen, None);
-        assert_eq!(cfg.proxy_listen.port(), 10033);
-        assert!(!format!("{cfg:?}").contains("edge-secret"));
-        for layer in [
-            ConfigLayer::default(),
-            ConfigLayer {
-                core_url: Some("http://core".into()),
-                ..Default::default()
-            },
-            ConfigLayer {
-                core_url: Some("http://user:secret@core".into()),
-                sidecar_token: Some(SecretString::new("edge")),
-                ..Default::default()
-            },
-            ConfigLayer {
-                core_url: Some("http://core".into()),
-                sidecar_token: Some(SecretString::new("edge")),
-                sidecar_poll_secs: Some(0),
-                ..Default::default()
-            },
-            ConfigLayer {
-                core_url: Some("http://core".into()),
-                sidecar_token: Some(SecretString::new("edge")),
-                admin_token: Some(SecretString::new("edge")),
-                ..Default::default()
-            },
-        ] {
-            let e = ProxyBootstrapConfig::resolve(layer).unwrap_err();
-            assert!(!e.to_string().contains("user:secret"));
-        }
-        let cfg = ProxyBootstrapConfig::resolve(ConfigLayer {
-            core_url: Some("http://core".into()),
-            sidecar_token: Some(SecretString::new("edge")),
-            resolver_enabled: Some(true),
-            ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(cfg.resolver_listen.unwrap().port(), 20000);
-        let mut layer = ConfigLayer::from_env(&map(&required_env())).unwrap();
-        layer.sidecar_token = layer.admin_token.clone();
-        assert!(StaticConfig::resolve(layer, None).is_err());
-    }
-
     fn map(pairs: &[(&'static str, &str)]) -> impl EnvSource {
         struct M(std::collections::HashMap<String, String>);
         impl EnvSource for M {
@@ -1126,38 +885,6 @@ mod tests {
             (ENV_ADMIN_TOKEN, "admin-token"),
             (ENV_INTERNAL_BASE, "http://vane.lan:19798"),
         ]
-    }
-
-    #[test]
-    fn resolver_isolation_defaults_and_strict_precedence_refuse_invalid_values() {
-        let mut values = required_env();
-        let cfg = StaticConfig::load_with(&ConfigLayer::default(), &map(&values), &[]).unwrap();
-        assert_eq!(cfg.resolver_isolation_mode, ResolverIsolationMode::Strict);
-        values.push((ENV_RESOLVER_ISOLATION_MODE, "strict"));
-        assert_eq!(
-            StaticConfig::load_with(&ConfigLayer::default(), &map(&values), &[])
-                .unwrap()
-                .resolver_isolation_mode,
-            ResolverIsolationMode::Strict
-        );
-        let cli = ConfigLayer {
-            resolver_isolation_mode: Some(ResolverIsolationMode::Shared),
-            ..Default::default()
-        };
-        assert_eq!(
-            StaticConfig::load_with(&cli, &map(&values), &[])
-                .unwrap()
-                .resolver_isolation_mode,
-            ResolverIsolationMode::Shared
-        );
-        assert!(ConfigLayer::from_env(&map(&[(ENV_RESOLVER_ISOLATION_MODE, "strcit")])).is_err());
-        assert!(toml::from_str::<ConfigLayer>("resolver_isolation_mode = 'strcit'").is_err());
-        assert_eq!(
-            toml::from_str::<ConfigLayer>("resolver_isolation_mode = 'strict'")
-                .unwrap()
-                .resolver_isolation_mode,
-            Some(ResolverIsolationMode::Strict)
-        );
     }
 
     #[test]

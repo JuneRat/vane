@@ -1161,7 +1161,7 @@ async fn task_delete_cascades_pending_deletes_still_referencing_runs() {
 
     // `pending_deletes.sync_run_id` is ON DELETE RESTRICT, but the task-level
     // cascade removes the proposals in the same statement, so deletion succeeds.
-    assert!(sync_tasks::delete(&pool, t.id()).await.unwrap());
+    assert!(delete_fixture_row(&pool, t.id()).await.unwrap());
     assert!(
         pending_deletes::list_pending(&pool, t.id())
             .await
@@ -1770,7 +1770,7 @@ async fn sync_runs_sequence_page_checkpoint_and_reconciliation() {
         media_files::count_by_status(&pool, t.id()).await.unwrap(),
         vec![(FileStatus::Active.as_str().to_owned(), 1)]
     );
-    assert!(sync_tasks::delete(&pool, t.id()).await.unwrap());
+    assert!(delete_fixture_row(&pool, t.id()).await.unwrap());
     assert!(
         media_files::get(&pool, f.id()).await.unwrap().is_none(),
         "media_files cascade with the task"
@@ -2189,45 +2189,9 @@ async fn operator_alerts_lease_cool_down_and_recheck_current_conditions() {
 
 #[tokio::test]
 #[ignore]
-async fn resolver_isolation_columns_roundtrip_uniqueness_and_checked_rehydration() {
+async fn single_process_schema_has_no_node_grants_or_task_retirement() {
     let Some(pool) = pool().await else { return };
-    let key = key();
-    let original = server(&pool, &key).await;
-    let mut row = media_servers::get(&pool, original.id())
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(row.resolver_host.is_none());
-    assert_eq!(row.resolver_allow_cidrs, serde_json::json!([]));
-    let host = format!("resolver-{}.internal", tag());
-    row.resolver_host = Some(host.to_ascii_uppercase());
-    row.resolver_allow_cidrs = serde_json::json!(["::ffff:10.2.0.7/120", "2001:db8::7/64"]);
-    let domain = row.into_domain(&key).unwrap();
-    media_servers::update(&pool, &domain, &key).await.unwrap();
-    let row = media_servers::get(&pool, original.id())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.resolver_host.as_deref(), Some(host.as_str()));
-    assert_eq!(
-        row.resolver_allow_cidrs,
-        serde_json::json!(["10.2.0.0/24", "2001:db8::/64"])
-    );
-    let other = server(&pool, &key).await;
-    let mut duplicate = media_servers::get(&pool, other.id())
-        .await
-        .unwrap()
-        .unwrap();
-    duplicate.resolver_host = Some(host);
-    assert!(matches!(
-        media_servers::update(&pool, &duplicate.into_domain(&key).unwrap(), &key).await,
-        Err(DbError::UniqueViolation(_))
-    ));
-    let mut invalid = row.clone();
-    invalid.resolver_allow_cidrs = serde_json::json!(["10.2.0.7/33"]);
-    assert!(invalid.into_domain(&key).is_err());
-    media_servers::delete(&pool, original.id()).await.unwrap();
-    media_servers::delete(&pool, other.id()).await.unwrap();
+    assert!(sqlx::query_scalar::<_,bool>("SELECT to_regclass('public.proxy_grants') IS NULL AND NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND ((table_name='sync_tasks' AND column_name='retired_at') OR (table_name='media_servers' AND column_name IN ('resolver_host','resolver_allow_cidrs'))))").fetch_one(&pool).await.unwrap());
 }
 
 #[tokio::test]
@@ -2282,7 +2246,7 @@ async fn progress_skips_busy_audit_rows_and_cannot_change_cancellation_or_checkp
     assert!(row.cancel_requested);
     assert_eq!(row.status, "RUNNING");
     assert!(row.finished_at.is_none());
-    sync_tasks::delete(&pool, task.id()).await.unwrap();
+    delete_fixture_row(&pool, task.id()).await.unwrap();
     accounts::delete(&pool, account.id()).await.unwrap();
 }
 
@@ -2324,7 +2288,7 @@ async fn current_baseline_and_schema_rejection_preserve_current_rows() {
         vane_db::verify_schema(&pool).await.unwrap();
         let account = account(&pool, &key()).await;
         let before = accounts::get(&pool, account.id()).await.unwrap().unwrap();
-        sqlx::query("UPDATE _sqlx_migrations SET version=2026121201 WHERE version=2026122301")
+        sqlx::query("UPDATE _sqlx_migrations SET version=2026121201 WHERE version=2026122302")
             .execute(&pool)
             .await
             .unwrap();
@@ -2472,4 +2436,16 @@ async fn reject_foreign_or_dirty_database_without_initializing_or_repairing_hist
         })
         .await;
     }
+}
+
+async fn delete_fixture_row(
+    pool: &PgPool,
+    task: vane_core::ids::TaskId,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query("DELETE FROM sync_tasks WHERE id = $1")
+        .bind(task.as_uuid())
+        .execute(pool)
+        .await?
+        .rows_affected()
+        == 1)
 }

@@ -43,7 +43,7 @@ impl RefreshState {
 #[serde(rename_all = "snake_case")]
 pub enum RefreshBlocker {
     RecoveryHeld,
-    TaskRetired,
+
     TaskDisabled,
     ServerDisabled,
     InvalidConfiguration,

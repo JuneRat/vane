@@ -42,8 +42,6 @@ mod organizer_naming_cases;
 mod policy_cases;
 #[path = "pg_admin/prewarm.rs"]
 mod prewarm_cases;
-#[path = "pg_admin/proxy_grants.rs"]
-mod proxy_grant_cases;
 #[path = "pg_admin/recovery.rs"]
 mod recovery_cases;
 #[path = "pg_admin/roadmap.rs"]
@@ -432,7 +430,7 @@ async fn delete_manual_fixture_task(pool: &PgPool, task: TaskId) {
         .execute(pool)
         .await
         .unwrap();
-    sync_tasks::delete(pool, task).await.unwrap();
+    delete_fixture_row(pool, task).await.unwrap();
 }
 /// Trigger a run, tolerating the short window where the previous run has
 /// completed but not yet released the task lock.
@@ -465,7 +463,6 @@ async fn admin_api_requires_bearer_except_healthz() {
         ("GET", "/api/v1/media-servers"),
         ("GET", "/api/v1/sync-runs"),
         ("GET", "/api/v1/pending-deletes"),
-        ("GET", "/api/v1/nodes"),
     ] {
         let (status, _) = admin_call(Arc::clone(app), method, uri, None, None).await;
         assert_eq!(status, 401, "{method} {uri} without token");
@@ -482,13 +479,9 @@ async fn admin_api_requires_bearer_except_healthz() {
     .await;
     assert_eq!(status, 200, "{body}");
     // Accounts are created only by the OAuth flow.
-    let node_id = vane_core::node::NodeId::new("edge-admin-test").unwrap();
-    app.nodes.record(node_id, "\"fixture-etag\"".into());
-    let (status, nodes) = admin_call(app.clone(), "GET", "/api/v1/nodes", Some(TOKEN), None).await;
-    assert_eq!(status, 200);
-    assert_eq!(nodes[0]["node_id"], "edge-admin-test");
-    assert_eq!(nodes[0]["snapshot_etag"], "\"fixture-etag\"");
-    assert!(nodes[0]["last_seen_at"].as_str().is_some());
+    for path in ["/api/v1/nodes","/api/v1/proxy-grants","/internal/v1/proxy/snapshot"] {
+        assert_eq!(admin_call(app.clone(),"GET",path,Some(TOKEN),None).await.0,404);
+    }
     let (status, body) = admin_call(
         Arc::clone(app),
         "POST",
@@ -1035,7 +1028,7 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         )
         .await;
         assert_eq!(status, 409);
-        // Retirement keeps the task identity and root ownership.
+        // Deletion releases both the task identity and the local root.
         let (status, _) = admin_call(
             Arc::clone(app),
             "DELETE",
@@ -1053,13 +1046,10 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
             None,
         )
         .await;
-        assert_eq!(status, 200, "{retired}");
-        assert_eq!(retired["enabled"], false);
-        assert!(retired["retired_at"].is_string(), "{retired}");
-        assert_eq!(retired["local_root"], format!("{root}/b2"));
-        assert_eq!(retired["remote_root_path"], "/media/movies");
+        assert_eq!(status, 404, "{retired}");
+
         let (status, b) = create(format!("{root}/b2"), "/media/movies".to_owned(), account2).await;
-        assert_eq!(status, 409, "{b}");
+        assert_eq!(status, 201, "{b}");
         let (status, _) = admin_call(
             Arc::clone(app),
             "DELETE",
@@ -1382,7 +1372,7 @@ async fn run_history_filters_and_cursor_survive_new_runs_and_timestamp_ties() {
         }
         let (status, _) = admin_call(Arc::clone(app), "GET", &query, None, None).await;
         assert_eq!(status, 401);
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_fixture_row(&pool, task).await.unwrap();
         accounts::delete(&pool, account).await.unwrap();
     })
     .await;
@@ -1601,25 +1591,6 @@ async fn sighup_reload_swaps_proxy_policy_engine_policy_and_admin_token() {
         let app = bootstrap_app(env.clone(), open115, storage).await;
         assert_eq!(app.proxy.cfg().internal_bases.len(), 1);
         assert_eq!(app.engine.policy().internal_base_aliases.len(), 0);
-        env.set("VANE_RESOLVER_ISOLATION_MODE", "strict");
-        app.reload_config().unwrap();
-        assert_eq!(
-            app.proxy.cfg().resolver_isolation_mode,
-            vane_core::config::ResolverIsolationMode::Strict
-        );
-        env.set("VANE_RESOLVER_ISOLATION_MODE", "strcit");
-        assert!(app.reload_config().is_err());
-        assert_eq!(
-            app.proxy.cfg().resolver_isolation_mode,
-            vane_core::config::ResolverIsolationMode::Strict
-        );
-        env.set("VANE_RESOLVER_ISOLATION_MODE", "shared");
-        app.reload_config().unwrap();
-        assert_eq!(
-            app.proxy.cfg().resolver_isolation_mode,
-            vane_core::config::ResolverIsolationMode::Shared
-        );
-
         assert_eq!(
             admin_call(app.clone(), "GET", "/metrics", None, None)
                 .await
@@ -2267,59 +2238,6 @@ async fn media_servers_crud_bindings_and_routing_table_reload() {
     .await;
     assert_eq!(status, 201, "{server}");
     let server_id = server["id"].as_str().unwrap().to_owned();
-    assert!(server["resolver_host"].is_null());
-    assert_eq!(server["resolver_allow_cidrs"], serde_json::json!([]));
-    let resolver_host = format!("resolver-{}.internal", fx.tag);
-    let endpoint = format!("/api/v1/media-servers/{server_id}");
-    let (status, configured) = admin_call(
-        app.clone(),
-        "PATCH",
-        &endpoint,
-        Some(TOKEN),
-        Some(serde_json::json!({
-            "resolver_host": resolver_host.to_ascii_uppercase(),
-            "resolver_allow_cidrs": ["::ffff:172.20.0.10/128", "2001:db8::42/64"]
-        })),
-    )
-    .await;
-    assert_eq!(status, 200, "{configured}");
-    assert_eq!(configured["resolver_host"], resolver_host);
-    assert_eq!(
-        configured["resolver_allow_cidrs"],
-        serde_json::json!(["172.20.0.10/32", "2001:db8::/64"])
-    );
-    assert!(
-        app.proxy.servers().servers()[0].resolver_allow_cidrs[0]
-            .contains("::ffff:172.20.0.10".parse().unwrap())
-    );
-    for bad in [
-        serde_json::json!({"resolver_allow_cidrs":["172.20.0.10/33"]}),
-        serde_json::json!({"resolver_host":"host:19798"}),
-    ] {
-        assert_eq!(
-            admin_call(app.clone(), "PATCH", &endpoint, Some(TOKEN), Some(bad))
-                .await
-                .0,
-            400
-        );
-    }
-    let (status, _) = admin_call(app.clone(), "POST", "/api/v1/media-servers", Some(TOKEN), Some(serde_json::json!({
-        "name": format!("resolver-duplicate-{}",fx.tag), "server_kind":"EMBY", "upstream_url":"http://emby:8096", "api_key":"test-only",
-        "route_host": format!("other-{}.internal",fx.tag), "resolver_host":resolver_host.to_ascii_uppercase()
-    }))).await;
-    assert_eq!(status, 409, "normalized resolver host must be unique");
-    let (status, cleared) = admin_call(
-        app.clone(),
-        "PATCH",
-        &endpoint,
-        Some(TOKEN),
-        Some(serde_json::json!({"resolver_host":null,"resolver_allow_cidrs":[]})),
-    )
-    .await;
-    assert_eq!(status, 200);
-    assert!(cleared["resolver_host"].is_null());
-    assert_eq!(cleared["resolver_allow_cidrs"], serde_json::json!([]));
-
     assert_eq!(
         server["route_host"],
         format!("media-{}.example.com", fx.tag),
@@ -2344,15 +2262,8 @@ async fn media_servers_crud_bindings_and_routing_table_reload() {
     assert_eq!(bindings[0]["library_id"], "lib1");
     let table = app.proxy.servers();
     let route = &table.servers()[0];
-    assert_eq!(route.allowed_tasks.len(), 1);
-    assert!(
-        route
-            .task_roots
-            .iter()
-            .any(|(t, _)| *t == TaskId::from_uuid(task_id)),
-        "all task roots feed Item.Path inference ({} roots)",
-        route.task_roots.len()
-    );
+    assert_eq!(route.bound_tasks.len(), 1);
+    assert!(route.bound_tasks.contains(&TaskId::from_uuid(task_id)));
     assert_eq!(route.path_prefix_map.len(), 1);
     // Binding an unknown server is a 404.
     let (status, _) = admin_call(
@@ -2443,4 +2354,16 @@ async fn media_servers_crud_bindings_and_routing_table_reload() {
         .is_none()
     );
     }).await;
+}
+
+async fn delete_fixture_row(
+    pool: &PgPool,
+    task: vane_core::ids::TaskId,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query("DELETE FROM sync_tasks WHERE id = $1")
+        .bind(task.as_uuid())
+        .execute(pool)
+        .await?
+        .rows_affected()
+        == 1)
 }

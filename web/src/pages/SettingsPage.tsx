@@ -2,14 +2,13 @@ import { ApiKeysSection } from "./settings/ApiKeysSection";
 import { NasMaintenance } from "./settings/NasMaintenance";
 import { NasSettings } from "./settings/NasSettings";
 import { PasswordSection } from "./settings/PasswordSection";
-import { ProxyGrantsSection } from "./settings/ProxyGrantsSection";
 import { ResourceSection } from "./settings/ResourceSettings";
 import { WebhookClients } from "../components/domain/WebhookClients";
 import { useState } from "react";
-import { client, type Task, type ProxyNode, type LibraryRequest } from "../api";
+import { client, type Task, type LibraryRequest } from "../api";
 import { useConsole, usePageAction } from "../lib/console";
 import { usePollingQuery } from "../hooks/usePollingQuery";
-import { date, duration } from "../lib/format";
+import { duration } from "../lib/format";
 import { navigate, useRoute } from "../lib/router";
 import { resolveRoute } from "../lib/navigation";
 import { Card } from "../components/ui/Card";
@@ -42,12 +41,12 @@ const navItems = [
 const tools = [
   { id: "resources", label: "限流与后台容量", icon: Cpu },
   { id: "webhook", label: "定点入库联调", icon: Webhook },
-  { id: "nodes", label: "服务与代理节点", icon: Cpu },
+  { id: "nodes", label: "服务状态", icon: Cpu },
   { id: "reference", label: "运维与备份参考", icon: BookOpen },
 ] as const;
 
 export function SettingsPage() {
-  const { call, seconds, overview } = useConsole();
+  const { call, overview } = useConsole();
   const route = useRoute();
   const tab = resolveRoute(route).sub;
 
@@ -55,12 +54,6 @@ export function SettingsPage() {
     call,
     tab === "webhook" ? "/api/v1/sync-tasks" : null,
   );
-  const nodes = usePollingQuery<ProxyNode[]>(
-    call,
-    tab === "nodes" ? "/api/v1/nodes" : null,
-    seconds,
-  );
-
   function renderItem(item: (typeof navItems)[number] | (typeof tools)[number]) {
     const Icon = item.icon;
     const active = tab === item.id;
@@ -133,37 +126,9 @@ export function SettingsPage() {
                   ],
                   ["数据库", overview?.health.database || "—"],
                   ["运行时长", duration(overview?.health.uptime_secs)],
-                  ["活跃代理", nodes.error ? "读取失败" : nodes.data ? String(nodes.data.length) : "读取中"],
                 ]}
               />
             </Card>
-            {nodes.error && <p role="alert" className="text-xs text-warn">节点数据可能过期：{nodes.error}</p>}
-            {!!nodes.data?.length && <Card
-              flush
-              title="活跃代理节点"
-              description="最近 90 秒内成功拉取路由快照的独立 proxy 节点（单体部署为空属正常）"
-            >
-                <div className="divide-y divide-line">
-                  {nodes.data.map((n) => (
-                    <div
-                      key={n.node_id}
-                      className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs"
-                    >
-                      <code className="font-mono font-medium text-ink wrap-anywhere">
-                        {n.node_id}
-                      </code>
-                      <div className="flex min-w-0 flex-wrap items-center gap-3 font-mono text-[11px] text-muted">
-                        <span>{date(n.last_seen_at)}</span>
-                        <details className="min-w-0">
-                          <summary className="cursor-pointer">路由版本</summary>
-                          <span className="wrap-anywhere">{n.snapshot_etag}</span>
-                        </details>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-            </Card>}
-            <ProxyGrantsSection />
           </>
         ) : (
           <div className="space-y-5">
@@ -187,7 +152,7 @@ function WebhookTab({
   tasks?: Task[];
   reload: () => Promise<void>;
 }) {
-  const activeTasks = (tasks || []).filter((t) => !t.retired_at);
+  const activeTasks = (tasks || []);
   const [selectedId, setSelectedId] = useState("");
   const current =
     activeTasks.find((t) => t.id === selectedId) || activeTasks[0];
@@ -338,13 +303,8 @@ function Reference() {
       </>,
     ],
     [
-      "内部解析隔离",
-      <>
-        <code className="font-mono text-ink">
-          VANE_RESOLVER_ISOLATION_MODE=shared|strict
-        </code>
-        ，配合媒体服务器 Host / CIDR 使用
-      </>,
+      "内部解析来源",
+      <a href="#/settings/nas" className="text-accent">在 NAS 地址中设置允许取源的设备</a>,
     ],
     [
       "Prometheus 指标",

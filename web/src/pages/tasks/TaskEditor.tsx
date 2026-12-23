@@ -244,7 +244,7 @@ function TaskCreateForm({
         </Card>
 
         {servers.length > 0 && (
-          <Card title="媒体库绑定" description="直链播放和自动刷库需要绑定媒体服务器。选中后自动读取列表。默认刷新全部媒体库，也可只刷新指定媒体库。">
+          <Card title="媒体库绑定" description="绑定用于自动刷库和预热，可跳过。选中后自动读取列表。默认刷新全部媒体库，也可只刷新指定媒体库。">
             <BindingFields localRoot={v.local_root} servers={servers} bindings={bindings} call={call}
               onChange={(bindings) => media.set({ ...media.value, bindings })} />
           </Card>
@@ -464,7 +464,7 @@ function TaskEditForm({
 
       <Card
         title="危险操作"
-        description="永久退出调度并撤销入库凭据；保留根绑定、播放映射、文件登记和恢复历史。退役后不能重新启用。"
+        description="删除配置、索引和入库凭据，释放同步目录。保留本地文件和网盘源文件，已有 STRM 仍可播放。"
       >
         <Button
           variant="danger"
@@ -472,19 +472,18 @@ function TaskEditForm({
           onClick={async () => {
             if (
               !(await confirmAction(
-                `永久退役同步任务「${task.name}」？将停止新入库，保留文件与播放映射，不能重新启用。`,
-                { name: task.name },
+                `永久删除同步任务「${task.name}」？若任务正在运行，将先停用并请求取消。未完成时会保留任务，请检查后重试。将释放 ${task.local_root} 并清除同步记录和入库凭据。文件保留，已有 STRM 仍可播放。`,
               ))
             )
               return;
             void act(async () => {
-              await call(`${base}/sync-tasks/${task.id}`, "DELETE");
+              await call(`${base}/sync-tasks/${task.id}` + (task.summary?.active_run ? "?stop=true" : ""), "DELETE");
               draft.reset(draft.value);
               navigate("tasks");
-            }, "同步目录已退役");
+            }, "同步任务已删除");
           }}
         >
-          退役同步任务
+          {busy ? "正在等待任务结算…" : task.summary?.active_run ? "停止并删除同步任务" : "删除同步任务"}
         </Button>
       </Card>
     </div>

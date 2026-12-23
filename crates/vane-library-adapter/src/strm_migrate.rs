@@ -139,8 +139,7 @@ impl LibraryRuntime {
 
         let tasks: Vec<SyncTask> = match request.task_id {
             Some(id) => match sync_tasks::get(&self.pool, id).await? {
-                Some(task) if task.retired_at().is_none() => vec![task],
-                Some(_) => return Err(AdapterError::TaskRetired(id)),
+                Some(task) => vec![task],
                 None => return Err(AdapterError::TaskNotFound(id)),
             },
             None => sync_tasks::list(&self.pool).await?,

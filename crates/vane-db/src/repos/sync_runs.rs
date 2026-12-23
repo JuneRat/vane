@@ -218,7 +218,7 @@ async fn allocate_run(
     let mut tx = pool.begin().await?;
     let id = allocation.id;
     let run_seq: i64 = sqlx::query_scalar(
-        "UPDATE sync_tasks SET last_run_seq = last_run_seq + 1, updated_at = NOW() WHERE id = $1 AND retired_at IS NULL RETURNING last_run_seq",
+        "UPDATE sync_tasks SET last_run_seq = last_run_seq + 1, updated_at = NOW() WHERE id = $1 RETURNING last_run_seq",
     )
     .bind(task_id.as_uuid())
     .fetch_optional(&mut *tx)
@@ -756,7 +756,7 @@ pub async fn stage_output(
         "WITH allocated AS (
       UPDATE sync_tasks t SET last_run_seq=last_run_seq+1,updated_at=now()
       FROM sync_runs s WHERE t.id=$1 AND t.source_task_id=s.task_id AND s.id=$2
-        AND t.enabled AND t.retired_at IS NULL AND s.status='RUNNING' AND NOT s.cancel_requested
+        AND t.enabled AND s.status='RUNNING' AND NOT s.cancel_requested
         AND NOT EXISTS (SELECT 1 FROM sync_runs WHERE task_id=t.id AND source_run_id=s.id)
       RETURNING t.id,t.last_run_seq)
       INSERT INTO sync_runs(task_id,run_seq,source_run_id,mode,status)

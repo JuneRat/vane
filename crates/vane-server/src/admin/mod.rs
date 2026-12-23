@@ -67,7 +67,7 @@ pub use password::reset_file as reset_password_file;
 mod policies;
 mod previews;
 pub(crate) mod profiles;
-mod proxy_grants;
+
 mod recovery;
 mod session;
 pub(crate) mod settings;
@@ -188,9 +188,6 @@ impl From<AdapterError> for ApiError {
         match e {
             AdapterError::Db(DbError::RecoveryHeld) => DbError::RecoveryHeld.into(),
             AdapterError::TaskNotFound(_) => ApiError::not_found(e.to_string()),
-            AdapterError::TaskRetired(_) => {
-                ApiError::new(StatusCode::CONFLICT, "task_retired", e.to_string())
-            }
             AdapterError::TaskDisabled(_) => {
                 ApiError::new(StatusCode::CONFLICT, "task_disabled", e.to_string())
             }
@@ -320,12 +317,6 @@ pub fn router(app: Arc<App>) -> Router {
 
 /// [`router`] with an explicit webhook limiter (tests construct their own).
 pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLimiter>) -> Router {
-    let core = crate::sidecar::CoreSidecar::with_grants(
-        app.proxy.clone(),
-        app.pool.clone(),
-        app.nodes.clone(),
-        app.logs.clone(),
-    );
     let logs_router = crate::logs::router_with_authorization(app.logs.clone(), {
         let app = app.clone();
         Arc::new(move |req| {
@@ -342,9 +333,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
                 .map_err(|error| Box::new(session::reject_request(req, error)))
         })
     });
-    let p_routes = app
-        .proxy
-        .p_routes_embedded(vane_proxy::PRouteScope::Configured);
+    let p_routes = app.proxy.p_routes_embedded();
     let state = Arc::new(AdminState {
         http: app.admin_http.clone(),
         diagnostics: tokio::sync::Semaphore::new(2),
@@ -372,7 +361,6 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/api-keys/{id}",
             axum::routing::delete(api_keys::revoke),
         )
-        .route("/api/v1/nodes", get(nodes))
         .route("/api/v1/playback-stats", get(playback_stats))
         .route("/api/v1/overview", get(overview))
         .route(
@@ -516,18 +504,6 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/webhook-clients/{id}",
             axum::routing::delete(library::revoke),
         )
-        .route(
-            "/api/v1/proxy-grants",
-            get(proxy_grants::list).post(proxy_grants::create),
-        )
-        .route(
-            "/api/v1/proxy-grants/{node}",
-            axum::routing::put(proxy_grants::replace),
-        )
-        .route(
-            "/api/v1/proxy-grants/{node}/rotate",
-            post(proxy_grants::rotate),
-        )
         .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
         .route(
             "/api/v1/accounts/{id}/profile",
@@ -664,7 +640,6 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .fallback(ui_fallback)
         .with_state(state)
         .merge(logs_router)
-        .merge(core.router())
         .merge(p_routes)
 }
 
@@ -681,9 +656,6 @@ fn static_asset(content: &'static str, content_type: &'static str) -> Response {
         .into_response()
 }
 
-async fn nodes(State(state): State<Arc<AdminState>>) -> Json<Vec<crate::nodes::NodePresence>> {
-    Json(state.app.nodes.active())
-}
 async fn playback_stats(State(state): State<Arc<AdminState>>) -> Json<serde_json::Value> {
     #[derive(serde::Serialize)]
     struct ObservedRow {
@@ -692,7 +664,7 @@ async fn playback_stats(State(state): State<Arc<AdminState>>) -> Json<serde_json
         row: vane_proxy::usage::Row,
     }
     let node_id = state.app.cfg().node_id.clone();
-    let mut rows: Vec<_> = state
+    let rows: Vec<_> = state
         .app
         .proxy
         .usage()
@@ -703,25 +675,6 @@ async fn playback_stats(State(state): State<Arc<AdminState>>) -> Json<serde_json
             row,
         })
         .collect();
-    let servers = state.app.proxy.servers();
-    for (node, usage) in state.app.nodes.usage() {
-        rows.extend(
-            usage
-                .into_iter()
-                .filter(|row| {
-                    servers.servers().iter().any(|s| {
-                        s.id.to_string() == row.server_id
-                            && row.task_id.as_ref().is_none_or(|id| {
-                                s.allowed_tasks.iter().any(|task| task.to_string() == *id)
-                            })
-                    })
-                })
-                .map(|row| ObservedRow {
-                    node_id: node.clone(),
-                    row,
-                }),
-        );
-    }
     Json(serde_json::json!({"items":rows,"scope":"process_lifetime"}))
 }
 async fn ui_index() -> Response {
@@ -1003,7 +956,7 @@ mod tests {
         strict::<MediaServerCreate>(
             serde_json::json!({"name":"s","server_kind":"EMBY","upstream_url":"http://localhost","api_key":"test"}),
         );
-        strict::<MediaServerPatch>(serde_json::json!({"resolver_host":null,"enabled":false}));
+        strict::<MediaServerPatch>(serde_json::json!({"route_host":null,"enabled":false}));
         strict::<SyncTaskCreate>(
             serde_json::json!({"name":"t","account_id":id,"remote_root_id":"9223372036854775800","remote_root_path":"/Movies","local_root":"/media","enabled":false,"incremental_cron_expr":null,"soft_delete_scans":2}),
         );

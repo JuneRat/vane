@@ -38,7 +38,6 @@ CLEANUP_INVENTORY = "SELECT count(*) FROM library_cleanup_observations"
 MEDIA_REFRESH_INVENTORY = "SELECT count(*) FROM media_refresh_intents"
 OBSERVATION_INVENTORY = "SELECT jsonb_build_object('library_observations',(SELECT count(*) FROM library_observations),'library_observation_objects',(SELECT count(*) FROM library_observation_objects),'library_coverage',(SELECT count(*) FROM library_coverage),'library_missing',(SELECT count(*) FROM library_missing))"
 SUBTREE_INVENTORY = "SELECT jsonb_build_object('reviews',(SELECT count(*) FROM library_subtree_reviews),'members',(SELECT count(*) FROM library_subtree_members))"
-PROXY_INVENTORY = "SELECT jsonb_build_object('proxy_grants',(SELECT count(*) FROM proxy_grants),'proxy_grant_servers',(SELECT count(*) FROM proxy_grant_servers))"
 RECOVERY_INVENTORY = "SELECT COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM recovery_admission r),'[]'::jsonb)"
 CRON_INVENTORY = "SELECT count(*) FROM library_cron_cursors"
 EVENT_REQUEST_INVENTORY = "SELECT jsonb_build_object('requests',(SELECT count(*) FROM library_requests WHERE source='event_batch'),'claims',(SELECT count(*) FROM task_event_jobs WHERE library_request_id IS NOT NULL))"
@@ -51,7 +50,7 @@ ORGANIZER_TABLES = (
     "organizer_sync_completions", "organizer_sync_requests", "organizer_alerts",
     "organizer_task_claims", "organizer_claim_scopes", "organizer_execution_dispositions",
 )
-SCHEMA_VERSIONS = {"2026122301"}
+SCHEMA_VERSIONS = {"2026122302"}
 
 
 def organizer_inventory_sql():
@@ -64,7 +63,6 @@ INVENTORY_QUERIES = (
     ("account_115_identities", IDENTITIES_INVENTORY, int),
     ("organizer", organizer_inventory_sql(), json.loads),
     ("library", LIBRARY_INVENTORY, json.loads),
-    ("proxy", PROXY_INVENTORY, json.loads),
     ("observations", OBSERVATION_INVENTORY, json.loads),
     ("cleanup_observations", CLEANUP_INVENTORY, int),
     ("media_refresh_intents", MEDIA_REFRESH_INVENTORY, int),

@@ -165,8 +165,6 @@ pub struct MediaServerRow {
     pub upstream_url: String,
     pub api_key_enc: Vec<u8>,
     pub route_host: Option<String>,
-    pub resolver_host: Option<String>,
-    pub resolver_allow_cidrs: serde_json::Value,
     pub listen_port: Option<i32>,
     pub path_prefix_map: serde_json::Value,
     pub enabled: bool,
@@ -190,9 +188,6 @@ impl MediaServerRow {
             upstream_url: UpstreamUrl::new(&self.upstream_url)?,
             api_key: SecretString::new(api_key),
             route_host: self.route_host,
-            resolver_host: self.resolver_host,
-            resolver_allow_cidrs: serde_json::from_value(self.resolver_allow_cidrs)
-                .map_err(|_| invariant("invalid media_servers.resolver_allow_cidrs"))?,
             listen_port,
             path_prefix_map: path_prefix_map_from_value(&self.path_prefix_map)?,
             enabled: self.enabled,
@@ -217,7 +212,7 @@ impl MediaServerRow {
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct SyncTaskRow {
     pub source_task_id: Option<Uuid>,
-    pub retired_at: Option<OffsetDateTime>,
+
     pub id: Uuid,
     pub name: String,
     pub account_id: Uuid,
@@ -246,32 +241,26 @@ impl TryFrom<SyncTaskRow> for SyncTask {
             r.local_root_ino.as_deref(),
         )?;
         let budget: DeleteBudgetJson = serde_json::from_value(r.delete_budget_config)?;
-        Ok(SyncTask::restore_lifecycle(
-            SyncTaskParams {
-                id: TaskId::from_uuid(r.id),
-                name: r.name,
-                account_id: AccountId::from_uuid(r.account_id),
-                remote_root_id: FileId::new(&r.remote_root_id)?,
-                remote_root_path: RemotePath::new(&r.remote_root_path)?,
-                local_root: path::normalize_local_root(&r.local_root)?,
-                delete_budget: budget.to_budget()?,
-                soft_delete_scans: non_neg_u32(
-                    "sync_tasks.soft_delete_scans",
-                    r.soft_delete_scans,
-                )?,
-                path_policy: PathPolicy::new(non_neg_u32(
-                    "sync_tasks.max_component_bytes",
-                    r.max_component_bytes,
-                )? as usize)?,
-                fsync_files: r.fsync_files,
-                sync_options: vane_library::sync_options::SyncOptions::new(
-                    serde_json::from_value(r.sync_options)?,
-                )?,
-                incremental_cron_expr: r.incremental_cron_expr,
-                enabled: r.enabled,
-            },
-            r.retired_at,
-        )?)
+        Ok(SyncTask::rehydrate(SyncTaskParams {
+            id: TaskId::from_uuid(r.id),
+            name: r.name,
+            account_id: AccountId::from_uuid(r.account_id),
+            remote_root_id: FileId::new(&r.remote_root_id)?,
+            remote_root_path: RemotePath::new(&r.remote_root_path)?,
+            local_root: path::normalize_local_root(&r.local_root)?,
+            delete_budget: budget.to_budget()?,
+            soft_delete_scans: non_neg_u32("sync_tasks.soft_delete_scans", r.soft_delete_scans)?,
+            path_policy: PathPolicy::new(non_neg_u32(
+                "sync_tasks.max_component_bytes",
+                r.max_component_bytes,
+            )? as usize)?,
+            fsync_files: r.fsync_files,
+            sync_options: vane_library::sync_options::SyncOptions::new(serde_json::from_value(
+                r.sync_options,
+            )?)?,
+            incremental_cron_expr: r.incremental_cron_expr,
+            enabled: r.enabled,
+        })?)
     }
 }
 
@@ -536,10 +525,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn library_task_restoration_rejects_invalid_options_and_retired_enablement() {
+    fn library_task_restoration_rejects_invalid_options() {
         let row = SyncTaskRow {
             source_task_id: None,
-            retired_at: None,
+
             id: Uuid::now_v7(),
             name: "fixture-library".into(),
             account_id: Uuid::now_v7(),
@@ -563,12 +552,6 @@ mod tests {
         assert_eq!(restored.local_root().as_str(), row.local_root);
         let mut invalid = row.clone();
         invalid.sync_options = serde_json::json!({"min_video_bytes": 1_099_511_627_777_u64});
-        assert!(matches!(
-            SyncTask::try_from(invalid),
-            Err(DbError::LibraryInvariant(_))
-        ));
-        let mut invalid = row.clone();
-        invalid.retired_at = Some(OffsetDateTime::UNIX_EPOCH);
         assert!(matches!(
             SyncTask::try_from(invalid),
             Err(DbError::LibraryInvariant(_))

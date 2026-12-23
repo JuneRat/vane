@@ -180,7 +180,7 @@ async fn cron_generation_changes_reset_only_future_admission() {
         enable(&pool, task, "* * * * * *").await;
         poll(&fx, task, NOW + 90).await;
         let before = cursor(&pool, task).await;
-        sqlx::query("UPDATE sync_tasks SET enabled=false,retired_at=now() WHERE id=$1")
+        sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1")
             .bind(task.as_uuid())
             .execute(&pool)
             .await
@@ -414,7 +414,6 @@ async fn cron_running_cancellation_settles_only_its_owned_run() {
 async fn cron_admission_rechecks_changes_committed_while_waiting_for_task_lock() {
     for change in [
         "enabled=false",
-        "enabled=false,retired_at=now()",
         "incremental_cron_expr=NULL",
         "fsync_files=NOT fsync_files",
     ] {

@@ -164,10 +164,7 @@ async fn run_database(url: String) {
     let mut listeners = Listeners::default();
     listeners.serve(admin_listener, vane_server::admin::router(app.clone()));
     listeners.serve(proxy_listener, app.proxy.proxy_router(proxy_addr.port()));
-    listeners.serve(
-        resolver_listener,
-        app.proxy.p_router(vane_proxy::PRouteScope::Configured),
-    );
+    listeners.serve(resolver_listener, app.proxy.p_router());
 
     let outcome = AssertUnwindSafe(async {
         let client = Client::builder()
@@ -502,7 +499,7 @@ async fn verify_external_calls(storage: &MockServer, emby: &MockServer, cdn: &Mo
         .iter()
         .filter(|r| r.url.path() == "/BrowserMovie.mkv")
         .collect();
-    assert_eq!(media_calls.len(), 1, "only authorized playback reaches CDN");
+    assert_eq!(media_calls.len(), 2, "only authorized playback reaches CDN");
     assert_eq!(
         downurls[0].headers.get("user-agent"),
         media_calls[0].headers.get("user-agent"),

@@ -43,6 +43,7 @@ pub struct Overrides {
 pub(crate) struct NasAddress {
     pub version: Uuid,
     pub host: String,
+    pub sources: Vec<vane_core::isolation::ResolverCidr>,
     pub resolver_port: std::num::NonZeroU16,
     pub base: vane_core::strm::InternalBase,
     pub history: Vec<vane_core::strm::InternalBase>,
@@ -138,16 +139,17 @@ struct StoredAddress(
     String,
     Vec<String>,
     #[serde(default)] Option<std::num::NonZeroU16>,
+    #[serde(default)] Vec<vane_core::isolation::ResolverCidr>,
 );
 
 impl NasAddress {
     pub fn decode((version, raw): (Uuid, String)) -> Result<Self, ServerError> {
         let invalid = || ServerError::Inconsistent("invalid stored NAS address".into());
-        let StoredAddress(raw_host, history, port) =
+        let StoredAddress(raw_host, history, port, sources) =
             serde_json::from_str(&raw).map_err(|_| invalid())?;
         let resolver_port = port.unwrap_or(DEFAULT_NAS_PORT);
         let host = validate_nas_host(&raw_host).map_err(|_| invalid())?;
-        if history.len() > 32 {
+        if history.len() > 32 || sources.len() > 64 {
             return Err(invalid());
         }
         let parse = |s: &str| vane_core::strm::InternalBase::new(s).map_err(|_| invalid());
@@ -155,6 +157,7 @@ impl NasAddress {
             version,
             base: parse(&format_nas_base(&host, resolver_port))?,
             host,
+            sources,
             resolver_port,
             history: history.iter().map(|s| parse(s)).collect::<Result<_, _>>()?,
         })
@@ -217,6 +220,7 @@ impl Overrides {
     pub fn effective(&self, startup: &StaticConfig) -> StaticConfig {
         let mut cfg = startup.clone();
         if let Some(nas) = &self.nas {
+            cfg.resolver_sources.clone_from(&nas.sources);
             cfg.internal_base = nas.base.clone();
             for base in std::iter::once(&startup.internal_base).chain(&nas.history) {
                 if base != &nas.base && !cfg.internal_base_aliases.contains(base) {

@@ -62,7 +62,7 @@ export function PlaybackStats({
       title={
         <span className="inline-flex items-center gap-1.5">
           {title}
-          <HelpTip text="统计成功的播放入口请求（含 Range 与下载，不是播放人数）。各节点自启动累计，重启重置，离线节点 90 秒后退出统计。" />
+          <HelpTip text="统计成功的播放入口请求（含 Range 与下载，不是播放人数）。本机自启动累计，重启重置。" />
         </span>
       }
     >

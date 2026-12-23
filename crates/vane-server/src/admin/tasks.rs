@@ -74,8 +74,7 @@ pub(super) struct SyncTaskOut {
     pub(super) cron_expr: (),
     pub(super) incremental_cron_expr: Option<String>,
     pub(super) enabled: bool,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub(super) retired_at: Option<OffsetDateTime>,
+
     pub(super) last_run_seq: u64,
     /// Newest `user_utime` ingested by a finished incremental run; read-only.
     #[serde(with = "time::serde::rfc3339::option")]
@@ -98,8 +97,7 @@ pub(super) fn task_snapshot(
     let source_task_id = row.source_task_id;
     let watermark = row.incremental_watermark;
     let (task, seq) = sync_tasks::to_domain(row)?;
-    let has_records =
-        task.retired_at().is_some() || summary["has_records"].as_bool().unwrap_or(false);
+    let has_records = summary["has_records"].as_bool().unwrap_or(false);
     if let Some(object) = summary.as_object_mut() {
         object.remove("has_records");
     }
@@ -119,7 +117,7 @@ pub(super) fn task_snapshot(
         cron_expr: (),
         incremental_cron_expr: task.incremental_cron_expr().map(str::to_owned),
         enabled: task.enabled(),
-        retired_at: task.retired_at(),
+
         last_run_seq: seq,
         incremental_watermark: watermark,
         has_records,
@@ -235,7 +233,7 @@ async fn lock_task_roots(
     // Retired tasks retain ownership. Local roots are global, remote roots
     // are scoped to the account.
     if let Some(id) = source {
-        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_tasks WHERE id=$1 AND source_task_id IS NULL AND retired_at IS NULL AND account_id=$2 AND remote_root_id=$3 AND remote_root_path=$4 FOR SHARE)")
+        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_tasks WHERE id=$1 AND source_task_id IS NULL AND account_id=$2 AND remote_root_id=$3 AND remote_root_path=$4 FOR SHARE)")
             .bind(id).bind(account).bind(task.remote_root_id().as_str()).bind(task.remote_root_path().as_str()).fetch_one(&mut *tx).await.map_err(DbError::from)?;
         if !valid {
             return Err(ApiError::conflict(
@@ -310,22 +308,7 @@ fn apply_fields(mut params: SyncTaskParams, fields: SyncTaskFields) -> ApiResult
 
 pub(super) async fn tasks_list(
     State(state): State<Arc<AdminState>>,
-    Query(page): Query<ResourcePage>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    if page.retired {
-        let mut rows = sync_tasks::retired_page(&state.app.pool, page.after).await?;
-        let next = if rows.len() > 100 {
-            rows.pop();
-            rows.last().map(|r| r.id)
-        } else {
-            None
-        };
-        let items = rows
-            .into_iter()
-            .map(|r| task_snapshot(r, serde_json::json!({})))
-            .collect::<ApiResult<Vec<_>>>()?;
-        return Ok(Json(serde_json::json!({"items":items,"next":next})));
-    }
     let rows = vane_db::repos::console::tasks(&state.app.pool).await?;
     let mut summaries = vane_db::repos::console::task_summaries(&state.app.pool, None).await?;
     Ok(Json(
@@ -417,9 +400,6 @@ pub(super) async fn task_patch_locked(
         .ok_or_else(|| ApiError::not_found("sync task"))?;
     let output = row.source_task_id.is_some();
     let current = sync_tasks::to_domain(row)?.0;
-    if current.retired_at().is_some() {
-        return Err(AdapterError::TaskRetired(task_id).into());
-    }
     let ownership_changed = body
         .account_id
         .is_some_and(|a| a != current.account_id().as_uuid())
@@ -493,19 +473,64 @@ pub(super) async fn task_patch_locked(
     task_out(&app.pool, task_id).await
 }
 
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DeleteOptions {
+    #[serde(default)]
+    stop: bool,
+}
+
 pub(super) async fn task_delete(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
+    Query(options): Query<DeleteOptions>,
 ) -> ApiResult<StatusCode> {
-    with_try_lock(&state.app.locks, LockDomain::SyncTask, id, async {
-        let deleted = sync_tasks::retire(&state.app.pool, TaskId::from_uuid(id)).await?;
-        if !deleted {
-            return Err(ApiError::not_found("sync task"));
+    let app = &state.app;
+    let task = TaskId::from_uuid(id);
+    let stop = options.stop.then(Uuid::new_v4);
+    if let Some(token) = stop
+        && !sync_tasks::request_stop(&app.pool, task, token).await?
+    {
+        return Err(ApiError::not_found("sync task"));
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let result = with_try_lock(&app.locks, LockDomain::SyncTask, id, async {
+            if app
+                .strm_migration
+                .latest()
+                .is_some_and(|j| j.status == "running")
+            {
+                return Err(ApiError::conflict("请等待 STRM 地址改写完成"));
+            }
+            match sync_tasks::remove(&app.pool, task, stop).await? {
+                sync_tasks::Removal::Missing => Err(ApiError::not_found("sync task")),
+                sync_tasks::Removal::Blocked(reason) => Err(ApiError::conflict(reason)),
+                sync_tasks::Removal::Waiting => Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "task_busy",
+                    "仍在等待入库结算",
+                )),
+                sync_tasks::Removal::Deleted => Ok(()),
+            }
+        })
+        .await;
+        match result {
+            Err(e) if stop.is_some() && e.code == "task_busy" => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(ApiError::conflict(
+                        "已请求停止，尚未删除。请检查未决入库并在结算后重试。",
+                    ));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            other => {
+                other?;
+                break;
+            }
         }
-        Ok(())
-    })
-    .await?;
-    reload_after_save(&state.app).await?;
+    }
+    reload_after_save(app).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

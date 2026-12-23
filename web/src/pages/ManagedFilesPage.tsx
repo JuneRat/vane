@@ -657,7 +657,7 @@ function VideoTrace({ detail, call, tasks }: { tasks: Task[]; detail: ManagedFil
   const refresh = usePollingQuery<MediaRefreshPage>(call, base + "/sync-tasks/" + task.id + "/media-refresh");
   const bindings = href("tasks/" + task.id + "/media");
   const current = tasks.find(t => t.id === file.task_id);
-  const siblings = current ? tasks.filter(t => t.id !== current.id && !t.retired_at &&
+  const siblings = current ? tasks.filter(t => t.id !== current.id &&
     t.account_id === current.account_id && (t.source_task_id || t.id) === (current.source_task_id || current.id)) : [];
   return <section className="space-y-3 rounded-xl border border-line p-4 text-xs text-secondary" aria-label="影片追踪">
     <h3 className="text-sm font-semibold text-ink">影片追踪</h3>

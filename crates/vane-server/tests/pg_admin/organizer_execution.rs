@@ -589,6 +589,22 @@ async fn organizer_sync_handoff_accepts_only_its_exact_run_and_retains_the_audit
             .unwrap();
         assert_eq!(sync_runs::prune_history(&pool, 1, 1).await.unwrap(), 0);
         assert!(handoffs::get(&pool, request).await.unwrap().is_some());
+        // A completed run alone does not settle durable requests or siblings.
+        let url = format!("/api/v1/sync-tasks/{}", task.id());
+        assert_eq!(admin_call(fx.app.clone(),"DELETE",&url,Some(TOKEN),None).await.0,409);
+        let requests = sync_request_ids(&pool, id).await;
+        for other in &requests {
+            if *other != request {
+                let pending = handoffs::get(&pool,*other).await.unwrap().unwrap();
+                let path = &pending.handoff.snapshot().task.as_ref().unwrap().relative_path;
+                let run = vane_core::ids::SyncRunId::from_uuid(*other);
+                sync_runs::start_path_request(&pool,task.id(),run,path,&pending.handoff.directory().directory_id,&json!({"target":path})).await.unwrap();
+                handoffs::accept(&pool,&pending.handoff).await.unwrap();
+                sync_runs::finish(&pool,run,SyncRunStatus::Completed,None,&json!({}),None).await.unwrap();
+            }
+            sqlx::query("UPDATE library_requests SET status='succeeded',run_id=id WHERE id=$1").bind(other).execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO organizer_task_claims(execution_id,task_id) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(id).bind(task.id().as_uuid()).execute(&pool).await.unwrap();
         // Captured ownership and audit cannot disappear through task deletion.
         let (status, body) = admin_call(
             fx.app.clone(),
@@ -599,18 +615,12 @@ async fn organizer_sync_handoff_accepts_only_its_exact_run_and_retains_the_audit
         )
         .await;
         assert_eq!(status, 204, "{body}");
-        assert!(
-            sync_tasks::get(&pool, task.id())
-                .await
-                .unwrap()
-                .unwrap()
-                .retired_at()
-                .is_some()
-        );
-        assert!(matches!(
-            sync_tasks::delete(&pool, task.id()).await,
-            Err(vane_db::DbError::ForeignKeyViolation(_))
-        ));
+        assert!(sync_tasks::get(&pool, task.id()).await.unwrap().is_none());
+        for archived in requests {
+            let row = handoffs::get(&pool, archived).await.unwrap().unwrap();
+            assert_eq!(row.sync_run_id,Some(archived));
+            assert_eq!(sqlx::query_scalar::<_,String>("SELECT archived_result FROM organizer_sync_requests WHERE id=$1").bind(archived).fetch_one(&pool).await.unwrap(),"COMPLETED");
+        }
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

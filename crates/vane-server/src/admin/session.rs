@@ -68,7 +68,7 @@ pub(super) async fn start(State(state): State<Arc<AdminState>>, mut req: Request
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let cfg = state.app.cfg();
-    if !password_login && !crate::sidecar::bearer_matches(&req, &cfg.admin_token) {
+    if !password_login && !crate::bearer::bearer_matches(&req, &cfg.admin_token) {
         return rejected(Rejection::Unauthorized);
     }
     match state.app.browser_sessions.start(&req, &cfg.admin_token) {

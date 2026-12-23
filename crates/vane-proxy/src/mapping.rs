@@ -5,14 +5,13 @@ use std::collections::HashMap;
 
 use vane_core::{
     enums::DriverKind,
-    ids::{Ext, MediaServerId, PlayKey, TaskId},
+    ids::{Ext, MediaServerId, PlayKey},
     strm::{self, InternalBase},
 };
 
 /// One immutable oracle result. Missing IDs are unknown, while listed
 /// local / foreign paths are known origins and may be passed through.
 pub(crate) struct AuthorizedItem {
-    pub task: Option<TaskId>,
     pub sources: HashMap<Option<String>, Option<ManagedSource>>,
 }
 
@@ -33,8 +32,6 @@ pub struct ManagedSource {
     pub play_key: PlayKey,
     pub user_id: vane_core::ids::UserIdentity,
     pub ext: Ext,
-    /// Task inferred from `Item.Path` through `path_prefix_map` and task roots.
-    pub task: Option<TaskId>,
 }
 
 /// Match an exact configured base and parse its entire raw path.

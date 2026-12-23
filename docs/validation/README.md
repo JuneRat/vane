@@ -34,6 +34,18 @@ Docker Hub 获取构建组件及基础镜像元数据超时。隔离演练使用
 
 2026-12-23，在 `960cc67` 上改为仅支持[自动生成的文件密钥](../deployment.md#备份前提)。沿用上述隔离环境和本地运行层，重新编译程序。工作区默认测试 712 项、前端测试 128 项、部署测试 100 项通过。另行运行浏览器端到端、受限角色、快照恢复和 [Compose 备份演练](../../crates/vane-server/tests/backup_drill.rs)。原文件可恢复凭据，错误密钥被拒，已绑定的库缺少密钥时启动失败且未生成新文件。未切换 NAS 或发布镜像。
 
+## 播放与同步解耦
+
+2026-12-23，在 e496b8e 上开发，使用 [2026122302 空库基线](../database.md#迁移与版本边界)、macOS arm64、OrbStack 和隔离 PostgreSQL 18。外部 HTTP 使用离线模拟，未连接真实 NAS、115 或家庭媒体服务器。
+
+- [浏览器端到端](../../web/tests/real-backend.e2e.mjs) 通过真实后端验证解绑前后均单跳 302 到模拟 CDN，缺失、无效及无权的用户凭据不能取链。[内部解析](../../crates/vane-proxy/tests/p_route.rs) 覆盖两种监听、直连来源及撤销。
+- [删除保护](../../crates/vane-server/tests/pg_admin/lifecycle.rs) 覆盖删除与入库竞争、回滚、停止并删除及目录别名。[完整扫描](../../crates/vane-server/tests/pg_admin/library.rs) 验证新任务接管旧 STRM 时字节与修改时间均未变化。
+- [受限角色](../../crates/vane-server/tests/pg_runtime_role.rs) 和 [快照恢复](../../crates/vane-server/tests/pg_restore_snapshot.rs) 使用独立容器运行，验证新库初始化、恢复后内置路由与证据保留。未验证跨版本升级。
+
+- [文件密钥备份](../../crates/vane-server/tests/backup_drill.rs) 使用本地 Linux 运行层与本阶段交叉编译的程序，在隔离 Compose 项目中完成。恢复后比对包含全局内部解析来源的设置、UID、路由版本及业务记录。未发布镜像。
+
+格式、Clippy、工作区默认测试 680 项和容量夹具编译通过。部署测试 100 项通过。前端全量 126 项通过，随后对归档展示和日志提示做了定向复测。数据库分别运行了 33 项仓储测试、管理端回归及 5 项服务端测试，管理端首轮的 4 个失败用例修正后逐项复验通过。本次未执行容量压测或全部忽略测试。
+
 ## 恢复演练
 
 2026-12-10 旧基线的隔离验证，供核对故障边界。当前恢复以[部署与维护](../deployment.md#隔离恢复)为准。

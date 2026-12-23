@@ -2,14 +2,14 @@
 //! this trait; `vane-server` implements it with `vane-db` validation, the
 //! `moka` CDN cache, cancel-safe singleflight and the `open115` driver.
 
-use std::{collections::HashSet, net::IpAddr};
+use std::net::IpAddr;
 
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
     enums::{DriverKind, QuotaClass},
-    ids::{MediaServerId, PlayKey, TaskId},
+    ids::{MediaServerId, PlayKey},
 };
 
 /// Everything the resolver needs for one lookup.
@@ -20,13 +20,8 @@ pub struct ResolveRequest<'a> {
     pub user_id: vane_core::ids::UserIdentity,
     /// Opaque play key.
     pub play_key: &'a PlayKey,
-    /// Instance selected by the trusted proxy router. Required for task scope;
-    /// core rechecks its committed enabled state and bindings on every resolve.
+    /// Enabled media server for a client request, absent on the internal listener.
     pub media_server_id: Option<MediaServerId>,
-    /// Tasks the requesting media server may serve. `None` = shared `:19798`
-    /// mode (no task filter); `Some(set)` = `:8097` scope, possibly narrowed to
-    /// one task by `path_prefix_map` inference.
-    pub allowed_tasks: Option<&'a HashSet<TaskId>>,
     /// Player `User-Agent`, passed byte-for-byte to the netdisk (CDN links are UA-bound).
     pub user_agent: &'a str,
     /// Client IP for `ip_scope` cache isolation, when known.
@@ -68,6 +63,6 @@ pub enum ResolveError {
 
 #[async_trait]
 pub trait LinkResolver: Send + Sync {
-    /// Resolve `(driver, user_id, play_key)` inside `allowed_tasks` for `user_agent`.
+    /// Resolve `(driver, user_id, play_key)` for `user_agent`.
     async fn resolve(&self, req: ResolveRequest<'_>) -> Result<ResolvedLink, ResolveError>;
 }

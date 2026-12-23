@@ -56,7 +56,7 @@ fn capture_redacts_unknown_fields_dynamic_text_and_third_party_events() {
     assert_eq!(playback.entry.fields["status"], "302");
     assert_eq!(playback.entry.fields["elapsed_ms"], "1.5");
     assert_eq!(playback.entry.omitted_fields, 0);
-    assert!(logs.report().items.iter().all(Entry::valid));
+    assert!(logs.local.lock().unwrap().iter().all(Entry::valid));
 }
 
 #[test]
@@ -85,7 +85,6 @@ fn ring_is_bounded_and_pagination_filters_survive_new_events() {
         logs.push(sample());
     }
     assert_eq!(logs.local.lock().unwrap().len(), LOCAL_CAPACITY);
-    assert_eq!(logs.report().items.len(), REPORT_CAPACITY);
     let first = logs.page(&Query {
         limit: Some(10),
         ..Query::default()
@@ -130,48 +129,6 @@ fn ring_is_bounded_and_pagination_filters_survive_new_events() {
             ..Query::default()
         }
         .valid()
-    );
-}
-
-#[test]
-fn remote_snapshots_replace_validate_atomically_and_expire_with_capacity_limits() {
-    let logs = store("core");
-    let now = Instant::now();
-    let remote = store("edge");
-    remote.push(sample());
-    assert!(logs.receive_at(remote.report(), now));
-    assert!(logs.receive_at(remote.report(), now));
-    assert_eq!(logs.page_at(&Query::default(), now).items.len(), 1);
-    let mut bad = remote.report();
-    bad.items[0]
-        .fields
-        .insert("cookie".into(), "private".into());
-    assert!(!logs.receive_at(bad, now));
-    let mut bad = remote.report();
-    bad.items[0].message = "private".into();
-    assert!(!logs.receive_at(bad, now));
-    let mut bad = remote.report();
-    bad.items.push(bad.items[0].clone());
-    assert!(!logs.receive_at(bad, now));
-    assert!(!logs.receive_at(logs.report(), now));
-    assert_eq!(logs.page_at(&Query::default(), now).items.len(), 1);
-    assert!(
-        logs.page_at(&Query::default(), now + Duration::from_secs(90))
-            .sources[1]
-            .stale
-    );
-    assert!(
-        logs.page_at(&Query::default(), now + REMOTE_TTL)
-            .items
-            .is_empty()
-    );
-    for i in 0..MAX_NODES {
-        assert!(logs.receive_at(store(&format!("edge-{i}")).report(), now));
-    }
-    assert!(!logs.receive_at(store("overflow").report(), now));
-    assert_eq!(
-        logs.page_at(&Query::default(), now).sources.len(),
-        MAX_NODES + 1
     );
 }
 

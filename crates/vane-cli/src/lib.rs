@@ -39,12 +39,13 @@ OPTIONS (before COMMAND):
     --timeout-secs <N>   each HTTP request, 1–120 seconds (default 15)
 
 COMMANDS:
-    overview | nodes | playback-stats
+    overview | playback-stats
     recovery status | pause | resume | admit
         pause stops background scheduling; admit re-binds task roots and resumes scheduling
     accounts list | show <UUID>
     servers list | show <UUID>
     tasks list | show <UUID> | enable <UUID> | disable <UUID>
+    tasks delete <UUID> --confirm   remove task and indexes, preserve files and playback
     tasks run <UUID> --mode FULL|INCREMENTAL [--directory <DIR>] [--force]
               [--idempotency-key <KEY>]   reuse a saved key after a lost receipt
     requests retry <UUID> --task <UUID> --idempotency-key <KEY>   retry the original target
@@ -212,7 +213,7 @@ impl Invocation {
                     args.finish()?;
                     AdminCommand::Help
                 }
-                name @ ("overview" | "nodes" | "playback-stats") => {
+                name @ ("overview" | "playback-stats") => {
                     args.finish()?;
                     AdminCommand::Request(Request::get(format!("api/v1/{name}")))
                 }
@@ -280,6 +281,9 @@ fn resource_request(resource: &str, mut args: Arguments<'_>) -> Result<Request, 
             path,
             Some(json!({"enabled": action == "enable"})),
         ),
+        "delete" if resource == "tasks" && args.take()? == "--confirm" => {
+            Request::new(Method::DELETE, path, None).accepting_no_content()
+        }
         "run" if resource == "tasks" => return task_run(path, args),
         _ => return Err(invalid("unknown admin resource command")),
     };
@@ -840,7 +844,11 @@ mod tests {
     fn commands_use_existing_admin_resource_contracts() {
         for (args, verb, target) in [
             (vec!["overview"], Method::GET, "api/v1/overview".to_owned()),
-            (vec!["nodes"], Method::GET, "api/v1/nodes".to_owned()),
+            (
+                vec!["tasks", "delete", ID, "--confirm"],
+                Method::DELETE,
+                format!("api/v1/sync-tasks/{ID}"),
+            ),
             (
                 vec!["playback-stats"],
                 Method::GET,
@@ -934,6 +942,7 @@ mod tests {
             Some(json!({"mode":"INCREMENTAL", "force":false}))
         );
         for args in [
+            vec!["tasks", "delete", ID],
             vec!["tasks", "run", ID],
             vec!["tasks", "run", ID, "--mode", "FULL"],
             vec![

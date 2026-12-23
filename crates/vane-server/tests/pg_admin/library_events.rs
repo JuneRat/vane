@@ -454,11 +454,7 @@ async fn event_overflow_remains_pending_and_restore_rejects_invalid_membership()
 #[tokio::test]
 #[ignore]
 async fn event_admission_rechecks_configuration_after_waiting_for_locks() {
-    for change in [
-        "enabled=false",
-        "enabled=false,retired_at=now()",
-        "fsync_files=NOT fsync_files",
-    ] {
+    for change in ["enabled=false", "fsync_files=NOT fsync_files"] {
         event_cases::with_event_database(move |pool|async move {
             let (fx,task,_,_)=setup(&pool).await;
             let binding=source(&fx,task).await;

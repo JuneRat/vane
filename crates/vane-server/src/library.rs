@@ -362,7 +362,7 @@ impl workflow::RunExecutor for Executor<'_> {
                 AdapterError::Capacity(_) => Issue::Capacity,
                 AdapterError::TaskBusy(_) => Issue::Busy,
                 AdapterError::CoolingDown(_) => Issue::RateLimited,
-                AdapterError::TaskDisabled(_) | AdapterError::TaskRetired(_) => Issue::Disabled,
+                AdapterError::TaskDisabled(_) => Issue::Disabled,
                 _ => Issue::CloudUnavailable,
             }),
         }

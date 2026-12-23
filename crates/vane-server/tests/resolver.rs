@@ -38,7 +38,6 @@ fn req<'a>(
         play_key: pk,
         media_server_id: allowed
             .map(|_| vane_core::ids::MediaServerId::from_uuid(uuid::Uuid::from_u128(1))),
-        allowed_tasks: allowed,
         user_agent: ua,
         client_ip: Some("203.0.113.9".parse().unwrap()),
         class: QuotaClass::Playback,
@@ -375,18 +374,17 @@ async fn cross_account_play_key_collision_fails_closed_without_guessing() {
         "no link is ever fetched for an ambiguous key"
     );
 
-    // Scoped to one task the same key resolves unambiguously.
-    driver.default_download("https://cdn.example/one.mkv", Some(7200));
-    let scoped = resolver
-        .resolve(req(
-            &key,
-            "UA",
-            Some(&std::collections::HashSet::from([t1])),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(scoped.location, "https://cdn.example/one.mkv");
-    assert_eq!(driver.download_calls().len(), 1);
+    // Neither entrance may guess when identity data is inconsistent.
+    assert!(matches!(
+        resolver
+            .resolve(req(
+                &key,
+                "UA",
+                Some(&std::collections::HashSet::from([t1]))
+            ))
+            .await,
+        Err(ResolveError::Ambiguous { .. })
+    ));
 
     // Unknown key → 404 without touching the netdisk.
     let unknown = PlayKey::new("unknown00000001").unwrap();
@@ -397,7 +395,7 @@ async fn cross_account_play_key_collision_fails_closed_without_guessing() {
             .unwrap_err(),
         ResolveError::NotFound
     );
-    assert_eq!(driver.download_calls().len(), 1);
+    assert!(driver.download_calls().is_empty());
 }
 
 #[tokio::test]
@@ -772,7 +770,7 @@ async fn user_agent_is_forwarded_byte_for_byte_and_isolates_cache_entries() {
 }
 
 #[tokio::test]
-async fn inactive_accounts_and_scope_mismatches_are_not_found() {
+async fn inactive_accounts_are_not_found() {
     let acct = AccountId::generate();
     let mut info = MockDirectory::active(acct);
     info = info.with_status(AccountStatus::ReauthRequired);
@@ -783,22 +781,6 @@ async fn inactive_accounts_and_scope_mismatches_are_not_found() {
     assert_eq!(
         f.resolver
             .resolve(req(&f.key, "UA", Some(&allowed)))
-            .await
-            .unwrap_err(),
-        ResolveError::NotFound
-    );
-    // Outside the allowed task scope the lookup finds nothing.
-    {
-        let mut accounts = f.dir.accounts.lock().unwrap();
-        accounts[0] = accounts[0].clone().with_status(AccountStatus::Active);
-    }
-    assert_eq!(
-        f.resolver
-            .resolve(req(
-                &f.key,
-                "UA",
-                Some(&std::collections::HashSet::from([TaskId::generate()]))
-            ))
             .await
             .unwrap_err(),
         ResolveError::NotFound

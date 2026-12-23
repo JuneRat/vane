@@ -2,7 +2,7 @@ use super::*;
 use reqwest::{Client, Method};
 use std::{
     collections::BTreeMap,
-    process::{Child, Command, Stdio},
+    process::{Child, Command},
     time::Instant,
 };
 #[path = "measure/full_window.rs"]
@@ -89,14 +89,14 @@ async fn http(
     )
 }
 
-async fn completed_refresh_request(client: &Client, c: &Config, proxies: usize) -> Value {
+async fn completed_refresh_request(client: &Client, c: &Config, listeners: usize) -> Value {
     let began = Instant::now();
     let (status, accepted) = http(
         client,
         c,
         Method::POST,
         &format!("/api/v1/sync-tasks/{}/run", c.task),
-        Some(json!({"mode":"FULL","directory":"wide-00034","idempotency_key":format!("capacity-refresh-{proxies}")})),
+        Some(json!({"mode":"FULL","directory":"wide-00034","idempotency_key":format!("capacity-refresh-{listeners}")})),
     )
     .await;
     assert_eq!(status, 202, "refresh setup admission failed");
@@ -315,7 +315,7 @@ async fn playback(client: Client, ports: Vec<String>, rounds: usize, offset: usi
     samples
 }
 
-async fn start(c: &Config, path: &Path, tokens: &[String], n: usize) -> (Children, Vec<String>) {
+async fn start(c: &Config, path: &Path, addresses: &[String], n: usize) -> (Children, Vec<String>) {
     let mut children = Children(Vec::new());
     let log = std::fs::File::create(c.root.join("core.log")).unwrap();
     children.0.push(
@@ -328,6 +328,7 @@ async fn start(c: &Config, path: &Path, tokens: &[String], n: usize) -> (Childre
             ])
             .env_clear()
             .env("VANE_CAPACITY_CHILD", path)
+            .env("VANE_CAPACITY_LISTEN", addresses[..n].join(","))
             .env("RUST_BACKTRACE", "1")
             .stdout(log.try_clone().unwrap())
             .stderr(log)
@@ -336,39 +337,7 @@ async fn start(c: &Config, path: &Path, tokens: &[String], n: usize) -> (Childre
     );
     let client = client();
     ready(&client, c, &mut children).await;
-    let empty = c.root.join("empty.toml");
-    std::fs::write(&empty, "").unwrap();
-    let mut ports = Vec::new();
-    for (i, token) in tokens.iter().take(n).enumerate() {
-        let port = unused_addr();
-        let core = format!("http://{}", c.admin);
-        children.0.push(
-            Command::new(env!("CARGO_BIN_EXE_vane"))
-                .args([
-                    "proxy",
-                    "--config",
-                    empty.to_str().unwrap(),
-                    "--core-url",
-                    &core,
-                    "--node-id",
-                    &format!("capacity-{i}"),
-                    "--proxy-listen",
-                    &port,
-                    "--metrics-listen",
-                    "127.0.0.1:0",
-                    "--sidecar-poll-secs",
-                    "1",
-                ])
-                .env_clear()
-                .env("VANE_SIDECAR_TOKEN", token)
-                .env("VANE_CAPACITY_TIMING", "1")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        ports.push(port);
-    }
+    let ports = addresses[..n].to_vec();
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let mut ready = true;
@@ -507,7 +476,7 @@ async fn configure_schedules(client: &Client, c: &Config, pool: &sqlx::PgPool) {
 pub async fn run(
     c: &Config,
     path: &Path,
-    tokens: &[String],
+    addresses: &[String],
     calls: Arc<mock::Calls>,
     seed_secs: f64,
     db_bytes: i64,
@@ -534,18 +503,18 @@ pub async fn run(
     // to 90 seconds. Preserve the original 30 rounds as a separate gate.
     let rounds = if scheduled { 55 } else { rounds };
     if c.full_window {
-        let report = full_window::run(c, path, tokens, &pool, seed_secs, db_bytes, videos).await;
+        let report = full_window::run(c, path, addresses, &pool, seed_secs, db_bytes, videos).await;
         pool.close().await;
         return report;
     }
     if std::env::var("VANE_CAPACITY_PROFILE_PREPARATION").as_deref() == Ok("1") {
-        let profile = materialization(c, path, tokens, &pool, &client, videos).await;
+        let profile = materialization(c, path, addresses, &pool, &client, videos).await;
         pool.close().await;
         return json!({"schema":1,"complete":false,"profile_preparation":true,"videos":videos,"companion_files":videos*2,"seed_secs":seed_secs,"checks":{"functional":profile["functional"]},"materialization":profile});
     }
     for n in [2, 4].into_iter().filter(|&n| !scheduled || n == 4) {
         for background in [false, true] {
-            let (children, ports) = start(c, path, tokens, n).await;
+            let (children, ports) = start(c, path, addresses, n).await;
             // A completed request atomically creates the current durable refresh
             // intent. A bare prewarm signal without waiting targets does not.
             let refresh_setup = if background {
@@ -627,7 +596,7 @@ pub async fn run(
                 });
             }
             eprintln!(
-                "capacity: {n} proxies, background={background}, five sessions x {rounds} requests"
+                "capacity: {n} listeners, background={background}, five sessions x {rounds} requests"
             );
             if scheduled && background {
                 let response = client
@@ -700,7 +669,7 @@ pub async fn run(
             for s in &samples {
                 *statuses.entry(s.status).or_insert(0usize) += 1;
             }
-            let phase = json!({"cron":cron,"proxies":n,"background":background,"duration_secs":phase_secs,"errors":errors,"statuses":statuses,"latency":summary,
+            let phase = json!({"cron":cron,"listeners":n,"background":background,"duration_secs":phase_secs,"errors":errors,"statuses":statuses,"latency":summary,
             "cold":quantiles(samples.iter().filter(|s|s.kind=="cold_or_reresolve").map(|s|s.elapsed_ms)),
             "seek":quantiles(samples.iter().filter(|s|s.kind=="seek").map(|s|s.elapsed_ms)),
             "scheduled_latency":quantiles(samples.iter().map(|s|s.scheduled_ms)),"calls_before":before,"calls_after":after,"monitor":monitoring,"requests":samples,"prewarm":prewarm,"refresh_setup":refresh_setup,"organizer_plans":plans_after-plans_before,"organizer_admission_refusals":organizer_refusals.load(std::sync::atomic::Ordering::Relaxed),"background_exercised":background_exercised});
@@ -754,7 +723,7 @@ pub async fn run(
     }
     for pair in phases.as_chunks::<2>().0 {
         checks.insert(
-            format!("{}_proxy_interference", pair[0]["proxies"]),
+            format!("{}_listener_interference", pair[0]["listeners"]),
             interference(pair, "latency"),
         );
         if scheduled {
@@ -779,7 +748,7 @@ pub async fn run(
         pool.close().await;
         return json!({"schema":3,"revision":vane_server::BUILD_REVISION,"complete":true,"scheduled":true,"videos":videos,"rounds":rounds,"phases":phases,"checks":checks});
     }
-    let memory = materialization(c, path, tokens, &pool, &client, videos).await;
+    let memory = materialization(c, path, addresses, &pool, &client, videos).await;
     checks.insert(
         "functional".into(),
         json!(
@@ -792,20 +761,20 @@ pub async fn run(
     );
     let baseline = memory["baseline_latency"]["p95_ms"].as_f64().unwrap();
     let actual = memory["playback_latency"]["p95_ms"].as_f64().unwrap();
-    checks.insert("4_proxy_materialization_interference".into(),json!({"baseline_ms":baseline,"background_ms":actual,"allowed_increase_ms":(baseline*0.2).max(50.0),"passed":actual<=baseline+(baseline*0.2).max(50.0)}));
-    let probes = growth_probes(c, path, tokens, &client).await;
+    checks.insert("4_listener_materialization_interference".into(),json!({"baseline_ms":baseline,"background_ms":actual,"allowed_increase_ms":(baseline*0.2).max(50.0),"passed":actual<=baseline+(baseline*0.2).max(50.0)}));
+    let probes = growth_probes(c, path, addresses, &client).await;
     let platform = Command::new("uname").args(["-srm"]).output().unwrap();
     let report = json!({"schema":1,"complete":true,"revision":vane_server::BUILD_REVISION,"platform":String::from_utf8_lossy(&platform.stdout).trim(),
         "videos":videos,"companion_files":videos*2,"directories":videos/10,"mock_delay_ms":25,"seed_secs":seed_secs,"database_bytes_after_seed":db_bytes,
         "resource_policy":vane_core::resources::ResourceParams::default(),"account_quota":"production defaults","phases":phases,"checks":checks,"materialization":memory,"growth_probes":probes,
-        "memory_scope":"RSS bytes: first PID is isolated core, remaining PIDs are proxy processes; parent mock/load/fixture excluded. PostgreSQL container memory is measured separately, never added to RSS.",
+        "memory_scope":"RSS bytes: single process with embedded playback listeners; parent mock/load/fixture excluded. PostgreSQL container memory is measured separately, never added to RSS.",
         "limits":["local loopback and PostgreSQL container; not NAS certification","302 only; no CDN byte transfer or client decoding","organizer preview only; no cloud write execution","full materialization resumes a seeded completed listing; no claim of full wire traversal throughput","background scan admitted before other background workers; not simultaneous trigger admission","p99 is descriptive with limited samples"]});
     pool.close().await;
     report
 }
 
-async fn growth_probes(c: &Config, path: &Path, tokens: &[String], client: &Client) -> Value {
-    let (children, _) = start(c, path, tokens, 4).await;
+async fn growth_probes(c: &Config, path: &Path, addresses: &[String], client: &Client) -> Value {
+    let (children, _) = start(c, path, addresses, 4).await;
     let (tx, rx) = tokio::sync::watch::channel(false);
     let monitoring = tokio::spawn(monitor(client.clone(), c.clone(), children.ids(), rx));
     let paths: Value = client
@@ -839,7 +808,7 @@ async fn growth_probes(c: &Config, path: &Path, tokens: &[String], client: &Clie
 async fn materialization(
     c: &Config,
     path: &Path,
-    tokens: &[String],
+    addresses: &[String],
     pool: &sqlx::PgPool,
     client: &Client,
     videos: usize,
@@ -851,8 +820,8 @@ async fn materialization(
     let baseline_samples = if profile {
         Vec::new()
     } else {
-        let (baseline_children, baseline_ports) = start(c, path, tokens, 4).await;
-        eprintln!("capacity: matched four-proxy materialization baseline");
+        let (baseline_children, baseline_ports) = start(c, path, addresses, 4).await;
+        eprintln!("capacity: matched four-listener materialization baseline");
         let samples = playback(client.clone(), baseline_ports, 30, 500).await;
         stop(c, baseline_children).await;
         samples
@@ -893,11 +862,11 @@ async fn materialization(
     app.shutdown(Duration::from_secs(5)).await;
     drop(app);
     let began = Instant::now();
-    let (children, ports) = start(c, path, tokens, 4).await;
+    let (children, ports) = start(c, path, addresses, 4).await;
     let (tx, rx) = tokio::sync::watch::channel(false);
     let monitoring = tokio::spawn(monitor(client.clone(), c.clone(), children.ids(), rx));
     eprintln!(
-        "capacity: full materialization of {} rows with four proxies",
+        "capacity: full materialization of {} rows with four listeners",
         videos * 3
     );
     let playback_client = client.clone();

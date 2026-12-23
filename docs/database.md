@@ -12,9 +12,15 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[单一基
 
 ## 主密钥与目录身份绑定
 
-基线在 `sync_tasks` 上维护 `local_root_dev`、`local_root_ino`，以规范十进制字符串保存无符号 64 位值。两列同时为空表示尚未确认。登记时在事务外核对目录，在全局根锁内复核完整登记快照。已退役目录继续占用原身份。日常维护暂停/继续不修改目录身份绑定；执行显式备份恢复确认（`admit`）时才重新校验并原子写入确认的目录身份。
+基线在 `sync_tasks` 上维护 `local_root_dev`、`local_root_ino`，以规范十进制字符串保存无符号 64 位值。两列同时为空表示尚未确认。登记时在事务外核对目录，在全局根锁内复核完整登记快照。删除事务提交后才释放原身份。日常维护暂停/继续不修改目录身份绑定；执行显式备份恢复确认（`admit`）时才重新校验并原子写入确认的目录身份。
 
 基线包含单行表 `master_key_check`。core/all 首次启动生成随机标识，用主密钥和专用行 AAD 封装固定校验值。并发插入冲突后读取并验证胜出的记录。运行角色不能更新或删除该行。后续启动先核验再恢复业务。只读恢复不补写记录，缺失、损坏或密钥不符均失败。详见[成套备份](deployment.md#备份前提)。
+
+## 同步目录释放
+
+删除持有任务会话锁，在短事务中取得入库受理与根登记锁，锁定任务行并复核代次和依赖。按外键顺序释放可清理的观察、请求、调用凭据与索引，路由修订随事务提交。停止请求先单独提交 stop_token 和取消标记，阻止新运行、入库和凭据签发，配置编辑使该停止令牌失效。删除失败不会释放目录。
+
+已结算的整理交接保留原任务、运行标识、绑定哈希和终态 archived_result，生成列 live_task_id、live_run_id 只对未归档交接施加外键。整理完成事实、规则退役和未决处置保护保持不变。
 
 ## 整理通知
 
@@ -32,7 +38,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[单一基
 | library | sync_tasks 当前绑定与策略、library_requests、cron/事件/重试身份、sync_runs 与分页暂存、cloud_dirs、media_files、观察/覆盖/缺失与子树核验 |
 | organizer | 规则、周期检查（`organizer_checks`）、预演、当前执行日志、控制/处置、目录占用、完成事实、告警与可靠入库交接 |
 | media | 媒体实例、任务绑定、持久刷新意向、预热策略/进度与逐视频发现目标 |
-| 管理与播放 | 节点授权/实例范围、维护暂停与恢复模式开关（`recovery_admission`，区分 `maintenance` 与 `recovery`）、主密钥校验（`master_key_check`）、配置修订、运行历史、告警和有界观测 |
+| 管理与播放 | 全局 NAS 取源列表、维护暂停与恢复模式开关（`recovery_admission`，区分 `maintenance` 与 `recovery`）、主密钥校验（`master_key_check`）、配置修订、运行历史、告警和有界观测 |
 
 `organizer_checks` 按规则保存规则更新时间、下次检查时间与可选稳定摘要。Web 写入许可存入 `application_settings.organizer_write`（见[定时检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
 
@@ -48,12 +54,12 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 - 运行分页将文件暂存、该页的 cloud_dirs 目录观察和检查点放入同一短事务，归属和序号取自运行行。并发遍历提交后才公布内存游标，失败或中断可从上一页重试。固定目录观察的分页同样原子提交。物化和外部 HTTP 在事务外进行。
 - 当前子树检查点保存版本 1、固定路径和目录 ID，旧无身份或无版本检查点不再读取。
 - 整理完成事实与持久入库请求同事务，入库结算与媒体刷新意向同事务。效果成功和下游结果分别表达。
-- 凭据 CAS、unknown effects、不可变审计、受管文件强指纹与当前节点授权持续受保护。
+- 凭据 CAS、unknown effects、不可变审计、受管文件强指纹与账号状态校验持续受保护。
 - 恢复开放会清空派生缺失进度并保留观察审计，不允许旧观察直接越过新的宽限。
 
 ## 迁移与版本边界
 
-开发版仅使用 [2026122301_current.sql](../crates/vane-db/migrations/2026122301_current.sql)，已合入输出补偿及恢复模式。初始化在会话锁内复查目标。保留任务退役、逐实例解析和节点授权，移除 `output_play_keys`。
+开发版仅使用 [2026122302_current.sql](../crates/vane-db/migrations/2026122302_current.sql)，已合入输出补偿及恢复模式。初始化在会话锁内复查目标。移除任务退役、逐实例解析和节点授权表。全局来源随 application_settings.nas_address 版本一起更新。
 
 `account_115_identities` 以账号为主键，`user_id` 唯一并保留 1–32 位 ASCII 数字原文。扫码先在事务外核验身份，再原子保存凭据和 UID。并发新建按 UID 串行，更新检查原身份和凭据版本，重复提交同一授权会话不重复写入。
 
@@ -65,6 +71,6 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 当前 [format 3 成套备份](deployment.md#备份前提)要求完整、静止、独立的 /data 快照，必须包含与数据库配对的 `master.key`。数据库 dump、全部当前库存、凭据审计引用和文件清单必须匹配，旧 schema、format 1/2 和 key-only bundle 明确拒绝。
 
-只读恢复入口先核对精确 schema，再读取当前账号、策略、节点授权与入库/整理/预热配置，不执行迁移、重放或派发。实际恢复前运行 `vane prepare-recovery` 开启维护暂停，按[恢复顺序](deployment.md#恢复顺序)核对绑定后在控制台或 CLI 解除暂停。源码和镜像验证见[验证索引](validation/README.md)。
+只读恢复入口先核对精确 schema，再读取当前账号、策略、NAS 设置与入库/整理/预热配置，不执行迁移、重放或派发。实际恢复前运行 `vane prepare-recovery` 开启维护暂停，按[恢复顺序](deployment.md#恢复顺序)核对绑定后在控制台或 CLI 解除暂停。源码和镜像验证见[验证索引](validation/README.md)。
 
 部分源码注释中的 `database.md §` 编号对应[重设计前的数据库章节](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/database-baseline.md)，仅供历史追溯。

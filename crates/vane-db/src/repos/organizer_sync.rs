@@ -10,7 +10,7 @@ use vane_organizer::{
     enums::OrganizerSyncStatus as Status,
 };
 
-const COLUMNS: &str = "id,execution_id,directory_step,status,task_id,task_root_id,task_root_path,relative_path,binding_hash,sync_run_id,issue_code,retry_after";
+const COLUMNS: &str = "id,execution_id,directory_step,status,task_id,task_root_id,task_root_path,relative_path,binding_hash,sync_run_id,issue_code,retry_after,archived_result";
 
 #[derive(sqlx::FromRow)]
 struct CompletionRow {
@@ -30,6 +30,7 @@ struct Row {
     relative_path: Option<String>,
     binding_hash: String,
     sync_run_id: Option<Uuid>,
+    archived_result: Option<String>,
     issue_code: Option<String>,
     retry_after: OffsetDateTime,
 }
@@ -40,6 +41,7 @@ pub struct StoredSyncRequest {
     pub completion: ExecutionCompletion,
     pub status: Status,
     pub sync_run_id: Option<Uuid>,
+    pub archived_result: Option<vane_library::enums::SyncRunStatus>,
     pub issue_code: Option<String>,
     pub retry_after: OffsetDateTime,
 }
@@ -255,7 +257,7 @@ async fn validated(pool: &PgPool, row: Row) -> Result<StoredSyncRequest> {
     {
         return Err(DbError::invariant("sync handoff row binding mismatch"));
     }
-    if row.sync_run_id.is_some() {
+    if row.sync_run_id.is_some() && row.archived_result.is_none() {
         bound_run(pool, &handoff)
             .await?
             .ok_or_else(|| DbError::invariant("accepted sync run disappeared"))?;
@@ -266,6 +268,12 @@ async fn validated(pool: &PgPool, row: Row) -> Result<StoredSyncRequest> {
         completion,
         status,
         sync_run_id: row.sync_run_id,
+        archived_result: row
+            .archived_result
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| DbError::invariant("invalid archived sync result"))?,
         issue_code: row.issue_code,
         retry_after: row.retry_after,
     })

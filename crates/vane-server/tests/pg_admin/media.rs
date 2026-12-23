@@ -82,7 +82,7 @@ async fn media_registry_pages_past_disabled_bindings_and_rechecks_current_config
         assert!(registry.bindings(task,None).await.unwrap().items().is_empty());
         sqlx::query("UPDATE sync_tasks SET enabled=TRUE WHERE id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
-        sync_tasks::delete(&pool,task).await.unwrap();
+        delete_fixture_row(&pool,task).await.unwrap();
         assert!(!registry.current(task,binding).await.unwrap());
         assert!(registry.bindings(task,None).await.unwrap().items().is_empty());
     }).await;

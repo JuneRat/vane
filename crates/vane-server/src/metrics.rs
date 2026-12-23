@@ -23,11 +23,6 @@ pub(crate) async fn scrape(app: &App) -> Result<String, Box<dyn std::error::Erro
     out.push_str(&vane_core::metrics::node_info(&cfg.node_id, cfg.role));
     writeln!(
         out,
-        "# HELP vane_connected_proxy_nodes Active authenticated proxy nodes.\n# TYPE vane_connected_proxy_nodes gauge\nvane_connected_proxy_nodes {}",
-        app.nodes.active().len()
-    )?;
-    writeln!(
-        out,
         "# HELP vane_token_buffered_accounts Accounts awaiting credential persistence.\n# TYPE vane_token_buffered_accounts gauge\nvane_token_buffered_accounts {}",
         app.tokens.pending_count()
     )?;

@@ -52,14 +52,14 @@ impl prewarm::Record {
 // Both polling and per-task selection use the same current eligibility/deadlines.
 const ELIGIBLE_WORK: &str = "SELECT p.task_id,p.generation,0 AS mode,GREATEST(p.next_run_at,p.auto_next_at) AS due_at
     FROM task_prewarm p JOIN sync_tasks t ON t.id=p.task_id JOIN accounts a ON a.id=t.account_id
-    WHERE (p.enabled OR p.manual_requested) AND t.enabled AND t.retired_at IS NULL AND a.status=$3
+    WHERE (p.enabled OR p.manual_requested) AND t.enabled AND a.status=$3
     AND p.next_run_at<=NOW() AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW())
     UNION ALL
     SELECT p.task_id,p.generation,1 AS mode,MIN(GREATEST(q.next_attempt_at,q.ready_at,p.auto_next_at)) AS due_at
     FROM task_prewarm p JOIN prewarm_targets q ON q.task_id=p.task_id
     JOIN media_servers s ON s.id=q.media_server_id AND s.enabled
     JOIN sync_tasks t ON t.id=p.task_id JOIN accounts a ON a.id=t.account_id
-    WHERE p.auto_new AND t.enabled AND t.retired_at IS NULL AND a.status=$3
+    WHERE p.auto_new AND t.enabled AND a.status=$3
     AND q.next_attempt_at<=NOW() AND (q.ready_at IS NULL OR q.ready_at<=NOW())
     AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW()) GROUP BY p.task_id,p.generation";
 
@@ -244,15 +244,18 @@ impl PrewarmCommandStore for PgPrewarmStore {
     async fn enqueue_manual(&self, request: &ManualRequest) -> Result<(), CommandError> {
         let mut tx = self.pool.begin().await.map_err(|_| CommandError::Storage)?;
         let task = request.task();
-        // SHARE conflicts with task/account disable and retirement. The enabled
+        // SHARE conflicts with task/account disable and deletion. The enabled
         // binding and server are also locked until the request commits.
-        let context: Option<(Uuid, bool, bool)> = sqlx::query_as(
-            "SELECT account_id,enabled,retired_at IS NOT NULL FROM sync_tasks WHERE id=$1 FOR SHARE"
-        ).bind(task.as_uuid()).fetch_optional(&mut *tx).await.map_err(|_| CommandError::Storage)?;
-        let Some((account, enabled, retired)) = context else {
+        let context: Option<(Uuid, bool)> =
+            sqlx::query_as("SELECT account_id,enabled FROM sync_tasks WHERE id=$1 FOR SHARE")
+                .bind(task.as_uuid())
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|_| CommandError::Storage)?;
+        let Some((account, enabled)) = context else {
             return Err(CommandError::MissingTask);
         };
-        if !enabled || retired {
+        if !enabled {
             return Err(CommandError::DisabledTask);
         }
         let status: Option<String> =

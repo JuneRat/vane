@@ -4,14 +4,13 @@
 
 use vane_media::{PathPrefixMapping, ServerKind};
 
-use std::{collections::HashSet, net::IpAddr, sync::Arc};
+use std::{net::IpAddr, sync::Arc};
 
 use async_trait::async_trait;
 use vane_core::{
     entity::UpstreamUrl,
     enums::{DriverKind, QuotaClass},
     ids::{MediaServerId, PlayKey, TaskId},
-    path::LocalRoot,
 };
 use vane_proxy::{
     LinkResolver, MediaServerRoute, ProxyConfig, ProxyState, ResolveError, ResolveRequest,
@@ -23,7 +22,7 @@ use vane_proxy::{
 pub struct Recorded {
     pub driver: DriverKind,
     pub play_key: String,
-    pub allowed: Option<HashSet<TaskId>>,
+
     pub ua: String,
     pub client_ip: Option<IpAddr>,
     /// Quota class hint carried in the request (§5.3).
@@ -74,7 +73,7 @@ impl LinkResolver for RecordingResolver {
         self.calls.lock().await.push(Recorded {
             driver: req.driver,
             play_key: req.play_key.as_str().to_owned(),
-            allowed: req.allowed_tasks.cloned(),
+
             ua: req.user_agent.to_owned(),
             client_ip: req.client_ip,
             class: req.class,
@@ -113,13 +112,7 @@ pub struct ServerSpec {
     pub upstream: String,
     /// Task scope (`task_media_servers`).
     pub scope: Vec<TaskId>,
-    /// Every task root the proxy may use for inference.
-    pub roots: Vec<(TaskId, &'static str)>,
     pub prefixes: Vec<(&'static str, &'static str)>,
-}
-
-pub fn root(raw: &str) -> LocalRoot {
-    vane_core::path::normalize_local_root(raw).unwrap()
 }
 
 pub fn server(id: u8, spec: ServerSpec) -> MediaServerRoute {
@@ -133,16 +126,8 @@ pub fn server_with_kind(id: u8, spec: ServerSpec, kind: ServerKind) -> MediaServ
         kind,
         upstream: UpstreamUrl::new(&spec.upstream).unwrap(),
         route_host: spec.host.map(str::to_owned),
-        resolver_host: None,
-        resolver_allow_cidrs: Arc::from([]),
         listen_port: spec.port,
-        allowed_tasks: Arc::new(spec.scope.into_iter().collect()),
-        task_roots: Arc::from(
-            spec.roots
-                .iter()
-                .map(|(t, r)| (*t, root(r)))
-                .collect::<Vec<_>>(),
-        ),
+        bound_tasks: Arc::new(spec.scope.into_iter().collect()),
         path_prefix_map: Arc::from(
             spec.prefixes
                 .iter()

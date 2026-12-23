@@ -110,11 +110,6 @@ impl Project<'_> {
             "SELECT jsonb_build_object('reviews',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM library_subtree_reviews r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY review_id,object_id) FROM library_subtree_members m),'observations',(SELECT jsonb_agg(to_jsonb(o) ORDER BY request_id) FROM library_observations o))"]))
     }
 
-    fn resolver_snapshot(&self, database: &str) -> Vec<u8> {
-        success(self.compose().args(["exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "fixture", "-d", database,
-            "-c", "SELECT jsonb_agg(jsonb_build_object('resolver_host',resolver_host,'resolver_allow_cidrs',resolver_allow_cidrs) ORDER BY id) FROM media_servers"]))
-    }
-
     fn events_snapshot(&self, database: &str) -> Vec<u8> {
         success(self.compose().args(["exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "fixture", "-d", database,
             "-c", "SELECT jsonb_build_object('sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY account_id) FROM account_event_sources s),'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM task_event_jobs j))"]))
@@ -130,19 +125,12 @@ impl Project<'_> {
         let subtrees = self.subtrees_snapshot("source");
         let cleanup = self.cleanup_snapshot("source");
         cleanup::verify_fixture(&cleanup);
-        let resolver = self.resolver_snapshot("source");
-        let fields: serde_json::Value = serde_json::from_slice(&resolver).unwrap();
-        assert_eq!(fields[0]["resolver_host"], "resolver.fixture");
-        assert_eq!(
-            fields[0]["resolver_allow_cidrs"].as_array().unwrap().len(),
-            2
-        );
         let expected = self.prewarm_snapshot("source");
         let events = self.events_snapshot("source");
         let settings_identity_routes = self.settings_identity_routes_snapshot("source");
         let current: serde_json::Value = serde_json::from_slice(&settings_identity_routes).unwrap();
         let settings = current["settings"].as_array().unwrap();
-        assert_eq!(settings.len(), 5);
+        assert_eq!(settings.len(), 6);
         let app_id = settings
             .iter()
             .find(|setting| setting["key"] == "open115_app_id")
@@ -208,11 +196,6 @@ impl Project<'_> {
             "cleanup restore: complete directory/FULL and paused FULL evidence with original grace references preserved"
         );
         assert_eq!(
-            self.resolver_snapshot("prewarm_restore"),
-            resolver,
-            "resolver isolation columns survive restore"
-        );
-        assert_eq!(
             self.prewarm_snapshot("prewarm_restore"),
             expected,
             "restoring must preserve prewarm policy, generation, cursor and deadline"
@@ -265,8 +248,8 @@ fn seed(project: &Project, key: &MasterKey, with_events: bool) {
     let sql = format!("
         INSERT INTO accounts(id,name,driver_kind,status,credentials_enc,refresh_token_expires_at)
         VALUES ('{account}','a','115','DISABLED',decode('{token}','hex'),now());
-        INSERT INTO media_servers(id,name,server_kind,upstream_url,api_key_enc,route_host,resolver_host,resolver_allow_cidrs,enabled)
-        VALUES ('{server}','s','JELLYFIN','http://fixture',decode('{api_key}','hex'),'fixture','resolver.fixture','[\"10.2.0.10/32\",\"2001:db8::/64\"]'::jsonb,false);
+        INSERT INTO media_servers(id,name,server_kind,upstream_url,api_key_enc,route_host,enabled)
+        VALUES ('{server}','s','JELLYFIN','http://fixture',decode('{api_key}','hex'),'fixture',false);
         INSERT INTO sync_tasks(name,account_id,remote_root_id,remote_root_path,local_root,enabled)
         VALUES ('task','{account}','0','/','/fixture',false);
         {event_sql}
@@ -299,7 +282,7 @@ fn seed(project: &Project, key: &MasterKey, with_events: bool) {
 }
 
 fn seed_settings_and_identity(project: &Project) {
-    project.sql("INSERT INTO application_settings(key,value) VALUES ('open115_app_id','18446744073709551615');
+    project.sql("INSERT INTO application_settings(key,value) VALUES ('open115_app_id','18446744073709551615'), ('nas_address','[\"192.168.1.5\",[],10032,[\"192.168.1.10/32\"]]');
         INSERT INTO account_115_identities(account_id,user_id,last_auth_session_id)
         SELECT id,'18446744073709551615','019b2d34-0000-7000-8000-000000000001' FROM accounts");
 }

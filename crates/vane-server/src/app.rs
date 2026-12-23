@@ -120,7 +120,6 @@ pub struct App {
     pub resolver: Arc<DirectLinkResolver>,
     /// Reverse-proxy state.
     pub proxy: Arc<ProxyState>,
-    pub nodes: Arc<crate::nodes::NodeRegistry>,
     /// Recent sanitized service and playback logs, never persisted to the DB.
     pub logs: Arc<crate::logs::LogStore>,
     pub(crate) profiles: crate::admin::profiles::Profiles,
@@ -417,7 +416,6 @@ impl App {
             engine,
             resolver,
             proxy,
-            nodes: Arc::new(crate::nodes::NodeRegistry::default()),
             notifier,
             media_control,
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
@@ -768,7 +766,7 @@ pub fn proxy_config(cfg: &StaticConfig) -> ProxyConfig {
             .chain(cfg.internal_base_aliases.iter().cloned())
             .collect(),
         trusted_proxy_hops: cfg.trusted_proxy_hops,
-        resolver_isolation_mode: cfg.resolver_isolation_mode,
+        resolver_sources: cfg.resolver_sources.clone(),
         playback_rules: cfg.playback_rules.clone(),
         direct_link_rewrites: cfg.direct_link_rewrites.clone(),
         ..ProxyConfig::default()
@@ -793,9 +791,7 @@ pub fn sync_policy(cfg: &StaticConfig) -> SyncPolicy {
     }
 }
 
-/// Build the routing table: every enabled media server with its task scope
-/// (`task_media_servers`) and the roots of **all** tasks for `Item.Path`
-/// inference (architecture.md §3.3).
+/// Load enabled media routes and bindings for usage reporting.
 pub async fn load_server_table(pool: &PgPool, key: &MasterKey) -> Result<ServerTable, ServerError> {
     Ok(load_server_snapshot(pool, key).await?.1)
 }
@@ -821,12 +817,6 @@ async fn load_server_snapshot(
         .map(crate::admin::api_keys::decode_stored)
         .transpose()?
         .unwrap_or_default();
-    let tasks = sync_tasks::list_in_tx(&mut tx).await?;
-    let roots: Vec<(TaskId, LocalRoot)> = tasks
-        .iter()
-        .map(|t| (t.id(), t.local_root().clone()))
-        .collect();
-    let task_roots: Arc<[(TaskId, LocalRoot)]> = roots.into();
     let bindings = media_servers::bindings_all_in_tx(&mut tx).await?;
     let mut allowed_by_server: HashMap<uuid::Uuid, HashSet<TaskId>> = HashMap::new();
     for binding in bindings {
@@ -858,11 +848,8 @@ async fn load_server_snapshot(
             kind: server.server_kind(),
             upstream: server.upstream_url().clone(),
             route_host: server.route_host().map(str::to_owned),
-            resolver_host: server.resolver_host().map(str::to_owned),
-            resolver_allow_cidrs: Arc::from(server.resolver_allow_cidrs().to_vec()),
             listen_port: server.listen_port(),
-            allowed_tasks: Arc::new(allowed),
-            task_roots: Arc::clone(&task_roots),
+            bound_tasks: Arc::new(allowed),
             path_prefix_map: Arc::from(server.path_prefix_map().to_vec()),
         });
     }

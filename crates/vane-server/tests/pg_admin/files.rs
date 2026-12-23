@@ -138,7 +138,7 @@ async fn managed_catalog_filters_literal_paths_paginates_and_reports_local_facts
         std::fs::remove_file(&path).unwrap();
         let (_, detail) = admin_call(app.clone(), "GET", &detail_uri, Some(TOKEN), None).await;
         assert_eq!(detail["local"]["state"], "MISSING");
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_fixture_row(&pool, task).await.unwrap();
         accounts::delete(&pool, account).await.unwrap();
     })
     .await;
@@ -239,7 +239,7 @@ async fn managed_repair_api_checks_versions_auth_scope_and_returns_durable_run_r
             .0,
             400
         );
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_fixture_row(&pool, task).await.unwrap();
         accounts::delete(&pool, account).await.unwrap();
     })
     .await;

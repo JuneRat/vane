@@ -372,7 +372,6 @@ async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_se
             "/api/v1/settings/policies",
             "/api/v1/sync-tasks",
             "/api/v1/media-files",
-            "/api/v1/nodes",
         ] {
             let (status, headers, _) =
                 call(&fx.app, "GET", path, Some(&cookie), None, None, None, None).await;
@@ -459,7 +458,8 @@ async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_se
             .0,
             403
         );
-        for path in ["/metrics", "/internal/v1/proxy/snapshot"] {
+        {
+            let path = "/metrics";
             assert_eq!(
                 call(
                     &fx.app,
@@ -499,36 +499,13 @@ async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_se
                 Some(&cookie),
                 None,
                 None,
-                Some("sidecar-test-only"),
+                None,
                 None
             )
             .await
             .0,
-            401
+            404
         );
-        let (code, grant) = admin_call(
-            fx.app.clone(),
-            "POST",
-            "/api/v1/proxy-grants",
-            Some(TOKEN),
-            Some(serde_json::json!({"node_id":"session-edge","server_ids":[]})),
-        )
-        .await;
-        assert_eq!(code, 201, "{grant}");
-        let request = Request::builder()
-            .uri("/internal/v1/proxy/snapshot")
-            .header(
-                header::AUTHORIZATION,
-                format!("Bearer {}", grant["token"].as_str().unwrap()),
-            )
-            .header("X-Vane-Node-Id", "session-edge")
-            .body(Body::empty())
-            .unwrap();
-        let response = vane_server::admin::router(fx.app.clone())
-            .oneshot(request)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 200);
         assert!(fx._wire.received_requests().await.unwrap().is_empty());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
@@ -695,7 +672,7 @@ async fn browser_sessions_expire_rotate_and_are_lost_on_core_restart() {
             .0,
             200
         );
-        fx.env.set("VANE_ADMIN_TOKEN", "sidecar-test-only");
+        fx.env.set("VANE_LOG_LEVEL", "invalid");
         assert!(fx.app.reload_config().is_err());
         assert_eq!(
             call(
@@ -712,6 +689,7 @@ async fn browser_sessions_expire_rotate_and_are_lost_on_core_restart() {
             .0,
             200
         );
+        fx.env.set("VANE_LOG_LEVEL", "info");
         fx.env.set("VANE_ADMIN_TOKEN", "rotated-test-only");
         fx.app.reload_config().unwrap();
         assert_eq!(

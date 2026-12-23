@@ -144,7 +144,7 @@ export function Runs({
               const task = tasks.find((t) => t.id === run.task_id);
               const taskName = task?.name || run.task_id;
               const openRun = () => {
-                if (run.request_owned && task && !task.retired_at)
+                if (run.request_owned && task)
                   navigate(`tasks/${task.id}/sync`, { request_id: run.id });
                 else setOpenId(run.id);
               };

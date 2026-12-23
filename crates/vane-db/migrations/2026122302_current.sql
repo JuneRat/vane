@@ -17,9 +17,9 @@ BEGIN
     ELSE
         NEW.library_generation := OLD.library_generation;
     END IF;
-    IF (NEW.incremental_cron_expr,NEW.enabled,NEW.retired_at,NEW.library_generation)
+    IF (NEW.incremental_cron_expr,NEW.enabled,NEW.library_generation)
         IS DISTINCT FROM
-       (OLD.incremental_cron_expr,OLD.enabled,OLD.retired_at,OLD.library_generation) THEN
+       (OLD.incremental_cron_expr,OLD.enabled,OLD.library_generation) THEN
         NEW.incremental_schedule_generation := gen_random_uuid();
     ELSE
         NEW.incremental_schedule_generation := OLD.incremental_schedule_generation;
@@ -82,19 +82,6 @@ BEGIN
     SELECT details_archived_at INTO archived FROM library_observations WHERE request_id=reference FOR SHARE;
     IF archived IS NOT NULL THEN
         RAISE EXCEPTION 'observation detail is archived' USING ERRCODE='23514';
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-CREATE FUNCTION public.guard_retired_task_admission() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE retirement TIMESTAMPTZ;
-BEGIN
-    SELECT retired_at INTO retirement FROM sync_tasks WHERE id=NEW.task_id FOR SHARE;
-    IF retirement IS NOT NULL THEN
-        RAISE EXCEPTION 'task is retired' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
 END;
@@ -443,9 +430,7 @@ CREATE TABLE public.media_servers (
     route_host character varying(255),
     listen_port integer,
     path_prefix_map jsonb DEFAULT '[]'::jsonb NOT NULL,
-    enabled boolean DEFAULT true NOT NULL,
-    resolver_host character varying(255),
-    resolver_allow_cidrs jsonb DEFAULT '[]'::jsonb NOT NULL
+    enabled boolean DEFAULT true NOT NULL
 );
 
 CREATE TABLE public.organizer_claim_scopes (
@@ -563,6 +548,9 @@ CREATE TABLE public.organizer_sync_requests (
     retry_after timestamp with time zone DEFAULT now() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    archived_result text CONSTRAINT organizer_archived_result_check CHECK (archived_result IS NULL OR (status='ACCEPTED' AND archived_result IN ('COMPLETED','ABORTED_ERROR','CANCELLED','DELETE_FROZEN'))),
+    live_task_id uuid GENERATED ALWAYS AS (CASE WHEN archived_result IS NULL THEN task_id END) STORED,
+    live_run_id uuid GENERATED ALWAYS AS (CASE WHEN archived_result IS NULL THEN sync_run_id END) STORED,
     CONSTRAINT organizer_sync_requests_binding_hash_check CHECK ((binding_hash ~ '^[a-f0-9]{64}$'::text)),
     CONSTRAINT organizer_sync_requests_check CHECK ((((task_id IS NULL) AND (task_root_id IS NULL) AND (task_root_path IS NULL) AND (relative_path IS NULL)) OR ((task_id IS NOT NULL) AND (task_root_id IS NOT NULL) AND (task_root_path IS NOT NULL) AND (relative_path IS NOT NULL)))),
     CONSTRAINT organizer_sync_requests_check1 CHECK ((((status = 'ACCEPTED'::text) AND (sync_run_id = id) AND (sync_run_id IS NOT NULL)) OR ((status = 'NEEDS_REVIEW'::text) AND ((sync_run_id IS NULL) OR (sync_run_id = id))) OR ((status <> ALL (ARRAY['ACCEPTED'::text, 'NEEDS_REVIEW'::text])) AND (sync_run_id IS NULL)))),
@@ -632,22 +620,6 @@ CREATE TABLE public.prewarm_targets (
     CONSTRAINT prewarm_targets_discovery_offset_check CHECK ((discovery_offset >= 0))
 );
 
-CREATE TABLE public.proxy_grant_servers (
-    node_id text NOT NULL,
-    server_id uuid NOT NULL
-);
-
-CREATE TABLE public.proxy_grants (
-    node_id text NOT NULL,
-    token_hash text NOT NULL,
-    enabled boolean DEFAULT true NOT NULL,
-    generation bigint DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT proxy_grants_generation_check CHECK ((generation > 0)),
-    CONSTRAINT proxy_grants_node_id_check CHECK ((node_id ~ '^[A-Za-z0-9._-]{1,64}$'::text)),
-    CONSTRAINT proxy_grants_token_hash_check CHECK ((token_hash ~ '^[a-f0-9]{64}$'::text))
-);
-
 CREATE TABLE public.recovery_admission (
     singleton boolean DEFAULT true NOT NULL,
     held boolean DEFAULT false NOT NULL,
@@ -703,6 +675,7 @@ CREATE TABLE public.sync_runs (
 );
 
 CREATE TABLE public.sync_tasks (
+    stop_token uuid CHECK (stop_token IS NULL OR NOT enabled),
     needs_output_catchup boolean NOT NULL DEFAULT false,
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -725,12 +698,10 @@ CREATE TABLE public.sync_tasks (
     sync_options jsonb DEFAULT '{}'::jsonb NOT NULL,
     event_review_alert_after timestamp with time zone,
     library_generation bigint DEFAULT 1 NOT NULL,
-    retired_at timestamp with time zone,
     incremental_schedule_generation uuid DEFAULT gen_random_uuid() NOT NULL,
     source_task_id uuid,
     local_root_dev text,
     local_root_ino text,
-    CONSTRAINT sync_task_retired_disabled CHECK (((retired_at IS NULL) OR (NOT enabled))),
     CONSTRAINT sync_tasks_library_generation_check CHECK ((library_generation > 0)),
     CONSTRAINT sync_tasks_local_root_identity_pair CHECK ((((local_root_dev IS NULL) AND (local_root_ino IS NULL)) OR ((local_root_dev IS NOT NULL) AND (local_root_ino IS NOT NULL) AND (local_root_dev ~ '^(0|[1-9][0-9]{0,19})$'::text) AND (local_root_ino ~ '^(0|[1-9][0-9]{0,19})$'::text) AND ((local_root_dev)::numeric <= 18446744073709551615::numeric) AND ((local_root_ino)::numeric <= 18446744073709551615::numeric)))),
     CONSTRAINT sync_tasks_output_check CHECK (((source_task_id IS NULL) OR ((id <> source_task_id) AND (incremental_cron_expr IS NULL))))
@@ -936,15 +907,6 @@ ALTER TABLE ONLY public.pending_deletes
 ALTER TABLE ONLY public.prewarm_targets
     ADD CONSTRAINT prewarm_targets_pkey PRIMARY KEY (media_file_id, media_server_id);
 
-ALTER TABLE ONLY public.proxy_grant_servers
-    ADD CONSTRAINT proxy_grant_servers_pkey PRIMARY KEY (node_id, server_id);
-
-ALTER TABLE ONLY public.proxy_grants
-    ADD CONSTRAINT proxy_grants_pkey PRIMARY KEY (node_id);
-
-ALTER TABLE ONLY public.proxy_grants
-    ADD CONSTRAINT proxy_grants_token_hash_key UNIQUE (token_hash);
-
 ALTER TABLE ONLY public.recovery_admission
     ADD CONSTRAINT recovery_admission_pkey PRIMARY KEY (singleton);
 
@@ -989,7 +951,7 @@ ALTER TABLE ONLY public.task_prewarm
 
 CREATE INDEX sync_tasks_output_catchup_idx
     ON public.sync_tasks USING btree (id)
-    WHERE (source_task_id IS NOT NULL AND enabled AND retired_at IS NULL AND needs_output_catchup);
+    WHERE (source_task_id IS NOT NULL AND enabled AND needs_output_catchup);
 
 CREATE INDEX idx_media_files_task_play_key ON public.media_files USING btree (task_id, play_key) WHERE (play_key IS NOT NULL);
 
@@ -1063,8 +1025,6 @@ CREATE INDEX sync_runs_retention_idx ON public.sync_runs USING btree (finished_a
 
 CREATE INDEX sync_tasks_output_source ON public.sync_tasks USING btree (source_task_id) WHERE (source_task_id IS NOT NULL);
 
-CREATE INDEX sync_tasks_retired_page_idx ON public.sync_tasks USING btree (id) WHERE (retired_at IS NOT NULL);
-
 CREATE UNIQUE INDEX sync_tasks_source_root ON public.sync_tasks USING btree (account_id, remote_root_id) WHERE (source_task_id IS NULL);
 
 CREATE INDEX task_event_jobs_batch_idx ON public.task_event_jobs USING btree (task_id, pending_since, id) WHERE (pending = true);
@@ -1081,8 +1041,6 @@ CREATE UNIQUE INDEX uq_media_files_owned_local_path ON public.media_files USING 
 
 CREATE UNIQUE INDEX uq_media_servers_listen_port ON public.media_servers USING btree (listen_port) WHERE ((route_host IS NULL) AND (listen_port IS NOT NULL));
 
-CREATE UNIQUE INDEX uq_media_servers_resolver_host ON public.media_servers USING btree (resolver_host) WHERE (resolver_host IS NOT NULL);
-
 CREATE UNIQUE INDEX uq_media_servers_route_host ON public.media_servers USING btree (route_host) WHERE (route_host IS NOT NULL);
 
 CREATE UNIQUE INDEX uq_pending_deletes_active_file ON public.pending_deletes USING btree (media_file_id) WHERE ((resolution)::text = 'PENDING'::text);
@@ -1091,25 +1049,31 @@ CREATE TRIGGER account_quota_revision BEFORE UPDATE ON public.accounts FOR EACH 
 
 CREATE TRIGGER application_settings_policy_revision AFTER INSERT OR DELETE OR UPDATE ON public.application_settings FOR EACH ROW EXECUTE FUNCTION public.bump_operator_policy_revision();
 
-CREATE TRIGGER library_client_retirement_guard BEFORE INSERT ON public.library_clients FOR EACH ROW EXECUTE FUNCTION public.guard_retired_task_admission();
-
 CREATE TRIGGER library_coverage_archive_guard BEFORE INSERT OR UPDATE OF request_id ON public.library_coverage FOR EACH ROW EXECUTE FUNCTION public.guard_archived_observation_reference();
 
 CREATE TRIGGER library_missing_archive_guard BEFORE INSERT OR UPDATE OF last_observation_id ON public.library_missing FOR EACH ROW EXECUTE FUNCTION public.guard_archived_observation_reference();
-
-CREATE TRIGGER library_request_retirement_guard BEFORE INSERT ON public.library_requests FOR EACH ROW EXECUTE FUNCTION public.guard_retired_task_admission();
 
 CREATE TRIGGER media_servers_route_revision AFTER INSERT OR DELETE OR UPDATE ON public.media_servers FOR EACH ROW EXECUTE FUNCTION public.bump_route_config_revision();
 
 CREATE TRIGGER organizer_rules_retirement_guard BEFORE UPDATE ON public.organizer_rules FOR EACH ROW EXECUTE FUNCTION public.freeze_retired_resource();
 
-CREATE TRIGGER sync_run_retirement_guard BEFORE INSERT ON public.sync_runs FOR EACH ROW EXECUTE FUNCTION public.guard_retired_task_admission();
-
 CREATE TRIGGER sync_runs_event_totals AFTER INSERT OR UPDATE OF stats, status ON public.sync_runs FOR EACH ROW EXECUTE FUNCTION public.vane_record_event_totals();
 
-CREATE TRIGGER sync_tasks_library_generation BEFORE UPDATE ON public.sync_tasks FOR EACH ROW EXECUTE FUNCTION public.bump_library_generation();
+CREATE FUNCTION public.guard_task_stop() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT stop_token FROM sync_tasks WHERE id=NEW.task_id FOR SHARE) IS NOT NULL THEN
+        RAISE EXCEPTION 'task stopping' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
 
-CREATE TRIGGER sync_tasks_retirement_guard BEFORE UPDATE ON public.sync_tasks FOR EACH ROW EXECUTE FUNCTION public.freeze_retired_resource();
+CREATE TRIGGER guard_stop_run BEFORE INSERT ON public.sync_runs FOR EACH ROW EXECUTE FUNCTION public.guard_task_stop();
+CREATE TRIGGER guard_stop_request BEFORE INSERT ON public.library_requests FOR EACH ROW EXECUTE FUNCTION public.guard_task_stop();
+CREATE TRIGGER guard_stop_client BEFORE INSERT ON public.library_clients FOR EACH ROW EXECUTE FUNCTION public.guard_task_stop();
+
+CREATE TRIGGER sync_tasks_library_generation BEFORE UPDATE ON public.sync_tasks FOR EACH ROW EXECUTE FUNCTION public.bump_library_generation();
 
 CREATE TRIGGER sync_tasks_route_revision_insert_delete AFTER INSERT OR DELETE ON public.sync_tasks FOR EACH ROW EXECUTE FUNCTION public.bump_route_config_revision();
 
@@ -1220,10 +1184,10 @@ ALTER TABLE ONLY public.organizer_sync_requests
     ADD CONSTRAINT organizer_sync_requests_execution_id_fkey FOREIGN KEY (execution_id) REFERENCES public.organizer_sync_completions(execution_id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY public.organizer_sync_requests
-    ADD CONSTRAINT organizer_sync_requests_sync_run_id_fkey FOREIGN KEY (sync_run_id) REFERENCES public.sync_runs(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT organizer_sync_requests_sync_run_id_fkey FOREIGN KEY (live_run_id) REFERENCES public.sync_runs(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY public.organizer_sync_requests
-    ADD CONSTRAINT organizer_sync_requests_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.sync_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT organizer_sync_requests_task_id_fkey FOREIGN KEY (live_task_id) REFERENCES public.sync_tasks(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY public.organizer_task_claims
     ADD CONSTRAINT organizer_task_claims_execution_id_fkey FOREIGN KEY (execution_id) REFERENCES public.organizer_executions(id) ON DELETE RESTRICT;
@@ -1254,12 +1218,6 @@ ALTER TABLE ONLY public.prewarm_targets
 
 ALTER TABLE ONLY public.prewarm_targets
     ADD CONSTRAINT prewarm_targets_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.sync_tasks(id) ON DELETE CASCADE;
-
-ALTER TABLE ONLY public.proxy_grant_servers
-    ADD CONSTRAINT proxy_grant_servers_node_id_fkey FOREIGN KEY (node_id) REFERENCES public.proxy_grants(node_id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.proxy_grant_servers
-    ADD CONSTRAINT proxy_grant_servers_server_id_fkey FOREIGN KEY (server_id) REFERENCES public.media_servers(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY public.sync_run_items
     ADD CONSTRAINT sync_run_items_sync_run_id_fkey FOREIGN KEY (sync_run_id) REFERENCES public.sync_runs(id) ON DELETE CASCADE;

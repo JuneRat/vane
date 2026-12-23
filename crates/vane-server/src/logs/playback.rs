@@ -164,10 +164,10 @@ pub(super) struct Page {
 
 impl LogStore {
     pub(super) fn failures(&self, query: &Query) -> Page {
-        self.failures_at(query, Instant::now(), OffsetDateTime::now_utc())
+        self.failures_at(query, OffsetDateTime::now_utc())
     }
 
-    fn failures_at(&self, query: &Query, now: Instant, as_of: OffsetDateTime) -> Page {
+    fn failures_at(&self, query: &Query, as_of: OffsetDateTime) -> Page {
         let minutes = query.minutes.unwrap_or(60).clamp(1, 1440);
         let window_start = as_of - time::Duration::minutes(i64::from(minutes));
         let matches = |row: &Failure| row.matches(query, window_start, as_of);
@@ -179,32 +179,13 @@ impl LogStore {
             .filter_map(|e| Failure::from_entry(&self.node, e))
             .filter(matches)
             .collect();
-        let mut sources = vec![Source {
+        let sources = vec![Source {
             node_id: self.node.clone(),
             local: true,
             stale: false,
             capacity: LOCAL_CAPACITY,
             last_report_at: None,
         }];
-        let mut nodes = self.remote.lock().unwrap_or_else(|e| e.into_inner());
-        nodes.retain(|_, r| now.saturating_duration_since(r.seen) < REMOTE_TTL);
-        for (node, remote) in nodes.iter() {
-            sources.push(Source {
-                node_id: node.clone(),
-                local: false,
-                stale: now.saturating_duration_since(remote.seen) >= Duration::from_secs(90),
-                capacity: REPORT_CAPACITY,
-                last_report_at: Some(remote.wall),
-            });
-            rows.extend(
-                remote
-                    .items
-                    .iter()
-                    .filter_map(|e| Failure::from_entry(node, e))
-                    .filter(matches),
-            );
-        }
-        drop(nodes);
         let mut summary = Summary {
             failures: rows.len(),
             ..Summary::default()

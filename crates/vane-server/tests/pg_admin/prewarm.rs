@@ -173,7 +173,7 @@ async fn prewarm_settings_are_validated_and_stale_generation_cannot_write() {
                 .unwrap()
         );
         assert!(!prewarm::get(&pool, task).await.unwrap().unwrap().enabled);
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_fixture_row(&pool, task).await.unwrap();
         assert!(prewarm::get(&pool, task).await.unwrap().is_none());
     })
     .await;
@@ -267,7 +267,7 @@ async fn prewarm_policy_replacement_rolls_back_generation_state_and_queue_on_can
                 .await
                 .unwrap()
         );
-        sync_tasks::delete(&pool,task).await.unwrap();
+        delete_fixture_row(&pool,task).await.unwrap();
     }).await;
 }
 
@@ -305,7 +305,7 @@ async fn prewarm_recovery_rejects_invalid_policy_and_progress_before_media_reque
         let error = worker::step(app, task).await.unwrap_err().to_string();
         assert!(!error.contains("SECRET"));
         assert!(up.received_requests().await.unwrap().is_empty());
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_fixture_row(&pool, task).await.unwrap();
     })
     .await;
 }
@@ -375,7 +375,7 @@ async fn prewarm_both_dialects_skip_complete_and_foreign_resume_and_serialize() 
                 prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
                 "COMPLETED"
             );
-            sync_tasks::delete(&pool, task).await.unwrap();
+            delete_fixture_row(&pool, task).await.unwrap();
         }
     })
     .await;
@@ -426,7 +426,7 @@ async fn prewarm_waits_for_p0_and_bounds_remote_failures_without_secret_output()
         assert_eq!(r.state["failed"], 1);
         assert!(!r.state.to_string().contains("prewarm-secret"));
         assert!(r.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_fixture_row(&pool, task).await.unwrap();
     })
     .await;
 }
@@ -515,7 +515,7 @@ async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result
                 .count(),
             1
         );
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_fixture_row(&pool, task).await.unwrap();
     })
     .await;
 }
@@ -584,7 +584,7 @@ async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_pr
                 0,
                 "{change}: the retired probe must not report success"
             );
-            sync_tasks::delete(&pool, task).await.unwrap();
+            delete_fixture_row(&pool, task).await.unwrap();
         }
     })
     .await;
@@ -743,7 +743,7 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
                 .0,
             409
         );
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_fixture_row(&pool, task).await.unwrap();
     })
     .await;
 }
@@ -959,7 +959,7 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                     "{phase}/{change}"
                 );
                 assert_eq!(worker::view(&pool, task).await.unwrap().state.warmed(), 0);
-                sync_tasks::delete(&pool, task).await.unwrap();
+                delete_fixture_row(&pool, task).await.unwrap();
             }
         }
     })
@@ -997,7 +997,7 @@ async fn manual_prewarm_requalifies_current_resources_and_rejects_changed_snapsh
             let pool2=pool.clone(); let key=app.key.clone(); let r=request.clone();
             let handle=tokio::spawn(async move { vane_db::PgPrewarmStore::new(pool2,key).enqueue_manual(&r).await });
             assert!(until(|| async {
-                sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND (query LIKE 'SELECT account_id,enabled,%' OR query LIKE 'SELECT status FROM accounts%' OR query LIKE 'SELECT s.*,b.library_id%'))")
+                sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND (query LIKE 'SELECT account_id,enabled FROM sync_tasks%' OR query LIKE 'SELECT status FROM accounts%' OR query LIKE 'SELECT s.*,b.library_id%'))")
                     .fetch_one(&pool).await.unwrap()
             },Duration::from_secs(3)).await,"{change}: admission should wait for current qualification");
             assert!(!handle.is_finished());
@@ -1029,7 +1029,7 @@ async fn manual_prewarm_requalifies_current_resources_and_rejects_changed_snapsh
         settings(app,&uri,20).await;
         assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::Changed));
         assert!(up.received_requests().await.unwrap().is_empty());
-        sync_tasks::delete(&pool,task).await.unwrap();
+        delete_fixture_row(&pool,task).await.unwrap();
         assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::MissingTask));
     }).await;
 }
@@ -1074,7 +1074,7 @@ async fn manual_prewarm_store_serializes_first_configuration_without_an_advisory
             .0,
             409
         );
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_fixture_row(&pool, task).await.unwrap();
     })
     .await;
 }
@@ -1143,7 +1143,7 @@ async fn prewarm_poll_selects_eligible_work_before_the_limit() {
         assert_eq!(prewarm::target_tasks(&pool).await.unwrap(),tasks[16..]);
         let selected=prewarm::due(&pool).await.unwrap();
         assert_eq!(selected.len(),16,"polling remains bounded after qualification");
-        for task in tasks { sync_tasks::delete(&pool,task).await.unwrap(); }
-        sync_tasks::delete(&pool,base).await.unwrap();
+        for task in tasks { delete_fixture_row(&pool,task).await.unwrap(); }
+        delete_fixture_row(&pool,base).await.unwrap();
     }).await;
 }

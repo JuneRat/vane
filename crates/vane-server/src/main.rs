@@ -22,7 +22,6 @@ use std::{process::ExitCode, sync::Arc, time::Duration};
 
 use tokio::{net::TcpListener, sync::watch};
 use vane_core::config::{ConfigLayer, DEFAULT_CONFIG_PATHS, StaticConfig};
-use vane_proxy::PRouteScope;
 use vane_server::{
     App, ReloadSource, SchedulerConfig, admin, app::BootError, scheduler::Scheduler,
 };
@@ -77,14 +76,12 @@ async fn main() -> ExitCode {
         Command::ResetPassword => run_reset_password(cli.layer.data_dir),
         Command::All => run(cli.layer, false).await,
         Command::Core => run(cli.layer, true).await,
-        Command::Proxy => run_proxy(cli.layer).await,
     }
 }
 
 enum Command {
     All,
     Core,
-    Proxy,
     Healthcheck,
     Admin(vane_cli::Invocation),
     VerifyRestore,
@@ -108,7 +105,6 @@ const HELP: &str = "vane — netdisk media library sync + 302 direct-link playba
 USAGE:
     vane [all] [OPTIONS]          run the modular monolith (default)
     vane core [OPTIONS]         run control plane and optional internal resolver
-    vane proxy [OPTIONS]        run stateless proxy (core-url + sidecar-token)
     vane admin [OPTIONS] COMMAND manage an existing all/core; see `vane admin help`
     vane healthcheck [--url URL]  GET the admin /healthz; exit 0 only on HTTP 200
     vane prepare-recovery         arm maintenance pause before starting a restored database
@@ -124,13 +120,6 @@ USAGE:
 
 OPTIONS (override VANE_* env > TOML > defaults; see docs/deployment.md):
     --node-id <ID>                  controlled process identity (1–64 ASCII characters)
-    --metrics-listen <ADDR>         proxy operations (default 127.0.0.1:19800)
-    --metrics-enabled <BOOL>        enable proxy operations listener
-    --metrics-token <TOKEN>         independent proxy metrics bearer token
-    --metrics-unauthenticated <BOOL> allow metrics without bearer authentication
-    --core-url <URL>                core HTTP(S) control-plane base (proxy only)
-    --sidecar-token <TOKEN>          dedicated internal protocol token
-    --sidecar-poll-secs <N>          snapshot interval 1–60 (default 5)
     --resolver-enabled <BOOL>        enable dedicated /p/ listener (default: false; /p/ is served on admin port)
     --config <PATH>                 TOML config file
     --log-level <LEVEL>             trace|debug|info|warn|error
@@ -142,7 +131,6 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/deployment.md):
     --proxy-listen <ADDR>           playback proxy (default 0.0.0.0:10033)
     --resolver-listen <ADDR>        optional dedicated /p/ resolver (default 127.0.0.1:20000)
     --admin-listen <ADDR>           Admin UI + LAN /p/ resolver (default 127.0.0.1:10032)
-    --resolver-isolation-mode <MODE> shared|strict (default strict)
     --trusted-proxy-hops <N>        reverse-proxy hops in front of Vane
 
 SIGNALS:
@@ -221,31 +209,10 @@ impl Cli {
             match flag {
                 "all" if i == 0 => {}
                 "core" if i == 0 => cli.command = Command::Core,
-                "proxy" if i == 0 => cli.command = Command::Proxy,
                 "healthcheck" if i == 0 => cli.command = Command::Healthcheck,
                 "version" | "--version" | "-V" => cli.command = Command::Version,
                 "help" | "--help" | "-h" => cli.command = Command::Help,
                 "--node-id" => cli.layer.node_id = Some(value()?),
-                "--metrics-listen" => {
-                    cli.layer.metrics_listen = Some(parsed("--metrics-listen", value()?)?)
-                }
-                "--metrics-enabled" => {
-                    cli.layer.metrics_enabled = Some(parsed("--metrics-enabled", value()?)?)
-                }
-                "--metrics-token" => {
-                    cli.layer.metrics_token = Some(vane_core::secret::SecretString::new(value()?))
-                }
-                "--metrics-unauthenticated" => {
-                    cli.layer.metrics_unauthenticated =
-                        Some(parsed("--metrics-unauthenticated", value()?)?)
-                }
-                "--core-url" => cli.layer.core_url = Some(value()?),
-                "--sidecar-token" => {
-                    cli.layer.sidecar_token = Some(vane_core::secret::SecretString::new(value()?))
-                }
-                "--sidecar-poll-secs" => {
-                    cli.layer.sidecar_poll_secs = Some(parsed("--sidecar-poll-secs", value()?)?)
-                }
                 "--resolver-enabled" => {
                     cli.layer.resolver_enabled = Some(parsed("--resolver-enabled", value()?)?)
                 }
@@ -278,10 +245,6 @@ impl Cli {
                 }
                 "--admin-listen" => {
                     cli.layer.admin_listen = Some(parsed("--admin-listen", value()?)?)
-                }
-                "--resolver-isolation-mode" => {
-                    cli.layer.resolver_isolation_mode =
-                        Some(parsed("--resolver-isolation-mode", value()?)?)
                 }
                 "--trusted-proxy-hops" => {
                     cli.layer.trusted_proxy_hops = Some(parsed("--trusted-proxy-hops", value()?)?)
@@ -393,7 +356,7 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
             cfg.resolver_listen,
             shutdown_rx.clone(),
             &mut servers,
-            move |_| resolver.p_router(PRouteScope::Configured),
+            move |_| resolver.p_router(),
         )
         .await
         {
@@ -468,136 +431,6 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn run_proxy(cli: ConfigLayer) -> ExitCode {
-    use vane_core::config::ProxyBootstrapConfig;
-    use vane_server::sidecar::{PendingPlaybacks, RemoteLinkResolver, SnapshotSync};
-    let cfg = match ProxyBootstrapConfig::load(&cli, &vane_core::config::SystemEnv) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            eprintln!("configuration error: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let logs = vane_server::logs::LogStore::new(cfg.node_id.clone());
-    init_tracing(cfg.log_level, &logs);
-    let remote = match RemoteLinkResolver::new(cfg.clone()) {
-        Ok(remote) => remote,
-        Err(e) => {
-            tracing::error!(error = %e, "proxy initialization failed");
-            return ExitCode::FAILURE;
-        }
-    };
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let mut servers = Vec::new();
-    let health = Arc::new(vane_server::sidecar::SnapshotHealth::default());
-    let operations = vane_server::sidecar::ProxyOperations::new(remote.clone(), health.clone());
-    let operations_router = operations.clone();
-    if let Some(addr) = cfg.metrics_listen
-        && let Err(e) = bind(addr, shutdown_rx.clone(), &mut servers, move |_| {
-            operations_router.router()
-        })
-        .await
-    {
-        tracing::error!(error=%e,"cannot bind proxy operations listener");
-        return ExitCode::FAILURE;
-    }
-    let sync = match SnapshotSync::bootstrap_with_health(remote.clone(), health).await {
-        Ok(sync) => sync,
-        Err(e) => {
-            tracing::error!(error = %e, "first core snapshot failed; proxy is not ready");
-            return ExitCode::FAILURE;
-        }
-    };
-    let proxy = sync.proxy();
-    operations.attach_proxy(proxy.clone());
-    let pending = Arc::new(PendingPlaybacks::default());
-    proxy.playback().set_observer(pending.clone());
-    for addr in [cfg.proxy_listen] {
-        let proxy = proxy.clone();
-        if let Err(e) = bind(addr, shutdown_rx.clone(), &mut servers, move |port| {
-            let router = proxy.proxy_router(port);
-            #[cfg(feature = "capacity-tests")]
-            if addr.ip().is_loopback()
-                && std::env::var("VANE_CAPACITY_TIMING").as_deref() == Ok("1")
-            {
-                return router.layer(axum::middleware::from_fn(
-                    vane_server::capacity_timing::measure,
-                ));
-            }
-            router
-        })
-        .await
-        {
-            tracing::error!(error = %e, "cannot bind proxy listener");
-            return ExitCode::FAILURE;
-        }
-    }
-    if let Some(addr) = cfg.resolver_listen {
-        let proxy = proxy.clone();
-        if let Err(e) = bind(addr, shutdown_rx.clone(), &mut servers, move |_| {
-            proxy.p_router(PRouteScope::Configured)
-        })
-        .await
-        {
-            tracing::error!(error = %e, "cannot bind proxy resolver listener");
-            return ExitCode::FAILURE;
-        }
-    }
-    let polling = sync.spawn(shutdown_rx.clone());
-    let dedicated = vane_server::listeners::ListenerManager::new(
-        proxy.clone(),
-        cfg.proxy_listen.ip(),
-        cfg.proxy_listen.port(),
-        cfg.metrics_listen
-            .iter()
-            .chain(cfg.resolver_listen.iter())
-            .map(|addr| addr.port()),
-    )
-    .spawn(shutdown_rx.clone());
-    let log_reporting =
-        vane_server::sidecar::spawn_log_reporter(remote.clone(), logs, shutdown_rx.clone());
-    let reporting = pending.spawn(remote.clone(), shutdown_rx);
-    tracing::info!(
-        node_id = cfg.node_id.as_str(),
-        role = "proxy",
-        "stateless proxy ready with validated core snapshot"
-    );
-    let mut signals = Signals::install();
-    loop {
-        tokio::select! {
-            _ = recv_terminated(&mut signals.terminate, &mut signals.interrupt) => break,
-            received = recv(&mut signals.hangup) => if received {
-                match ProxyBootstrapConfig::load(&cli, &vane_core::config::SystemEnv) {
-                    Ok(new) => {
-                        remote.reload(new);
-                        match sync.poll().await {
-                            Ok(_) => tracing::info!("proxy configuration reloaded; listener changes require restart"),
-                            Err(e) => tracing::warn!(error = %e, "proxy reload snapshot failed; retaining validated snapshot")}
-                    }
-                    Err(e) => tracing::warn!(error = %e, "proxy SIGHUP rejected; retaining configuration")}
-            }
-        }
-    }
-    let _ = shutdown_tx.send(true);
-    let _ = polling.await;
-    let _ = reporting.await;
-    let _ = log_reporting.await;
-    let _ = dedicated.await;
-    let deadline = tokio::time::Instant::now() + GRACE;
-    for mut handle in servers {
-        if tokio::time::timeout_at(deadline, &mut handle)
-            .await
-            .is_err()
-        {
-            handle.abort();
-        }
-    }
-    tracing::info!("proxy shutdown complete");
-    ExitCode::SUCCESS
-}
-
-/// Bind `addr`, build the router with the **actual** port and serve until
-/// `shutdown` flips; binding errors are returned to the caller.
 async fn bind(
     addr: std::net::SocketAddr,
     shutdown: watch::Receiver<bool>,
@@ -749,6 +582,11 @@ mod tests {
                 .unwrap();
             assert!(!err.0.contains("secret"));
         }
+    }
+
+    #[test]
+    fn removed_proxy_command_cannot_start_the_default_service() {
+        assert!(Cli::parse(&["proxy".to_owned()]).is_err());
     }
 
     #[test]

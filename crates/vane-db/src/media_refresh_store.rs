@@ -32,7 +32,7 @@ impl PgRefreshStore {
         after: Option<Uuid>,
     ) -> Result<RefreshStatusPage, RegistryError> {
         let mut rows: Vec<StatusRow> = sqlx::query_as(&format!("SELECT s.*,b.library_id,
-            t.enabled AS task_enabled,t.retired_at IS NOT NULL AS task_retired,{ADMITTED} AS recovery_allowed,
+            t.enabled AS task_enabled,{ADMITTED} AS recovery_allowed,
             q.generation,q.settled_generation,q.sending_generation,q.sending_at,
             q.first_pending_at,q.due_at,q.retry_at,q.last_result,NOW() AS observed_at
             FROM task_media_servers b JOIN sync_tasks t ON t.id=b.task_id
@@ -75,7 +75,7 @@ struct StatusRow {
     server: MediaServerRow,
     library_id: Option<String>,
     task_enabled: bool,
-    task_retired: bool,
+
     recovery_allowed: bool,
     generation: Option<Uuid>,
     settled_generation: Option<Uuid>,
@@ -92,11 +92,7 @@ impl StatusRow {
         let mut blocked_by = Vec::new();
         for (blocked, reason) in [
             (!self.recovery_allowed, RefreshBlocker::RecoveryHeld),
-            (self.task_retired, RefreshBlocker::TaskRetired),
-            (
-                !self.task_enabled && !self.task_retired,
-                RefreshBlocker::TaskDisabled,
-            ),
+            (!self.task_enabled, RefreshBlocker::TaskDisabled),
             (!self.server.enabled, RefreshBlocker::ServerDisabled),
         ] {
             if blocked {
@@ -180,7 +176,7 @@ impl RefreshWorkStore for PgRefreshStore {
         let excluded: Vec<_> = excluded.iter().map(|id| id.as_uuid()).collect();
         let ids: Vec<Uuid> = sqlx::query_scalar(&format!("SELECT q.id FROM media_refresh_intents q
             JOIN sync_tasks t ON t.id=q.task_id JOIN media_servers s ON s.id=q.media_server_id
-            WHERE t.enabled AND t.retired_at IS NULL AND s.enabled AND {ADMITTED}
+            WHERE t.enabled AND s.enabled AND {ADMITTED}
             AND NOT(q.id=ANY($1::uuid[]))
             AND ((q.sending_at<=NOW()-interval '2 minutes') OR (q.sending_generation IS NULL
                 AND q.generation IS DISTINCT FROM q.settled_generation AND GREATEST(q.due_at,q.retry_at)<=NOW()))
@@ -200,7 +196,7 @@ impl RefreshWorkStore for PgRefreshStore {
             FROM media_refresh_intents q JOIN task_media_servers b ON b.task_id=q.task_id AND b.media_server_id=q.media_server_id
             JOIN sync_tasks t ON t.id=q.task_id JOIN media_servers s ON s.id=q.media_server_id
             WHERE q.id=$1 AND q.sending_generation IS NULL AND q.generation IS DISTINCT FROM q.settled_generation
-            AND GREATEST(q.due_at,q.retry_at)<=NOW() AND t.enabled AND t.retired_at IS NULL AND s.enabled AND {ADMITTED}"))
+            AND GREATEST(q.due_at,q.retry_at)<=NOW() AND t.enabled AND s.enabled AND {ADMITTED}"))
             .bind(id.as_uuid()).fetch_optional(&mut *tx).await.map_err(|_| RegistryError)?;
         tx.commit().await.map_err(|_| RegistryError)?;
         row.map(|r| {
@@ -215,11 +211,17 @@ impl RefreshWorkStore for PgRefreshStore {
     }
     async fn start(&self, work: &RefreshWork) -> Result<bool, RegistryError> {
         let mut tx = self.pool.begin().await.map_err(|_| RegistryError)?;
-        let row: Option<BindingRow> = sqlx::query_as(&format!("SELECT s.*,b.library_id FROM task_media_servers b
+        let row: Option<BindingRow> = sqlx::query_as(&format!(
+            "SELECT s.*,b.library_id FROM task_media_servers b
             JOIN sync_tasks t ON t.id=b.task_id JOIN media_servers s ON s.id=b.media_server_id
-            WHERE b.task_id=$1 AND b.media_server_id=$2 AND t.enabled AND t.retired_at IS NULL AND s.enabled
-            AND {ADMITTED} FOR SHARE OF t,b,s"))
-            .bind(work.task().as_uuid()).bind(work.binding().server().id().as_uuid()).fetch_optional(&mut *tx).await.map_err(|_| RegistryError)?;
+            WHERE b.task_id=$1 AND b.media_server_id=$2 AND t.enabled AND s.enabled
+            AND {ADMITTED} FOR SHARE OF t,b,s"
+        ))
+        .bind(work.task().as_uuid())
+        .bind(work.binding().server().id().as_uuid())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| RegistryError)?;
         let Some(binding) = row.map(|r| r.checked(&self.key)).transpose()? else {
             return Ok(false);
         };

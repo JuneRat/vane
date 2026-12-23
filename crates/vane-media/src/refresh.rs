@@ -280,8 +280,6 @@ mod tests {
                 upstream_url: UpstreamUrl::new("http://offline.invalid").unwrap(),
                 api_key: SecretString::new("key"),
                 route_host: Some("media.test".into()),
-                resolver_host: None,
-                resolver_allow_cidrs: vec![],
                 listen_port: None,
                 path_prefix_map: vec![],
                 enabled: true,

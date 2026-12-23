@@ -1369,9 +1369,6 @@ impl LibraryRuntime {
             .ok_or(AdapterError::TaskNotFound(task_id))?;
         let watermark = row.incremental_watermark;
         let task = SyncTask::try_from(row)?;
-        if task.retired_at().is_some() {
-            return Err(AdapterError::TaskRetired(task_id));
-        }
         if !task.enabled() && !opts.force {
             return Err(AdapterError::TaskDisabled(task_id));
         }

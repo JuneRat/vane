@@ -30,7 +30,7 @@ export function MediaBindings({
   return (
     <Card
       title="媒体库绑定"
-      description="入库完成后自动触发已绑定 Emby / Jellyfin 媒体库刷新，并限定该服务器的直链播放范围"
+      description="绑定后自动刷新媒体库，并可配置预热。解除绑定不影响已有 STRM 播放。"
     >
       {error && (
         <p className="mb-3 rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn" role="alert">

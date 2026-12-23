@@ -118,7 +118,7 @@ export function ServersPage({ serverId }: { serverId?: string }) {
         </p>
       )}
 
-      {peers.error && <p role="alert">无法更新其他服务器信息，解析 Host 冲突检查可能不完整。请刷新数据。</p>}
+      {peers.error && <p role="alert">无法更新其他服务器信息，播放路由冲突检查可能不完整。请刷新数据。</p>}
       {serverId ? (
         creating || server ? (
           <ServerEditor

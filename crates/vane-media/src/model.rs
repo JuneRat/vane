@@ -69,8 +69,6 @@ pub struct MediaServer {
     upstream_url: UpstreamUrl,
     api_key: SecretString,
     route_host: Option<Box<str>>,
-    resolver_host: Option<String>,
-    resolver_allow_cidrs: Vec<vane_core::isolation::ResolverCidr>,
     listen_port: Option<u16>,
     path_prefix_map: Vec<PathPrefixMapping>,
     enabled: bool,
@@ -91,10 +89,6 @@ pub struct MediaServerParams {
     pub api_key: SecretString,
     /// Exact `Host` match (lower-case) — optional.
     pub route_host: Option<String>,
-    /// Internal resolver host without a port.
-    pub resolver_host: Option<String>,
-    /// Trusted source CIDRs for the internal resolver.
-    pub resolver_allow_cidrs: Vec<vane_core::isolation::ResolverCidr>,
     /// Dedicated listen port — optional.
     pub listen_port: Option<u16>,
     /// Container→host path prefixes.
@@ -121,8 +115,6 @@ impl MediaServer {
             upstream_url,
             api_key,
             route_host: route_host.map(str::to_owned),
-            resolver_host: None,
-            resolver_allow_cidrs: Vec::new(),
             listen_port,
             path_prefix_map,
             enabled: true,
@@ -159,8 +151,6 @@ impl MediaServer {
             upstream_url: p.upstream_url,
             api_key: p.api_key,
             route_host,
-            resolver_host: vane_core::isolation::resolver_host(p.resolver_host.as_deref())?,
-            resolver_allow_cidrs: p.resolver_allow_cidrs,
             listen_port: p.listen_port,
             path_prefix_map: p.path_prefix_map,
             enabled: p.enabled,
@@ -196,16 +186,6 @@ impl MediaServer {
     #[must_use]
     pub fn route_host(&self) -> Option<&str> {
         self.route_host.as_deref()
-    }
-    /// Normalized internal resolver host.
-    #[must_use]
-    pub fn resolver_host(&self) -> Option<&str> {
-        self.resolver_host.as_deref()
-    }
-    /// Validated internal source networks.
-    #[must_use]
-    pub fn resolver_allow_cidrs(&self) -> &[vane_core::isolation::ResolverCidr] {
-        &self.resolver_allow_cidrs
     }
     /// Dedicated listen port, if any.
     #[must_use]

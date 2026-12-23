@@ -27,10 +27,7 @@ fn table(up: &str, port: u16) -> ServerTable {
         upstream: UpstreamUrl::new(up).unwrap(),
         route_host: None,
         listen_port: Some(port),
-        resolver_host: None,
-        resolver_allow_cidrs: vec![].into(),
-        allowed_tasks: Arc::new(HashSet::new()),
-        task_roots: vec![].into(),
+        bound_tasks: Arc::new(HashSet::new()),
         path_prefix_map: vec![].into(),
     }])
 }

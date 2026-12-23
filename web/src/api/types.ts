@@ -25,8 +25,6 @@ export type Server = {
   server_kind: string;
   upstream_url: string;
   route_host: string | null;
-  resolver_host: string | null;
-  resolver_allow_cidrs: string[];
   listen_port: number | null;
   path_prefix_map: { container: string; host: string }[];
   enabled: boolean;
@@ -40,7 +38,7 @@ export type ActiveRunSummary = Pick<Run, "id" | "run_seq" | "mode" | "started_at
 
 export type Task = {
   source_task_id?: string | null;
-  retired_at?: string | null;
+
   id: string;
   name: string;
   account_id: string;
@@ -168,7 +166,7 @@ export type Pending = {
 };
 export type Binding = { media_server_id: string; library_id: string | null };
 export type MediaRefreshState = "idle" | "pending" | "sending" | "accepted" | "retry" | "rejected" | "unknown";
-export type MediaRefreshBlocker = "recovery_held" | "task_retired" | "task_disabled" | "server_disabled" | "invalid_configuration";
+export type MediaRefreshBlocker = "recovery_held" | "task_disabled" | "server_disabled" | "invalid_configuration";
 export type MediaRefreshStatus = {
   media_server_id: string;
   server_name: string;

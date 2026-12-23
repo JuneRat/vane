@@ -10,11 +10,9 @@ use std::{collections::HashSet, sync::Arc};
 use vane_core::{
     entity::UpstreamUrl,
     ids::{MediaServerId, TaskId},
-    path::LocalRoot,
 };
 
-/// One media server as seen by the proxy: routing key, upstream and the task
-/// scope it is authorised to serve.
+/// Client route and optional diagnostic mappings for one media server.
 #[derive(Clone)]
 pub struct MediaServerRoute {
     pub id: MediaServerId,
@@ -22,17 +20,10 @@ pub struct MediaServerRoute {
     pub upstream: UpstreamUrl,
     /// Lower-case `Host` to match exactly, if any.
     pub route_host: Option<String>,
-    /// Internal resolver host and trusted source networks (enabled instances only).
-    pub resolver_host: Option<String>,
-    pub resolver_allow_cidrs: Arc<[vane_core::isolation::ResolverCidr]>,
     /// Dedicated listen port, if any.
     pub listen_port: Option<u16>,
-    /// `task_media_servers` scope for this instance.
-    pub allowed_tasks: Arc<HashSet<TaskId>>,
-    /// `local_root` of every task known to the proxy — used to infer a single
-    /// task from the upstream `Item.Path` after `path_prefix_map`. Inference is
-    /// independent of the scope; membership is checked against `allowed_tasks`.
-    pub task_roots: Arc<[(TaskId, LocalRoot)]>,
+    /// `task_media_servers` bindings for usage reporting only.
+    pub bound_tasks: Arc<HashSet<TaskId>>,
     /// Container → host path prefixes.
     pub path_prefix_map: Arc<[PathPrefixMapping]>,
 }
@@ -45,16 +36,14 @@ impl std::fmt::Debug for MediaServerRoute {
             .field("upstream", &self.upstream)
             .field("route_host", &self.route_host)
             .field("listen_port", &self.listen_port)
-            .field("allowed_tasks", &self.allowed_tasks.len())
+            .field("bound_tasks", &self.bound_tasks.len())
             .finish()
     }
 }
 
 impl MediaServerRoute {
-    /// Cache identity changes when routing, upstream or task inference changes.
+    /// The client authorization cache is independent of sync bindings.
     pub fn cache_namespace(&self) -> [u8; 32] {
-        let mut tasks: Vec<_> = self.allowed_tasks.iter().copied().collect();
-        tasks.sort();
         *blake3::hash(
             format!(
                 "{:?}",
@@ -63,9 +52,6 @@ impl MediaServerRoute {
                     self.kind,
                     &self.route_host,
                     self.listen_port,
-                    tasks,
-                    &self.task_roots,
-                    &self.path_prefix_map
                 )
             )
             .as_bytes(),
@@ -99,29 +85,6 @@ impl MediaServerRoute {
             format!("{host}{rest}")
         })
     }
-
-    /// Infer the unique task that owns a host path (`local_root` is a
-    /// component-wise prefix). `None` when nothing or several tasks match; the
-    /// caller checks the result against `allowed_tasks`.
-    #[must_use]
-    pub fn infer_task(&self, host_path: &str) -> Option<TaskId> {
-        let mut found: Option<TaskId> = None;
-        for (task, root) in self.task_roots.iter() {
-            let r = root.as_str();
-            let inside = host_path == r
-                || (r == "/" && host_path.starts_with('/'))
-                || host_path
-                    .strip_prefix(r)
-                    .is_some_and(|rest| rest.starts_with('/'));
-            if inside {
-                if found.is_some() {
-                    return None; // ambiguous: do not narrow
-                }
-                found = Some(*task);
-            }
-        }
-        found
-    }
 }
 
 /// Immutable routing table.
@@ -143,61 +106,6 @@ impl ServerTable {
     #[must_use]
     pub fn servers(&self) -> &[Arc<MediaServerRoute>] {
         &self.servers
-    }
-
-    /// Deterministic internal resolver selection: host first (plus CIDR when
-    /// configured), otherwise exactly one source-CIDR match. Never falls back
-    /// to shared mode when host verification fails or networks overlap.
-    pub fn resolver_route(
-        &self,
-        host: Option<&str>,
-        ip: Option<std::net::IpAddr>,
-    ) -> Option<Arc<MediaServerRoute>> {
-        if let Some(host) = host {
-            let authority: http::uri::Authority = host.parse().ok()?;
-            let host = normalize_host(authority.as_str());
-            let mut matches = self
-                .servers
-                .iter()
-                .filter(|s| s.resolver_host.as_deref() == Some(&host));
-            if let Some(server) = matches.next() {
-                if matches.next().is_some() {
-                    return None;
-                }
-                return (server.resolver_allow_cidrs.is_empty()
-                    || ip.is_some_and(|ip| {
-                        server
-                            .resolver_allow_cidrs
-                            .iter()
-                            .any(|cidr| cidr.contains(ip))
-                    }))
-                .then(|| server.clone());
-            }
-        }
-        if let Some(ip) = ip {
-            let mut matches = self
-                .servers
-                .iter()
-                .filter(|s| s.resolver_allow_cidrs.iter().any(|cidr| cidr.contains(ip)));
-            if let Some(server) = matches.next() {
-                if matches.next().is_some() {
-                    return None;
-                }
-                return Some(server.clone());
-            }
-        }
-        // Single-instance zero-config default: when exactly one enabled media
-        // server exists and it configures neither resolver_host nor
-        // resolver_allow_cidrs, route directly to it without requiring manual
-        // CIDR/Host rules. Multi-server deployments and any server with an
-        // explicit host/CIDR rule remain strictly fail-closed.
-        if let [only] = &*self.servers
-            && only.resolver_host.is_none()
-            && only.resolver_allow_cidrs.is_empty()
-        {
-            return Some(only.clone());
-        }
-        None
     }
 
     /// Route by `Host` and the local port the request arrived on:
@@ -261,11 +169,8 @@ mod tests {
             kind: ServerKind::Emby,
             upstream: UpstreamUrl::new("http://upstream").unwrap(),
             route_host: host.map(|h| h.to_ascii_lowercase()),
-            resolver_host: None,
-            resolver_allow_cidrs: Arc::from([]),
             listen_port: port,
-            allowed_tasks: Arc::new(HashSet::new()),
-            task_roots: Arc::from(vec![]),
+            bound_tasks: Arc::new(HashSet::new()),
             path_prefix_map: Arc::from(vec![]),
         }
     }
@@ -305,38 +210,6 @@ mod tests {
             "no port information → deny"
         );
         assert_eq!(t.route(Some("[::1]:8098"), None).unwrap().id, c.id);
-    }
-
-    #[test]
-    fn task_inference_is_component_wise_and_unambiguous() {
-        let mut s = route(1, Some("h"), None);
-        let t1 = TaskId::generate();
-        let t2 = TaskId::generate();
-        s.task_roots = Arc::from(vec![
-            (t1, vane_core::path::normalize_local_root("/media").unwrap()),
-            (
-                t2,
-                vane_core::path::normalize_local_root("/media2").unwrap(),
-            ),
-        ]);
-        assert_eq!(s.infer_task("/media/movies/x.strm"), Some(t1));
-        assert_eq!(s.infer_task("/media"), Some(t1));
-        assert_eq!(
-            s.infer_task("/media-sibling/x.strm"),
-            None,
-            "string prefix is not a path prefix"
-        );
-        assert_eq!(s.infer_task("/media2/x"), Some(t2));
-        // nested roots → ambiguous → None
-        s.task_roots = Arc::from(vec![
-            (t1, vane_core::path::normalize_local_root("/media").unwrap()),
-            (
-                t2,
-                vane_core::path::normalize_local_root("/media/movies").unwrap(),
-            ),
-        ]);
-        assert_eq!(s.infer_task("/media/movies/a.strm"), None);
-        assert_eq!(s.infer_task("/media/other/a.strm"), Some(t1));
     }
 
     #[test]

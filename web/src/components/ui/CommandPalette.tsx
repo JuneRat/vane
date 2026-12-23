@@ -63,7 +63,7 @@ export function CommandPalette({
       { id: "nav-activity", group: "页面导航", label: "文件与记录", hint: "运行记录、托管文件、删除审批、日志", keywords: "activity runs files approvals logs", icon: Activity, run: go("activity") },
       { id: "nav-approvals", group: "快捷操作", label: "处理删除审批", hint: "审核待删托管文件", keywords: "approvals delete", icon: ShieldCheck, run: go("activity/approvals") },
       { id: "nav-logs", group: "快捷操作", label: "实时服务与播放日志", hint: "搜索 302 与系统日志", keywords: "logs", icon: ScrollText, run: go("activity/logs") },
-      { id: "nav-settings", group: "页面导航", label: "系统设置", hint: "NAS 地址、安全与密码、通知告警、节点", keywords: "settings system operations webhook", icon: Settings, run: go("settings") },
+      { id: "nav-settings", group: "页面导航", label: "系统设置", hint: "NAS 地址、安全与密码、通知告警、内部取源", keywords: "settings system operations webhook", icon: Settings, run: go("settings") },
       { id: "nav-security", group: "快捷操作", label: "安全与密码 / API 密钥", hint: "修改管理密码或管理分域 API 密钥", keywords: "security password api key token 密码 密钥 安全", icon: ShieldCheck, run: go("settings/security") },
       { id: "nav-diag", group: "快捷操作", label: "运行部署自检", hint: "检查写入、同步目录映射与 302 播放", keywords: "diagnostics check", icon: Stethoscope, run: go("settings/diagnostics") },
       ...extra,

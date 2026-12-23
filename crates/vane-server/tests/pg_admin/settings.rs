@@ -226,7 +226,8 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
         let original = app.cfg().internal_base.clone();
         let put = |value| admin_call(app.clone(), "PUT", path, Some(TOKEN), Some(value));
         assert_eq!(put(json!({"ip":"127.0.0.1"})).await.0, 400);
-        let (status, first) = put(json!({"ip":"192.168.1.20"})).await;
+        let (status, first) =
+            put(json!({"ip":"192.168.1.20","resolver_sources":["192.168.1.100/32"]})).await;
         assert_eq!(status, 200);
         assert_eq!(first["base"], "http://192.168.1.20:10032");
         assert_eq!(first["resolver_port"], 10032);
@@ -243,14 +244,17 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
             put(json!({"ip":"192.168.1.20","version":first["version"],"resolver_port":39798}))
                 .await;
         assert_eq!(status, 200);
+        assert_eq!(changed["resolver_sources"], json!(["192.168.1.100/32"]));
+        assert_eq!(app.proxy.cfg().resolver_sources.len(), 1);
         assert_eq!(changed["base"], "http://192.168.1.20:39798");
         assert_eq!(
-            put(json!({"ip":"10.0.0.5","version":changed["version"]}))
+            put(json!({"ip":"10.0.0.5","version":changed["version"],"resolver_sources":[]}))
                 .await
                 .0,
             200
         );
         app.reload_servers().await.unwrap();
+        assert!(app.proxy.cfg().resolver_sources.is_empty());
         let cfg = app.cfg();
         assert_eq!(cfg.internal_base.as_str(), "http://10.0.0.5:39798");
         assert!(cfg.internal_base_aliases.contains(&original));

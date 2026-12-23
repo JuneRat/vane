@@ -64,7 +64,7 @@ impl Store for PgStore {
         if source != Some(batch.source_generation()) {
             return Err(Error::Changed);
         }
-        let task: Option<(Uuid,i64)> = sqlx::query_as("SELECT account_id,library_generation FROM sync_tasks WHERE id=$1 AND enabled AND retired_at IS NULL FOR SHARE")
+        let task: Option<(Uuid,i64)> = sqlx::query_as("SELECT account_id,library_generation FROM sync_tasks WHERE id=$1 AND enabled FOR SHARE")
             .bind(binding.task_id).fetch_optional(&mut *tx).await.map_err(unavailable)?;
         if task != Some((binding.account_id, binding.generation)) {
             return Err(Error::Changed);

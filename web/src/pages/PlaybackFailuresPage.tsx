@@ -35,7 +35,6 @@ function initialFilters() {
     minutes: ["15", "60", "1440"].includes(q.get("minutes") || "")
       ? q.get("minutes")!
       : "60",
-    node_id: q.get("node_id") || "",
     server_id: q.get("server_id") || "",
     task_id: q.get("task_id") || "",
     stage: Object.hasOwn(stages, q.get("stage") || "") ? q.get("stage")! : "",
@@ -71,11 +70,6 @@ export function PlaybackFailuresPage() {
   };
 
   const data = query.data;
-  const sources = data?.sources ?? [];
-  const stale = sources.filter(
-    (s) => s.stale && (!filters.node_id || s.node_id === filters.node_id),
-  );
-
   const selectedServer = selected && !servers.error
     ? servers.data?.find((s) => s.id === selected.server_id)
     : undefined;
@@ -103,7 +97,7 @@ export function PlaybackFailuresPage() {
         description={
           data
             ? `窗口内失败 ${data.summary.failures} 次 · 涉及 ${data.summary.affected_servers} 台媒体服务器 / ${data.summary.affected_tasks} 个任务`
-            : "按节点、媒体服务器、任务和阶段快速定位失败原因"
+            : "按媒体服务器和阶段定位失败原因"
         }
         actions={
           <div className="flex flex-wrap items-center gap-1.5">
@@ -132,7 +126,6 @@ export function PlaybackFailuresPage() {
               size="sm"
               href={href("activity/logs", {
                 kind: "playback",
-                node_id: filters.node_id,
               })}
             >
               播放日志
@@ -162,21 +155,6 @@ export function PlaybackFailuresPage() {
                 <option value="">全部入口</option>
                 <option value="client">客户端入口</option>
                 <option value="internal">内部取链</option>
-              </Select>
-            </Field>
-            <Field>
-              <Select
-                aria-label="诊断代理节点"
-                value={filters.node_id}
-                onChange={(e) => change("node_id", e.target.value)}
-              >
-                <option value="">全部节点</option>
-                {sources.map((s) => (
-                  <option key={s.node_id} value={s.node_id}>
-                    {s.node_id}
-                    {s.local ? "（本机）" : s.stale ? "（超时）" : ""}
-                  </option>
-                ))}
               </Select>
             </Field>
             <Field>
@@ -284,7 +262,6 @@ export function PlaybackFailuresPage() {
               onClick={() => {
                 setFilters({
                   minutes: "60",
-                  node_id: "",
                   server_id: "",
                   task_id: "",
                   stage: "",
@@ -305,12 +282,6 @@ export function PlaybackFailuresPage() {
             诊断读取失败，已有结果可能过期：{query.error}
           </p>
         )}
-        {stale.map((s) => (
-          <p role="status" key={s.node_id} className="mx-4 mt-3 text-xs text-warn">
-            节点 {s.node_id} 上报超时（最近上报 {date(s.last_report_at)}），结果可能不完整。
-          </p>
-        ))}
-
         {query.loading && !data ? (
           <p role="status" className="px-4 py-8 text-center text-xs text-muted">
             正在读取失败请求…
@@ -347,7 +318,6 @@ export function PlaybackFailuresPage() {
                       <span>{row.listener === "internal" ? "内部取链" : "客户端入口"}</span>
                       {sName && <span>· {sName}</span>}
                       {tName && <span>· {tName}</span>}
-                      <span>· {row.node_id}</span>
                       {row.elapsed_ms !== null && (
                         <span>· {row.elapsed_ms.toFixed(1)}ms</span>
                       )}
@@ -444,7 +414,6 @@ export function PlaybackFailuresPage() {
                     ? "—"
                     : `${selected.elapsed_ms.toFixed(1)} ms`,
                 ],
-                ["节点", selected.node_id],
                 [
                   "媒体服务器",
                   selectedServer?.name || selected.server_id || "未关联",
@@ -458,7 +427,6 @@ export function PlaybackFailuresPage() {
                 size="sm"
                 href={href("activity/logs", {
                   kind: "playback",
-                  node_id: selected.node_id,
                   q: selected.task_id
                     ? `task_id=${selected.task_id}`
                     : selected.server_id

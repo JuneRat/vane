@@ -24,7 +24,6 @@ mod upstream;
 mod upstream_tests;
 pub mod usage;
 
-pub use p_route::PRouteScope;
 pub use playback::ActivePlaybackWindow;
 pub use resolver::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
 pub use router::{MediaServerRoute, ServerTable};
@@ -57,8 +56,8 @@ pub struct ProxyConfig {
     /// Reverse-proxy hops in front of Vane whose `X-Forwarded-For` is trusted
     /// (0 = use the peer address; never trust the header blindly, §7.2).
     pub trusted_proxy_hops: u32,
-    /// Internal resolver isolation; takes effect on the next request after reload.
-    pub resolver_isolation_mode: vane_core::config::ResolverIsolationMode,
+    /// Direct peers permitted to use the internal resolver.
+    pub resolver_sources: Vec<vane_core::isolation::ResolverCidr>,
     /// How long a `:8097` sighting keeps a `play_key` "actively played" for
     /// the `:19798` P0 promotion (10 minutes, §5.3).
     pub active_playback_ttl: std::time::Duration,
@@ -74,7 +73,7 @@ impl Default for ProxyConfig {
             playback_rules: Default::default(),
             direct_link_rewrites: Default::default(),
             trusted_proxy_hops: 0,
-            resolver_isolation_mode: vane_core::config::ResolverIsolationMode::Shared,
+            resolver_sources: Vec::new(),
             active_playback_ttl: std::time::Duration::from_secs(10 * 60),
         }
     }
@@ -110,7 +109,7 @@ pub struct ProxyState {
     /// Short-TTL per-token user identity & action permission cache.
     user_policy_cache: Cache<auth::UserPolicyKey, Arc<tokio::sync::Mutex<auth::UserPolicySlot>>>,
     /// Shared hints affect scheduling only. Never use them for link selection.
-    playback_hints: Cache<mapping::MappingKey, vane_core::ids::PlayKey>,
+    playback_hints: Cache<mapping::MappingKey, playback::PlaybackKey>,
     /// `play_key`s recently seen in playback on `:8097`; drives the P0/P2
     /// class hint for `:19798` lookups (§5.3).
     playback: ActivePlaybackWindow,
@@ -263,7 +262,7 @@ impl ProxyState {
         let _ = self.set_snapshot_versioned(cfg, servers, revision);
     }
 
-    /// Install a sidecar snapshot without allowing an older core revision to
+    /// Install a routing snapshot without allowing an older revision to
     /// overwrite a newer route table already applied on this proxy.
     pub fn set_snapshot_versioned(
         &self,
@@ -312,24 +311,14 @@ impl ProxyState {
         &self.upstream
     }
 
-    async fn cached_task(&self, key: &auth::AuthKey) -> Option<vane_core::ids::TaskId> {
-        self.auth_cache
-            .get(key)
-            .await?
-            .lock()
-            .await
-            .current(self.cfg().auth_ttl)
-            .and_then(|item| item.task)
-    }
-
     /// Router for a dedicated `:19798` resolver entry point.
-    pub fn p_router(self: &Arc<Self>, scope: PRouteScope) -> axum::Router {
-        p_route::router(self.clone(), scope)
+    pub fn p_router(self: &Arc<Self>) -> axum::Router {
+        p_route::router(self.clone())
     }
 
     /// Embedded `/p/*` routes for mounting onto the `:19799` Admin listener.
-    pub fn p_routes_embedded(self: &Arc<Self>, scope: PRouteScope) -> axum::Router {
-        p_route::embedded_routes(self.clone(), scope)
+    pub fn p_routes_embedded(self: &Arc<Self>) -> axum::Router {
+        p_route::embedded_routes(self.clone())
     }
 
     /// Router for a reverse-proxy listener. `listen_port` is the port this

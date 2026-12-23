@@ -4,11 +4,11 @@
 
 ## 管理会话
 
-管理端通过 `GET /api/v1/session` 的 `X-Vane-Login` 区分 setup、password 和 token。前两种同源 PUT 提交密码，首次另带 `setup_code`，Argon2id 哈希保存在数据卷 `admin.phc`，重复提交初始化码无法重置密码。密码模式下可通过 `POST /api/v1/session/password`（需已鉴权会话与 CSRF）验证旧密码并在线改密，改密会立即撤销所有旧浏览器会话并为当前页面签发新会话；忘记密码时仅允许在宿主机离线执行 `vane reset-password` 清除普通文件 `admin.phc` 后使用 `VANE_SETUP_CODE` 重设。固定令牌模式用 POST 交换会话。CLI 和独立 proxy 使用各自凭据。
+管理端通过 `GET /api/v1/session` 的 `X-Vane-Login` 区分 setup、password 和 token。前两种同源 PUT 提交密码，首次另带 `setup_code`，Argon2id 哈希保存在数据卷 `admin.phc`，重复提交初始化码无法重置密码。密码模式下可通过 `POST /api/v1/session/password`（需已鉴权会话与 CSRF）验证旧密码并在线改密，改密会立即撤销所有旧浏览器会话并为当前页面签发新会话；忘记密码时仅允许在宿主机离线执行 `vane reset-password` 清除普通文件 `admin.phc` 后使用 `VANE_SETUP_CODE` 重设。固定令牌模式用 POST 交换会话。CLI 使用管理凭据。
 
 - 浏览器使用 `X-Vane-Client: browser` 和仅限本主机、HttpOnly、SameSite=Strict、路径 `/api/v1` 的 Cookie，HTTPS 加 Secure。写请求核对 Origin 与 `X-Vane-CSRF`，nonce 只存内存。显式错误 Bearer 不回落 Cookie。TLS 反代须保留含端口的 Host。
 - 会话最多 256 个，绝对有效 12 小时、空闲 2 小时。GET 恢复，DELETE 注销，401 结束会话，临时网络错误允许重试。服务重启或管理令牌轮换撤销旧会话。媒体代理过滤管理 Cookie、CSRF、浏览器标记和对应响应 Cookie。普通转发双向去除固定逐跳头及所有 `Connection` 指定的字段，已验证的 WebSocket 握手单独处理。
-- Cookie 不授权指标、任务专用 Webhook 或内部节点接口。旧 `/api/v1/sync/trigger-path` 返回 410。管理响应禁止缓存。大 ID、版本和大整数计数以字符串传递。
+- Cookie 不授权指标、任务专用 Webhook。旧 `/api/v1/sync/trigger-path` 返回 410。管理响应禁止缓存。大 ID、版本和大整数计数以字符串传递。
 - 在「系统设置 → 安全与密码」或 `GET/POST /api/v1/api-keys`、`DELETE /api/v1/api-keys/{id}` 可签发与吊销分域持久化 API 密钥（`vane_key_<64 hex>`，数据库仅保存 BLAKE3 摘要、创建时一次性返回明文）。支持 `offline_download`（云下载与任务查询）、`metrics`（`/metrics` 与 `/healthz`）与 `admin`（管理 API 与 `vane admin` CLI，但不可修改管理密码或管理 API 密钥），使密码模式也能按最小权限接入油猴脚本、Prometheus 和 CLI。
 
 ## 账号与资源
@@ -60,7 +60,12 @@
 
 任务列表的 `summary.active_run` 只在运行或冷却暂停时提供 `id`、`run_seq`、`mode`、`status`、`cancel_requested`、`started_at`。空闲或已结束时为 `null`。停止操作按运行 ID 提交，统计与失败目录数由运行详情提供。
 
-管理端用 `POST /api/v1/sync-tasks/{id}/run` 触发，从 `GET /api/v1/sync-tasks/{id}/library-requests` 查询，按游标每页最多 100 条。失败或取消且已结算的请求可保留原目标和选项，用新键重试。取消只停止后续工作。停用可恢复，DELETE 退役永久拒绝新工作，保留身份、根、登记、审计和未知占用。运行历史保留天数 0–36500、每任务条数 0–10000000，0 关闭相应限制，未决或被引用的证据受保护。
+管理端用 `POST /api/v1/sync-tasks/{id}/run` 触发，从 `GET /api/v1/sync-tasks/{id}/library-requests` 查询，按游标每页最多 100 条。失败或取消且已结算的请求可保留原目标和选项，用新键重试。取消只停止后续工作。停用可恢复，允许手动强制执行。运行历史保留天数 0–36500、每任务条数 0–10000000，0 关闭相应限制，未决或被引用的证据受保护。
+
+`DELETE /api/v1/sync-tasks/{id}` 永久删除同步配置、本任务的入库凭据和索引，释放根。磁盘文件、网盘源文件和已发布的 STRM 保留。其他输出及整理完成事实不变。先处理独立输出、未决入库、写入或移动意向、删除提案、整理占用、刷新发送和地址改写。冲突返回 409。运行中选择「停止并删除」会带上 ?stop=true，先停用并请求取消，再等待实际结算，最多轮询 10 秒。超时保留任务，处理阻塞后重试删除，或重新启用以恢复接单。
+
+重建同目录时重新核对根并做完整扫描，使用新任务 ID、新凭据和新绑定。规范地址且内容与预期一致的 STRM 可重新登记，保留原文件和时间戳。附属文件必须有强指纹，人工修改、旧地址或未知来源的同名文件保留并报告冲突。
+
 
 增量计划使用 UTC，支持 5、6、7 段 Cron。无水位也只扫近期，最多 20 页。事件默认每 60 秒从头回看 24 小时，最多 10 页、每页 100 条，连续页间隔至少 5.1 秒。截断保留已读前缀，不推进完整成功点。按当前对象位置与祖先 ID 确定范围，文件查父目录一层，目录变化查子树，根事件只查根层。单批最多 20 页、256 个目录，超限提示手动核对。
 
@@ -70,8 +75,8 @@
 
 ## 受管文件与多目标输出
 
-- 内容权限相同可共享输出。隔离时用 `POST /api/v1/sync-tasks` 的 `source_task_id` 关联未退役主任务。账号、网盘根 ID 和路径必须一致，成组后锁定。独立目录不相等、不嵌套，新输出不继承媒体绑定，Web 默认关闭附属下载。只给各实例只读挂载获准目录。
-- 目录浏览仅列已有的 `/media` 子目录，不跟随链接；控制台支持通过 `POST /api/v1/output-directories` 在已挂载的 `/media` 下安全新建单级子目录（拒绝穿越、符号链接及同名覆盖），全新空 `/media` 挂载在容器首次启动时亦会自动初始化 `Movies`/`TV`。主任务、新输出和换根都要求目录已存在，保存设备号与 inode。核对所有已登记根，包括退役任务。路径重叠、同一物理目录、已有根离线或身份不明均拒绝登记。运行、修复、审批与自检只使用匹配的目录句柄，身份缺失或变化时停止该处操作，按[恢复顺序](deployment.md#恢复顺序)重新确认。设备号和 inode 不能识别复用同一编号的对象或根内部的嵌套挂载，仍须人工核对。新绑定后对来源执行完整扫描，逐目标核对引用。
+- 可共享同一输出。需要不同文件集合时用 `POST /api/v1/sync-tasks` 的 `source_task_id` 关联主任务。账号、网盘根 ID 和路径必须一致，成组后锁定。独立目录不相等、不嵌套，新输出不继承媒体绑定，Web 默认关闭附属下载。只给各实例只读挂载获准目录。
+- 目录浏览仅列已有的 `/media` 子目录，不跟随链接；控制台支持通过 `POST /api/v1/output-directories` 在已挂载的 `/media` 下安全新建单级子目录（拒绝穿越、符号链接及同名覆盖），全新空 `/media` 挂载在容器首次启动时亦会自动初始化 `Movies`/`TV`。主任务、新输出和换根都要求目录已存在，保存设备号与 inode。核对所有已登记根。路径重叠、同一物理目录、已有根离线或身份不明均拒绝登记。运行、修复、审批与自检只使用匹配的目录句柄，身份缺失或变化时停止该处操作，按[恢复顺序](deployment.md#恢复顺序)重新确认。设备号和 inode 不能识别复用同一编号的对象或根内部的嵌套挂载，仍须人工核对。新绑定后对来源执行完整扫描，逐目标核对引用。
 - 来源统一安排定时增量，分发本次列举的正向视频。各目标独立过滤、加锁、写入、登记和刷新。即使异步等待被取消，已派发的磁盘操作也持有目标任务锁和工作许可直到线程退出该操作，期间目标自检返回忙。目标忙、输出挂载暂时不可用或发生瞬态 I/O 失败时跳过、告警并持久记录待补偿标记（`needs_output_catchup`）；普通增量分发成功不清除已有补偿标记，由调度器在确认目标输出根可达且无未结算入库请求时通过持久 `library_requests` 管线自动受理一次根路径 `FULL` / `Upsert` 补偿请求并接管清除标记（只增不删、不推进子输出增量水位、自动支持 429 冷却恢复与任务详情可观测/可重试，仍保留手动补扫入口）。文件占用冲突与配置异常保留人工处理，不进入自动补偿循环。分发不推进目标水位或传递清理资格。修复和目录核对各自列举。
 - 文件操作先核对登记、路径占用、行版本和强指纹，持久记录写前意向。只按受管身份处理，不凭文件名、同名或临时前缀认领。
 
@@ -83,7 +88,7 @@
 
 ### 输出目录自检
 
-「输出与绑定」按目录调用 `POST /api/v1/sync-tasks/{id}/diagnostics/filesystem`。请求中的 `expected_local_root` 只核对页面所见路径。服务端在任务锁内读取已保存的路径。任务忙、已退役或路径已变更时返回 `WARN`，不执行写入。链路自检的 `filesystem` 项复用同一检查。
+「输出与绑定」按目录调用 `POST /api/v1/sync-tasks/{id}/diagnostics/filesystem`。请求中的 `expected_local_root` 只核对页面所见路径。服务端在任务锁内读取已保存的路径。任务忙或路径已变更时返回 `WARN`，不执行写入。链路自检的 `filesystem` 项复用同一检查。
 
 在输出根的随机私有目录中用临时样本执行正式创建、同步写入、读回、拒绝同名覆盖、原子替换及故意触发冲突后的还原。核对还原后的文件身份和内容，只清理能确认属于本次检查的样本和空目录。失败时报告具体操作和清理异常。结果仅适用于当次挂载，不改变同步开关、文件登记或删除资格。
 
@@ -139,13 +144,15 @@
 
 ## 播放与隔离
 
-客户端使用播放入口，媒体服务器探测和转码通过内部解析入口。客户端取链须核对节点、实例、用户条目、任务绑定和当前受管对象。Emby 按集合、Jellyfin 按单条验证可见性，管理员 API Key 不作用户身份。无令牌拒绝，鉴权失败时不得直接透传原始取流请求。客户端 Direct Play 默认单跳 302，取链透传播放器 UA。转码、HLS、本地版本、外部 STRM 和字幕按原协议回源。
+客户端使用播放入口，媒体服务器探测和转码通过内部解析入口。内置代理按 Host 或监听端口选择启用的实例，再核对客户端用户、条目与所选媒体源。Emby 按集合、Jellyfin 按单条验证可见性，管理员 API Key 不作用户身份。无令牌拒绝，鉴权失败时不得直接透传原始取流请求。客户端 Direct Play 默认单跳 302，取链透传播放器 UA。转码、HLS、本地版本、外部 STRM 和字幕按原协议回源。
 
-受管直放与下载在条目和任务检查后，按媒体服务器方言用客户端令牌核对当前用户策略（Jellyfin 请求 `GET /Users/Me` 并统一使用 `Authorization: MediaBrowser Token="..."` 认证头以兼容 10.10.x 与 12.x；Emby 4.9.5.0 不提供 `/Users/Me`，改用进程随机密钥派生的每令牌 `DeviceId` 请求 `GET /emby/Sessions?DeviceId=...` 解析权威 `UserId` 并拒绝无用户的服务器 API Key，再查 `GET /emby/Users/{id}` 并核对 `Id` 一致）。两者均要求有效用户 ID、`Policy.IsDisabled=false`，播放要求 `EnableMediaPlayback=true`，下载要求 `EnableContentDownloading=true`。有效活跃策略按路由、实例和令牌摘要短时缓存（不超过 30 秒且受 `auth_ttl` 约束），减少连续 Range/拖动请求的重复上游回源；禁用状态、无权限、401/403/404 与 5xx 永不缓存，收到拒绝或配置重载立即淘汰缓存，拒绝同时拦截同动作并发迟到的许可。已返回的 CDN 链接仍由源站控制有效期。上述策略及 30 秒禁用生效窗口已在隔离容器的 Emby 4.9.5.0 与 Jellyfin 10.10.7 实测通过（详见源码仓库 `docs/api/emby.md` 与 `docs/api/jellyfin.md`）；Jellyfin 12.4.0 已实测通过 `Authorization: MediaBrowser Token="..."` 读库与条目查询，用户令牌分权与客户端播放链路仍待实机验证。
+受管直放与下载在条目和来源检查后，按媒体服务器方言用客户端令牌核对当前用户策略（Jellyfin 请求 `GET /Users/Me` 并统一使用 `Authorization: MediaBrowser Token="..."` 认证头以兼容 10.10.x 与 12.x；Emby 4.9.5.0 不提供 `/Users/Me`，改用进程随机密钥派生的每令牌 `DeviceId` 请求 `GET /emby/Sessions?DeviceId=...` 解析权威 `UserId` 并拒绝无用户的服务器 API Key，再查 `GET /emby/Users/{id}` 并核对 `Id` 一致）。两者均要求有效用户 ID、`Policy.IsDisabled=false`，播放要求 `EnableMediaPlayback=true`，下载要求 `EnableContentDownloading=true`。有效活跃策略按路由、实例和令牌摘要短时缓存（不超过 30 秒且受 `auth_ttl` 约束），减少连续 Range/拖动请求的重复上游回源；禁用状态、无权限、401/403/404 与 5xx 永不缓存，收到拒绝或配置重载立即淘汰缓存，拒绝同时拦截同动作并发迟到的许可。已返回的 CDN 链接仍由源站控制有效期。上述策略及 30 秒禁用生效窗口已在隔离容器的 Emby 4.9.5.0 与 Jellyfin 10.10.7 实测通过（详见源码仓库 `docs/api/emby.md` 与 `docs/api/jellyfin.md`）；Jellyfin 12.4.0 已实测通过 `Authorization: MediaBrowser Token="..."` 读库与条目查询，用户令牌分权与客户端播放链路仍待实机验证。
 
 开发版 STRM 只写一行 ASCII 文本 `{internal_base}/p/115/{user_id}/{pick_code}.{ext}`，无 BOM、换行、查询参数或签名。普通和双凭据扫码均须确认 UID，重复账号请更新原授权。相同资源在各输出使用相同真实播放键，各自登记和补偿。缺少身份时停止写入。修复与地址改写核对受管指纹，已登记的历史内部地址只适用于同格式同资源。旧短链、随机播放别名和 UID 不符的文件不接管。
 
-内部解析入口默认复用 `:10032` 管理端口挂载上述路径，无需额外开放第三个端口（如需彻底隔离端口，可设置 `VANE_RESOLVER_LISTEN` 或 `VANE_RESOLVER_ENABLED=true` 单独启用 `:20000`）。挂载在管理端口上的 `/p/` 默认仅放行私网/回环直连来源，拒绝公网 IP 及未配置 `trusted_proxy_hops` 时的反代转发头（`X-Forwarded-For`/`Forwarded`/`CF-Connecting-IP`/`True-Client-IP`），除非显式匹配该服务器的 `resolver_allow_cidrs`。在 `strict` 隔离模式下：当仅存在 1 个已启用媒体服务器且未配置 `resolver_host` 与 `resolver_allow_cidrs` 时，自动默认匹配该单实例，免去单机 NAS 手动填写 CIDR；一旦存在多个已启用实例或配置了显式 Host / CIDR 规则，仍严格按匹配规则 fail-closed。
+内部解析默认复用管理口，也可启用独立监听。两个入口都按 TCP 直连地址核验，全局允许回环及明确列出的私网来源，拒绝来源不明、公网和携带转发头的请求。NAS 设置的 resolver_sources 接受最多 64 个 IP 或 CIDR，保存后热更新，等待取链后再次核验。客户端播放入口不采用这份列表。
+
+**允许的设备只要知道有效 UID 和播放键，就能取到未同步对象的直链。** 此入口没有媒体用户鉴权。停止同步、删除任务或解绑媒体库均不会撤销已有 STRM。停用账号会阻止两种入口后续取链。已签发的 CDN 链接由上游控制有效期。缓存命中前和等待取链后复核账号，数据库不可用时拒绝请求。
 
 条目可见性按路由、实例、用户令牌摘要和条目隔离，默认有效 45 秒。重查收到 401、403、404 或条目不可见时撤销该键的许可，较早发出的查询不得迟到恢复。上游 5xx 使本次请求失败，不续期也不撤销未到期的许可。
 
@@ -156,19 +163,6 @@
 条目可见性、用户身份和 `PlaybackInfo` 每次上游请求从发送到读完共用 30 秒期限。普通透传仅限制等待首响应，WebSocket 仅限制握手，均为 30 秒。超时返回 502，已开始的流和已升级会话不受此期限限制。
 
 缓冲响应按实收字节逐块计量，条目上限 4 MiB，用户身份 256 KiB，`PlaybackInfo` 8 MiB。已知超限可提前拒绝，超限返回 502，不解析、不写缓存。入站 `PlaybackInfo` 请求体另限 4 MiB。流式回源不套用缓冲上限。
-
-每个 proxy 有独立 NodeId、随机凭据及显式媒体实例集合。NodeId 为 1–64 个 ASCII 字母、数字、点、横线或下划线。数据库仅保存 BLAKE3 凭据摘要，创建和轮换响应一次性返回明文并设置 `Cache-Control: no-store`。scope 最多 256 个不同实例 ID，空 scope 表示没有内容授权。
-
-| 方法与路径 | body 与结果 |
-| --- | --- |
-| `GET /api/v1/proxy-grants` | 管理身份，返回 node_id、enabled、generation、server_ids，不返回凭据或摘要 |
-| `POST /api/v1/proxy-grants` | `{"node_id":"edge-a","server_ids":["<Emby UUID>"]}`，201 返回一次性 token 和 generation=1 |
-| `PUT /api/v1/proxy-grants/{node}` | `{"generation":1,"enabled":true,"server_ids":["<UUID>"]}`，204 替换授权并递增 generation，停用使用 enabled=false |
-| `POST /api/v1/proxy-grants/{node}/rotate` | `{"generation":2}`，200 返回新 token 和新 generation，旧 token 立即失效 |
-
-这些接口使用已有管理 Token 或管理会话/CSRF，并已在控制台「系统设置 → 运维工具 → 服务与代理节点」提供完整的创建、编辑、停用与令牌轮换界面。修改或轮换的 generation 不匹配返回 409，防止两个编辑者相互覆盖。停用保留身份和范围，重新启用仍需当前 generation。节点注册总量上限 1024。
-
-在 proxy 配置 `VANE_NODE_ID`、`VANE_SIDECAR_TOKEN` 和 `VANE_CORE_URL`。内部请求要求唯一节点 Bearer 和 `X-Vane-Node-Id` 同时匹配。节点快照强制 strict，按获准实例和绑定根过滤，304 也重新鉴权。探测须有可信媒体来源。撤权、轮换或解绑后旧快照与缓存不能扩大访问，数据库不可用返回 503。
 
 ### 分流规则
 

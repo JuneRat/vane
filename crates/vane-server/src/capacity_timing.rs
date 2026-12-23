@@ -1,4 +1,4 @@
-//! Loopback capacity fixture only. The client, proxy and core use independent monotonic clocks.
+//! Loopback capacity fixture for the built-in proxy and its resolver.
 use axum::{extract::Request, middleware::Next, response::Response};
 use std::{cell::Cell, time::Instant};
 
@@ -7,8 +7,6 @@ const HEADER: &str = "x-vane-capacity-us";
 #[derive(Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Stages {
     pub proxy: u64,
-    pub core_rpc: u64,
-    pub core: u64,
     pub pool: u64,
     pub lookup: u64,
     pub link_wait: u64,
@@ -40,31 +38,13 @@ pub(crate) fn link_wait(start: Instant) {
 pub fn read(headers: &axum::http::HeaderMap) -> Option<Stages> {
     serde_json::from_slice(headers.get(HEADER)?.as_bytes()).ok()
 }
-pub(crate) fn rpc(start: Instant, headers: &axum::http::HeaderMap) {
-    if let Some(core) = read(headers) {
-        update(|s| {
-            s.core_rpc += micros(start);
-            s.core += core.core;
-            s.pool += core.pool;
-            s.lookup += core.lookup;
-            s.lookups += core.lookups;
-            s.link_wait += core.link_wait;
-        });
-    }
-}
-
 pub async fn measure(request: Request, next: Next) -> Response {
-    let core = request.uri().path() == "/internal/v1/proxy/resolve";
     let start = Instant::now();
     CURRENT
         .scope(Cell::default(), async {
             let mut response = next.run(request).await;
             let mut stages = CURRENT.with(Cell::get);
-            if core {
-                stages.core = micros(start);
-            } else {
-                stages.proxy = micros(start);
-            }
+            stages.proxy = micros(start);
             if let Ok(value) = serde_json::to_string(&stages)
                 && let Ok(header) = value.parse()
             {

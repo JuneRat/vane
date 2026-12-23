@@ -79,7 +79,7 @@ pub async fn due(pool: &PgPool) -> Result<Vec<TaskId>> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT p.task_id FROM task_prewarm p
         JOIN sync_tasks t ON t.id=p.task_id JOIN accounts a ON a.id=t.account_id
-        WHERE (p.enabled OR p.manual_requested) AND t.enabled AND t.retired_at IS NULL AND a.status=$1 AND p.next_run_at <= NOW()
+        WHERE (p.enabled OR p.manual_requested) AND t.enabled AND a.status=$1 AND p.next_run_at <= NOW()
         AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW())
         ORDER BY p.next_run_at,p.task_id LIMIT 16",
     )
@@ -170,7 +170,7 @@ pub async fn target_tasks(pool: &PgPool) -> Result<Vec<TaskId>> {
         JOIN media_servers s ON s.id=q.media_server_id AND s.enabled
         JOIN task_prewarm p ON p.task_id=q.task_id AND p.auto_new
         JOIN sync_tasks t ON t.id=q.task_id AND t.enabled JOIN accounts a ON a.id=t.account_id
-        WHERE a.status=$1 AND t.retired_at IS NULL AND q.next_attempt_at<=NOW()
+        WHERE a.status=$1 AND q.next_attempt_at<=NOW()
         AND (q.ready_at IS NULL OR q.ready_at<=NOW()) AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW())
         GROUP BY q.task_id ORDER BY MIN(q.next_attempt_at),q.task_id LIMIT 16")
         .bind(vane_cloud::enums::AccountStatus::Active.as_str()).fetch_all(pool).await?;

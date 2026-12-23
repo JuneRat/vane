@@ -286,17 +286,17 @@ pub(super) async fn run(
     report.add(
         "routing",
         "当前代理路由",
-        if route.is_some_and(|r| r.allowed_tasks.contains(&task_id)) {
+        if route.is_some() {
             Status::Pass
         } else {
             Status::Fail
         },
-        if route.is_some_and(|r| r.allowed_tasks.contains(&task_id)) {
-            "当前路由已加载该任务的授权范围"
+        if route.is_some() {
+            "当前播放路由已加载"
         } else {
-            "当前路由未包含该任务"
+            "当前播放路由未加载"
         },
-        "检查实例启用状态及任务绑定；独立 proxy 的实际网络由下方播放验证检查。",
+        "检查媒体服务器是否启用及播放域名或监听端口是否正确。",
     );
     let Some(sample) = sample else {
         for (id, title) in [
@@ -404,10 +404,7 @@ pub(super) async fn run(
                 let mapped = route
                     .map_item_path_to_host(path)
                     .unwrap_or_else(|| path.into());
-                if mapped != expected
-                    || route.infer_task(&mapped) != Some(task_id)
-                    || !route.allowed_tasks.contains(&task_id)
-                {
+                if mapped != expected {
                     return None;
                 }
                 let id = item["Id"].as_str()?.to_owned();
@@ -432,7 +429,7 @@ pub(super) async fn run(
         });
     report.add("mapping", "媒体条目与路径映射", if matched.is_some() { Status::Pass } else { Status::Warn }, if matched.is_some() { "媒体条目路径映射、任务归属及播放源均与样本一致" } else { "本次有界搜索未找到匹配样本，暂不能确认路径映射" }, if matched.is_some() { "" } else { "确认媒体库已扫描、path_prefix_map 正确；可填写该样本的媒体条目 ID 后重试（每次最多检查 100 项）。" });
     if let Some(url) = url {
-        redirect_check(&mut report, "resolver", "内部解析入口", client.get(url).header("User-Agent", "Vane-Diagnostics/1"), "从 core 访问 STRM 内部地址", "检查内部地址 DNS、端口及网络；严格隔离模式还需检查 Host / 来源 CIDR。此检查来源是 core，不能代表媒体服务器容器；也请检查文件状态和跨账号播放键冲突。", cfg.resolver_isolation_mode == vane_core::config::ResolverIsolationMode::Strict).await;
+        redirect_check(&mut report, "resolver", "内部解析入口", client.get(url).header("User-Agent", "Vane-Diagnostics/1"), "从 core 访问 STRM 内部地址", "检查内部地址 DNS、端口及网络；请核对 NAS 全局内部来源。此检查来源是 core，不能代表媒体服务器容器；也请检查文件状态和跨账号播放键冲突。", false).await;
     } else {
         report.add(
             "resolver",

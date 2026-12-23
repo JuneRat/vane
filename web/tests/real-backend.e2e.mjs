@@ -330,7 +330,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
   });
   if (!played) return;
 
-  await t.test("warm caches still reject missing, unprivileged and invalid identities and removed bindings", async () => {
+  await t.test("warm caches still reject missing, unprivileged and invalid identities while unbinding preserves authorized playback", async () => {
     for (const [token, status] of [[undefined, 401], ["denied-client", 404], ["invalid-client", 401]]) {
       const url = playbackUrl(token);
       const response = await playback.goto(url);
@@ -351,10 +351,11 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.deepEqual(unbound.request.postDataJSON(), []);
     assert.deepEqual(unbound.data, []);
     const response = await playback.goto(playbackUrl("allowed-client"));
-    assert.equal(response.status(), 404, "an old mapping cannot bypass the new task scope");
-    assert.equal(await response.headerValue("location"), null);
-    assert.equal(cdnResponses, 1);
-    assert.equal(transport.forwards(), 1);
+    assert.equal(response.status(), 200);
+    assert.equal(response.url(), fixture.cdn_url);
+    assert.equal((await response.request().redirectedFrom().response()).status(), 302);
+    assert.equal(cdnResponses, 2);
+    assert.equal(transport.forwards(), 2);
     refused = true;
   });
   if (!refused) return;
@@ -446,7 +447,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
       200,
     );
     assert.deepEqual(fallback.data, { action: "redirect", matched_rule_index: null });
-    assert.equal(cdnResponses, 1, "simulated policy never fetches media");
+    assert.equal(cdnResponses, 2, "simulated policy never fetches media");
   });
 
   assert.deepEqual(pageErrors, [], "no uncaught errors from the real frontend");

@@ -11,22 +11,18 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
-use vane_core::ids::PlayKey;
+use vane_core::ids::{PlayKey, UserIdentity};
+/// A provider key is unique only within the verified 115 account.
+pub type PlaybackKey = (UserIdentity, PlayKey);
 
 /// `play_key → last seen` with a TTL; pruned on every write and lookup.
 pub struct ActivePlaybackWindow {
     ttl: Duration,
-    entries: Mutex<HashMap<PlayKey, Instant>>,
-    observer: Mutex<Option<Arc<dyn PlaybackObserver>>>,
-}
-
-/// Nonblocking sighting sink; implementations must only enqueue bounded local work.
-pub trait PlaybackObserver: Send + Sync {
-    fn record(&self, key: &PlayKey, seen: Instant);
+    entries: Mutex<HashMap<PlaybackKey, Instant>>,
 }
 
 impl std::fmt::Debug for ActivePlaybackWindow {
@@ -44,7 +40,6 @@ impl ActivePlaybackWindow {
         Self {
             ttl,
             entries: Mutex::new(HashMap::new()),
-            observer: Mutex::new(None),
         }
     }
 
@@ -55,42 +50,29 @@ impl ActivePlaybackWindow {
     }
 
     /// Mark `key` as being played right now.
-    pub fn record(&self, key: &PlayKey) {
+    pub fn record(&self, key: &PlaybackKey) {
         self.record_at(key, Instant::now());
     }
 
     /// [`Self::record`] at an explicit instant (deterministic tests).
-    pub fn record_at(&self, key: &PlayKey, now: Instant) {
+    pub fn record_at(&self, key: &PlaybackKey, now: Instant) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         prune(&mut entries, now, self.ttl);
         entries
             .entry(key.clone())
             .and_modify(|seen| *seen = (*seen).max(now))
             .or_insert(now);
-        drop(entries);
-        let observer = self
-            .observer
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(observer) = observer {
-            observer.record(key, now);
-        }
-    }
-
-    pub fn set_observer(&self, observer: Arc<dyn PlaybackObserver>) {
-        *self.observer.lock().unwrap_or_else(|e| e.into_inner()) = Some(observer);
     }
 
     /// Whether `key` was seen within the TTL.
     #[must_use]
-    pub fn is_active(&self, key: &PlayKey) -> bool {
+    pub fn is_active(&self, key: &PlaybackKey) -> bool {
         self.is_active_at(key, Instant::now())
     }
 
     /// [`Self::is_active`] at an explicit instant (deterministic tests).
     #[must_use]
-    pub fn is_active_at(&self, key: &PlayKey, now: Instant) -> bool {
+    pub fn is_active_at(&self, key: &PlaybackKey, now: Instant) -> bool {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         prune(&mut entries, now, self.ttl);
         entries.contains_key(key)
@@ -111,7 +93,7 @@ impl ActivePlaybackWindow {
     }
 }
 
-fn prune(entries: &mut HashMap<PlayKey, Instant>, now: Instant, ttl: Duration) {
+fn prune(entries: &mut HashMap<PlaybackKey, Instant>, now: Instant, ttl: Duration) {
     entries.retain(|_, seen| now.saturating_duration_since(*seen) < ttl);
 }
 
@@ -119,8 +101,8 @@ fn prune(entries: &mut HashMap<PlayKey, Instant>, now: Instant, ttl: Duration) {
 mod tests {
     use super::*;
 
-    fn key(s: &str) -> PlayKey {
-        PlayKey::new(s).unwrap()
+    fn key(s: &str) -> PlaybackKey {
+        (UserIdentity::parse("42").unwrap(), PlayKey::new(s).unwrap())
     }
 
     #[test]

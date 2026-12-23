@@ -64,7 +64,7 @@ export function LogsPage() {
       )
         ? q.get("level")!
         : "",
-      node_id: q.get("node_id") || "",
+
       q: (q.get("q") || "").slice(0, 128),
     };
   });
@@ -84,7 +84,7 @@ export function LogsPage() {
     setFilters((f) => ({ ...f, [key]: value }));
     setCursors([""]);
   };
-  const sources = query.data?.sources ?? [];
+
 
   return (
     <Card
@@ -92,7 +92,7 @@ export function LogsPage() {
       title={
         <span className="inline-flex items-center gap-1.5">
           实时服务与播放日志
-          <HelpTip text="内存有界脱敏日志（本机最近 2000 条、每独立代理 200 条），重启重置；绝不包含凭据与完整直链。" />
+          <HelpTip text="内存有界脱敏日志（本机最近 2000 条），重启重置；绝不包含凭据与完整直链。" />
         </span>
       }
       description={
@@ -144,25 +144,6 @@ export function LogsPage() {
               <option value="TRACE">TRACE</option>
             </Select>
           </Field>
-          <Field>
-            <Select
-              aria-label="日志节点"
-              value={filters.node_id}
-              onChange={(e) => change("node_id", e.target.value)}
-            >
-              <option value="">全部节点</option>
-              {filters.node_id &&
-                !sources.some((s) => s.node_id === filters.node_id) && (
-                  <option value={filters.node_id}>{filters.node_id}</option>
-                )}
-              {sources.map((s) => (
-                <option key={s.node_id} value={s.node_id}>
-                  {s.node_id}
-                  {s.local ? "（本机）" : s.stale ? "（超时）" : ""}
-                </option>
-              ))}
-            </Select>
-          </Field>
           <div className="flex items-center gap-1.5">
             <Input
               aria-label="关键词"
@@ -182,7 +163,7 @@ export function LogsPage() {
             variant="ghost"
             size="sm"
             onClick={() => {
-              setFilters({ kind: "", level: "", node_id: "", q: "" });
+              setFilters({ kind: "", level: "", q: "" });
               setDraft("");
               setCursors([""]);
             }}
@@ -192,17 +173,6 @@ export function LogsPage() {
           </Button>
         </form>
 
-        {sources.filter((s) => !s.local).length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {sources
-              .filter((s) => !s.local)
-              .map((s) => (
-                <Badge key={s.node_id} tone={s.stale ? "warn" : "neutral"} dot>
-                  {s.node_id} · {s.stale ? "上报超时" : date(s.last_report_at)}
-                </Badge>
-              ))}
-          </div>
-        )}
       </div>
 
       {query.error && (

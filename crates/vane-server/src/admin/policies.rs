@@ -77,17 +77,8 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Respo
         .overrides
         .notifications(&startup)
         .map_err(|_| ApiError::internal("通知配置无法验证"))?;
-    let snapshot = crate::sidecar::Snapshot::capture(&state.app.proxy);
-    let core_revision = snapshot.config_revision;
+    let core_revision = state.app.proxy.snapshot().config_revision;
     let core_applied = core_revision == stored.revision;
-    let etag = snapshot
-        .encoded()
-        .ok()
-        .map(|bytes| format!("\"{}\"", blake3::hash(&bytes).to_hex()));
-    let proxies: Vec<_> = state.app.nodes.active().into_iter().map(|node| serde_json::json!({
-        "node_id":node.node_id,
-        "applied":core_applied && etag.is_some() && node.applied_snapshot_etag == etag,
-        "last_seen_at":node.last_seen_at.format(&time::format_description::well_known::Rfc3339).ok()})).collect();
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({
         "revision":stored.revision.to_string(),
         "notifications":setting(&stored, PolicyKind::Notifications, NotificationView {
@@ -106,7 +97,7 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Respo
         "cloud_usage":state.app.traffic.snapshot(),
         "refresh_pending":refresh_pending,
         "organizer_backlog":{"used":unfinished,"limit":effective.resources.params().organizer_unfinished},
-        "effect":{"core_applied":core_applied,"core_revision":core_revision.to_string(),"proxies":proxies}}))).into_response())
+        "effect":{"core_applied":core_applied,"core_revision":core_revision.to_string()}}))).into_response())
 }
 
 #[derive(Default)]

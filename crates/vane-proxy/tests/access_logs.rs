@@ -21,7 +21,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 use tracing::instrument::WithSubscriber;
 use vane_core::{ids::TaskId, playback_policy::PlaybackPolicy};
-use vane_proxy::{PRouteScope, ProxyState, ResolveError};
+use vane_proxy::{ProxyState, ResolveError};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 const TOKEN: &str = "private-token";
@@ -118,7 +118,6 @@ async fn fixture() -> (MockServer, Arc<RecordingResolver>, Arc<ProxyState>, Task
             port: None,
             upstream: up.uri(),
             scope: vec![task],
-            roots: vec![(task, "/media/task")],
             prefixes: vec![],
         },
     );
@@ -142,7 +141,7 @@ async fn oracle(up: &MockServer) {
 
 #[tokio::test]
 async fn redirect_download_head_and_range_emit_one_safe_event_with_actual_scope() {
-    let (up, resolver, state, task) = fixture().await;
+    let (up, resolver, state, _) = fixture().await;
     oracle(&up).await;
     resolver.link(KEY, LINK);
     let server_id = state.servers().servers()[0].id;
@@ -181,7 +180,7 @@ async fn redirect_download_head_and_range_emit_one_safe_event_with_actual_scope(
                 "status=302",
                 "failure=\"none\"",
                 &format!("server_id={server_id}"),
-                &format!("task_id={task}"),
+                "task_id=unknown",
             ],
         );
     }
@@ -190,7 +189,7 @@ async fn redirect_download_head_and_range_emit_one_safe_event_with_actual_scope(
 
 #[tokio::test]
 async fn origin_and_transcode_logs_distinguish_routing_including_upstream_302() {
-    let (up, resolver, state, task) = fixture().await;
+    let (up, resolver, state, _) = fixture().await;
     oracle(&up).await;
     resolver.link(KEY, LINK);
     Mock::given(path("/emby/Videos/private-item/stream"))
@@ -241,7 +240,7 @@ async fn origin_and_transcode_logs_distinguish_routing_including_upstream_302() 
                 &format!("action=\"{action}\""),
                 &format!("reason=\"{reason}\""),
                 &format!("status={status}"),
-                &format!("task_id={task}"),
+                "task_id=unknown",
             ],
         );
     }
@@ -272,7 +271,7 @@ async fn origin_and_transcode_logs_distinguish_routing_including_upstream_302() 
         &[
             "action=\"origin\"",
             "reason=\"playback_policy\"",
-            &format!("task_id={task}"),
+            "task_id=unknown",
         ],
     );
     assert_eq!(
@@ -363,11 +362,7 @@ async fn resolver_errors_and_invalid_redirects_log_only_fixed_classifications() 
         resolver.fail(KEY, error);
         for (app, uri, listener) in [
             (state.proxy_router(8097), STREAM.to_owned(), "client"),
-            (
-                state.p_router(PRouteScope::Shared),
-                format!("/p/115/42/{KEY}.mkv"),
-                "internal",
-            ),
+            (state.p_router(), format!("/p/115/42/{KEY}.mkv"), "internal"),
         ] {
             let (response, log) = capture(app, req(Method::GET, &uri), "info").await;
             assert_eq!(response.status().as_u16(), status);
@@ -399,20 +394,14 @@ async fn resolver_errors_and_invalid_redirects_log_only_fixed_classifications() 
 
 #[tokio::test]
 async fn internal_resolve_scopes_and_rejections_have_safe_context() {
-    let (_, resolver, state, task) = fixture().await;
+    let (_, resolver, state, _) = fixture().await;
     resolver.link(KEY, LINK);
-    let id = state.servers().servers()[0].id;
     let uri = format!("/p/115/42/{KEY}.mkv");
     let with_query = format!("{uri}?api_key={TOKEN}");
-    for (scope, expected_server, expected_task) in [
-        (
-            PRouteScope::Shared,
-            "unknown".to_owned(),
-            "unknown".to_owned(),
-        ),
-        (PRouteScope::Server(id), id.to_string(), task.to_string()),
-    ] {
-        let (response, log) = capture(state.p_router(scope), req(Method::HEAD, &uri), "info").await;
+    {
+        let expected_server = "unknown";
+        let expected_task = "unknown";
+        let (response, log) = capture(state.p_router(), req(Method::HEAD, &uri), "info").await;
         assert_eq!(response.status(), StatusCode::FOUND);
         assert_event(
             &log,
@@ -441,48 +430,17 @@ async fn internal_resolve_scopes_and_rejections_have_safe_context() {
             "invalid_path",
         ),
     ] {
-        let (_, log) = capture(
-            state.p_router(PRouteScope::Shared),
-            req(method, uri),
-            "info",
-        )
-        .await;
+        let (_, log) = capture(state.p_router(), req(method, uri), "info").await;
         assert_event(
             &log,
             &[&format!("status={status}"), &format!("reason=\"{reason}\"")],
         );
     }
-    let mut cfg = config();
-    cfg.resolver_isolation_mode = vane_core::config::ResolverIsolationMode::Strict;
-    state.set_config(cfg);
-    // Single zero-config media server auto-matches under Strict without manual CIDR/Host rules.
-    let (response, log) = capture(
-        state.p_router(PRouteScope::Configured),
-        req(Method::GET, &uri),
-        "info",
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::FOUND);
-    assert_event(
-        &log,
-        &[
-            "listener=\"internal\"",
-            "reason=\"internal_resolve\"",
-            "action=\"redirect\"",
-            &format!("server_id={id}"),
-            &format!("task_id={task}"),
-        ],
-    );
-    // Adding an explicit resolver_host makes Strict fail-closed for non-matching requests.
-    let mut restricted = (*state.servers().servers()[0]).clone();
-    restricted.resolver_host = Some("isolated.internal".into());
-    state.set_servers(vane_proxy::ServerTable::new(vec![restricted]));
-    let (_, log) = capture(
-        state.p_router(PRouteScope::Configured),
-        req(Method::GET, &uri),
-        "info",
-    )
-    .await;
+    let mut unknown = req(Method::GET, &uri);
+    unknown
+        .extensions_mut()
+        .remove::<axum::extract::ConnectInfo<std::net::SocketAddr>>();
+    let (_, log) = capture(state.p_router(), unknown, "info").await;
     assert_event(
         &log,
         &[
@@ -491,7 +449,6 @@ async fn internal_resolve_scopes_and_rejections_have_safe_context() {
             "server_id=unknown",
         ],
     );
-    assert_eq!(resolver.calls().await.len(), 3);
 }
 
 #[tokio::test]
@@ -522,7 +479,6 @@ async fn origin_response_is_logged_before_streaming_body_finishes() {
             port: None,
             upstream: format!("http://{address}"),
             scope: vec![],
-            roots: vec![],
             prefixes: vec![],
         },
     );

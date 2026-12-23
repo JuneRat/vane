@@ -37,16 +37,15 @@ async fn diagnostic_chain(kind: &'static str) {
     let mut cfg = (*app.cfg()).clone();
     // This legacy diagnostic case probes an unscoped STRM URL. Shared mode
     // must now be explicit; strict node authorization has separate coverage.
-    cfg.resolver_isolation_mode = vane_core::config::ResolverIsolationMode::Shared;
     cfg.internal_base = InternalBase::new(&internal).unwrap();
     // The injected listener is also the startup fallback for later DB reloads.
     app.operator.startup.store(Arc::new(cfg.clone()));
     app.engine.set_policy(vane_server::app::sync_policy(&cfg));
     app.proxy.set_config(vane_server::app::proxy_config(&cfg));
     app.cfg.store(Arc::new(cfg));
-    let resolver_router = app.proxy.p_router(vane_proxy::PRouteScope::Configured);
+    let resolver_router = app.proxy.p_router();
     let resolver = tokio::spawn(async move {
-        axum::serve(resolver_listener, resolver_router)
+        axum::serve(resolver_listener, resolver_router.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .await
             .unwrap()
     });

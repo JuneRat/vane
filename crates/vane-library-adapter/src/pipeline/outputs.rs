@@ -270,10 +270,6 @@ mod tests {
             OutputDisposition::ManualInspection
         );
         assert_eq!(
-            classify_output_error(&AdapterError::TaskRetired(id)),
-            OutputDisposition::ManualInspection
-        );
-        assert_eq!(
             classify_output_error(&AdapterError::Inconsistent("output source changed".into())),
             OutputDisposition::ManualInspection
         );
