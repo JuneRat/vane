@@ -64,7 +64,7 @@ async fn bind(app: &Arc<vane_server::App>, task: TaskId, up: &MockServer, kind: 
     assert_eq!(code, 200, "{body}");
 }
 fn item(root: &str, ready: bool) -> Value {
-    json!({"Id":"item1","Path":format!("{root}/lib/A.strm"),"MediaSources":[{"Id":"source1","Path":std::fs::read_to_string(format!("{root}/lib/A.strm")).unwrap(),"MediaStreams":if ready {json!([{"Type":"Video","Codec":"h264","Width":640,"Height":360},{"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}])} else {json!([])}}]})
+    json!({"Id":"item1","Path":format!("{root}/lib/A.strm"),"MediaSources":[{"Id":"source1","RunTimeTicks":600000000,"Path":std::fs::read_to_string(format!("{root}/lib/A.strm")).unwrap(),"MediaStreams":if ready {json!([{"Type":"Video","Codec":"h264","Width":640,"Height":360},{"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}])} else {json!([])}}]})
 }
 async fn fake_server(
     up: &MockServer,
@@ -150,7 +150,7 @@ async fn prewarm_settings_are_validated_and_stale_generation_cannot_write() {
         )
         .await;
         assert_eq!(code, 400);
-        assert!(prewarm::get(&pool, task).await.unwrap().is_none());
+        assert!(prewarm::get(&pool, task).await.unwrap().unwrap().auto_new);
         let configured_after = time::OffsetDateTime::now_utc();
         settings(app, &uri, 2).await;
         let old = prewarm::get(&pool, task).await.unwrap().unwrap();
@@ -613,7 +613,9 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
         let up = MockServer::start().await;
         bind(app, task, &up, "JELLYFIN").await;
         fake_server(&up, fx.root(), "", Duration::ZERO).await;
-        // No previous configuration row: defaults apply, schedule remains off.
+        // Simulate an existing installation without a policy row.
+        sqlx::query("DELETE FROM task_prewarm WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        assert!(!worker::view(&pool,task).await.unwrap().config.auto_new);
         let (first, second) = tokio::join!(
             admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None),
             admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
@@ -1043,6 +1045,12 @@ async fn manual_prewarm_store_serializes_first_configuration_without_an_advisory
         let up = MockServer::start().await;
         bind(&fx.app, task, &up, "JELLYFIN").await;
         let store = vane_db::PgPrewarmStore::new(pool.clone(), fx.app.key.clone());
+        // The first-configuration race only exists on legacy tasks without a policy.
+        sqlx::query("DELETE FROM task_prewarm WHERE task_id=$1")
+            .bind(task.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
         let request = ManualRequest::new(task, None, time::OffsetDateTime::now_utc()).unwrap();
         let (a, b) = tokio::join!(
             store.enqueue_manual(&request),
@@ -1146,4 +1154,185 @@ async fn prewarm_poll_selects_eligible_work_before_the_limit() {
         for task in tasks { delete_fixture_row(&pool,task).await.unwrap(); }
         delete_fixture_row(&pool,base).await.unwrap();
     }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_default_full_scan_waits_for_refresh_retries_only_exhausted_and_skips_unchanged() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup_task(&fx).await;
+        let up = MockServer::start().await;
+        bind(&fx.app, task, &up, "JELLYFIN").await;
+        let view = worker::view(&pool, task).await.unwrap();
+        assert!(view.config.auto_new && !view.config.enabled);
+        set_listing(
+            &fx.storage,
+            vec![sfile("7001", "A.mkv", 100 * 1024 * 1024, "pca")],
+        );
+        fx.app
+            .engine
+            .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
+            .await
+            .unwrap();
+        let server =
+            media_servers::bindings_for_task(&pool, task).await.unwrap()[0].media_server_id;
+        assert_eq!(prewarm::queue_counts(&pool, task).await.unwrap(), (1, 0));
+        assert!(prewarm::next_target(&pool, task).await.unwrap().is_none());
+        prewarm::refreshed(&pool, task, server, time::OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+        assert!(prewarm::next_target(&pool, task).await.unwrap().is_none());
+        sqlx::query("UPDATE prewarm_targets SET ready_at=NOW(),attempts=5 WHERE task_id=$1")
+            .bind(task.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        // No fixture yet. Discovery fails and the exhausted target must survive.
+        assert!(worker::targeted_step(&fx.app, task).await.is_err());
+        assert_eq!(prewarm::queue_counts(&pool, task).await.unwrap(), (0, 1));
+        assert!(prewarm::next_target(&pool, task).await.unwrap().is_none());
+        let retry = format!("{uri}/retry");
+        assert_eq!(
+            admin_call(fx.app.clone(), "POST", &retry, None, None)
+                .await
+                .0,
+            401
+        );
+        for expected in [1, 0] {
+            let (code, result) =
+                admin_call(fx.app.clone(), "POST", &retry, Some(TOKEN), None).await;
+            assert_eq!(code, 200);
+            assert_eq!(result["queued"], expected);
+        }
+        let root = fx.root();
+        let warmed = Arc::new(AtomicBool::new(false));
+        let ready = warmed.clone();
+        Mock::given(method("GET"))
+            .and(path("/Items"))
+            .respond_with(move |_: &wiremock::Request| {
+                let mut row = item(&root, true);
+                if !ready.load(Ordering::SeqCst) {
+                    row["MediaSources"][0]["RunTimeTicks"] = json!(0);
+                }
+                ResponseTemplate::new(200).set_body_json(json!({"Items":[row]}))
+            })
+            .mount(&up)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/Items/item1/PlaybackInfo"))
+            .respond_with(move |_: &wiremock::Request| {
+                warmed.store(true, Ordering::SeqCst);
+                ResponseTemplate::new(200).set_body_json(json!({}))
+            })
+            .expect(1)
+            .mount(&up)
+            .await;
+        worker::targeted_step(&fx.app, task).await.unwrap();
+        let view = worker::view(&pool, task).await.unwrap();
+        assert_eq!(
+            (
+                view.automatic_pending,
+                view.automatic_failed,
+                view.automatic_warmed
+            ),
+            (0, 0, 1)
+        );
+        fx.app
+            .engine
+            .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(prewarm::target_count(&pool, task).await.unwrap(), 0);
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                &format!("{uri}/run"),
+                Some(TOKEN),
+                None
+            )
+            .await
+            .0,
+            202
+        );
+        assert_eq!(worker::view(&pool, task).await.unwrap().automatic_warmed, 1);
+        fx.app.shutdown(Duration::ZERO).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_explicit_opt_out_applies_before_first_scan() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let account = fx.insert_account(&format!("opt-out-{}", fx.tag)).await;
+        let (task, _) = create_task_with_options(
+            &fx.app,
+            account,
+            format!("{}/lib", fx.root()),
+            json!({"prewarm":{"auto_new":false}}),
+        )
+        .await;
+        let up = MockServer::start().await;
+        bind(&fx.app, task, &up, "EMBY").await;
+        set_listing(
+            &fx.storage,
+            vec![sfile("7001", "A.mkv", 100 * 1024 * 1024, "pca")],
+        );
+        fx.app
+            .engine
+            .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
+            .await
+            .unwrap();
+        assert!(!worker::view(&pool, task).await.unwrap().config.auto_new);
+        assert_eq!(prewarm::target_count(&pool, task).await.unwrap(), 0);
+        fx.app.shutdown(Duration::ZERO).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_backfill_visits_all_batches_once_without_enabling_schedule() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let app = &fx.app;
+        let up = MockServer::start().await;
+        bind(app, task, &up, "JELLYFIN").await;
+        let warmed = fake_server(&up, fx.root(), "", Duration::ZERO).await;
+        let (code, _) = admin_call(
+            app.clone(),
+            "PUT",
+            &uri,
+            Some(TOKEN),
+            Some(json!({"auto_new":true,"interval_secs":10,"max_items":1})),
+        )
+        .await;
+        assert_eq!(code, 200);
+        let (code, _) = admin_call(
+            app.clone(),
+            "POST",
+            &format!("{uri}/run?all=true"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(code, 202);
+        for _ in 0..4 {
+            due(&pool, task).await;
+            worker::step(app, task).await.unwrap();
+        }
+        let r = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert_eq!(
+            r.state["backfill"],
+            json!({"checked":3,"warmed":1,"skipped":2,"failed":0})
+        );
+        assert_eq!(r.state["status"], "COMPLETED");
+        assert!(warmed.load(Ordering::SeqCst));
+        assert!(!r.manual_requested && !r.enabled);
+    })
+    .await;
 }

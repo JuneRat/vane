@@ -64,9 +64,21 @@ pub enum ProgressError {
     Schedule(#[from] ScheduleError),
 }
 
+/// Totals for finished batches only. The current batch retains its normal limit.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Backfill {
+    checked: u64,
+    warmed: u64,
+    skipped: u64,
+    failed: u64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "StoredState")]
 pub struct Progress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backfill: Option<Backfill>,
     status: Status,
     server_id: Option<Uuid>,
     offset: u32,
@@ -98,6 +110,7 @@ struct EmptyProgress {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredProgress {
+    backfill: Option<Backfill>,
     status: Status,
     server_id: Option<Uuid>,
     #[serde(default)]
@@ -143,6 +156,15 @@ impl TryFrom<StoredProgress> for Progress {
                 || s.finished_at.is_some()))
             || (s.status != Status::Idle && s.started_at.is_none())
             || (s.status.terminal() && s.finished_at.is_none())
+            || s.backfill.as_ref().is_some_and(|b| {
+                b.checked > 9_007_199_254_740_991
+                    || b.warmed
+                        .checked_add(b.skipped)
+                        .and_then(|n| n.checked_add(b.failed))
+                        != Some(b.checked)
+                    || (s.status == Status::Idle && b.checked != 0)
+                    || s.status == Status::Partial
+            })
             || s.checked > 1000
             || s.warmed > s.checked
             || s.skipped > s.checked
@@ -163,6 +185,7 @@ impl TryFrom<StoredProgress> for Progress {
             return Err(InvariantError("invalid persisted prewarm progress".into()));
         }
         Ok(Self {
+            backfill: s.backfill,
             status: s.status,
             server_id: s.server_id,
             offset: s.offset,
@@ -179,6 +202,13 @@ impl TryFrom<StoredProgress> for Progress {
 }
 
 impl Progress {
+    pub(super) fn backfill() -> Self {
+        Self {
+            backfill: Some(Backfill::default()),
+            ..Self::default()
+        }
+    }
+
     pub fn status(&self) -> Status {
         self.status
     }
@@ -220,6 +250,11 @@ impl Progress {
         }
         if !matches!(self.status, Status::Running | Status::Waiting) {
             *self = Self {
+                backfill: if self.status == Status::Idle {
+                    self.backfill.take()
+                } else {
+                    None
+                },
                 server_id: self.server_id,
                 offset: self.offset,
                 ..Self::default()
@@ -369,8 +404,16 @@ impl Progress {
             }
         }
         if s.checked >= policy.max_items() && s.status == Status::Running {
-            s.status = Status::Partial;
-            s.message = Some("达到本轮检查上限，下次从当前位置继续".into());
+            if let Some(b) = &mut s.backfill {
+                b.checked += u64::from(std::mem::take(&mut s.checked));
+                b.warmed += u64::from(std::mem::take(&mut s.warmed));
+                b.skipped += u64::from(std::mem::take(&mut s.skipped));
+                b.failed += u64::from(std::mem::take(&mut s.failed));
+                s.message = Some("本批已完成，将继续检查存量".into());
+            } else {
+                s.status = Status::Partial;
+                s.message = Some("达到本轮检查上限，下次从当前位置继续".into());
+            }
         }
         let paced = now
             .checked_add(time::Duration::seconds(i64::from(delay)))
@@ -400,6 +443,28 @@ mod tests {
     }
     fn policy(limit: u32) -> PrewarmPolicy {
         PrewarmPolicy::new(true, "* * * * * *".into(), 10, limit).unwrap()
+    }
+    #[test]
+    fn backfill_continues_across_checkpoints_and_ends_before_next_schedule() {
+        let mut s = Progress::backfill();
+        let p = policy(1);
+        s.begin(&p, now()).unwrap();
+        s.select_server(Uuid::from_u128(1)).unwrap();
+        let next = s.advance(&p, Attempt::Skipped, now()).unwrap();
+        assert!(next > now());
+        assert_eq!(s.status(), Status::Running);
+        let mut stored = serde_json::to_value(&s).unwrap();
+        assert_eq!(stored["backfill"]["skipped"], 1);
+        s = serde_json::from_value(stored.clone()).unwrap();
+        stored["backfill"]["checked"] = json!(0);
+        assert!(serde_json::from_value::<Progress>(stored).is_err());
+        s.begin(&p, next).unwrap();
+        assert_eq!(s.offset(), 1);
+        s.advance(&p, Attempt::End { next_server: None }, next)
+            .unwrap();
+        assert_eq!(s.status(), Status::Completed);
+        s.begin(&p, next).unwrap();
+        assert!(s.backfill.is_none());
     }
     fn running() -> Progress {
         let mut s = Progress::default();

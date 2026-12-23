@@ -22,7 +22,11 @@ pub struct Record {
 }
 impl Record {
     pub fn progress(&self) -> Result<Progress> {
-        serde_json::from_value(self.state.clone())
+        let mut state = self.state.clone();
+        if let Some(map) = state.as_object_mut() {
+            map.remove("automatic");
+        }
+        serde_json::from_value(state)
             .map_err(|_| DbError::invariant("invalid persisted prewarm progress"))
     }
     pub fn policy(&self) -> Result<PrewarmPolicy> {
@@ -45,6 +49,23 @@ pub async fn get(pool: &PgPool, task: TaskId) -> Result<Option<Record>> {
     .bind(task.as_uuid())
     .fetch_optional(pool)
     .await?)
+}
+
+/// Insert the initial policy in the transaction creating the task. Existing
+/// tasks without a policy retain their original opt-in behavior.
+pub async fn initialize(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    task: TaskId,
+    policy: &PrewarmPolicy,
+    automatic: bool,
+    next: Option<OffsetDateTime>,
+) -> Result<()> {
+    sqlx::query("INSERT INTO task_prewarm (task_id,enabled,cron_expr,interval_secs,max_items,next_run_at,auto_new)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)")
+        .bind(task.as_uuid()).bind(policy.enabled()).bind(policy.cron_expr())
+        .bind(policy.interval_secs() as i32).bind(policy.max_items() as i32)
+        .bind(next).bind(automatic).execute(&mut **tx).await?;
+    Ok(())
 }
 
 /// Atomic full replacement: reconfiguration fences in-flight results and cancels old intents.
@@ -108,7 +129,7 @@ pub(crate) async fn save_fenced(
     let terminal = progress.status().terminal();
     Ok(sqlx::query(
         "UPDATE task_prewarm SET next_run_at=CASE WHEN $5 AND NOT enabled THEN NULL ELSE $3 END,
-        manual_requested=CASE WHEN $5 THEN FALSE ELSE manual_requested END,state=$4,updated_at=NOW()
+        manual_requested=CASE WHEN $5 THEN FALSE ELSE manual_requested END,state=$4::jsonb || jsonb_strip_nulls(jsonb_build_object('automatic',state->'automatic')),updated_at=NOW()
         WHERE task_id=$1 AND generation=$2 AND (enabled OR manual_requested)",
     )
     .bind(task)
@@ -217,23 +238,70 @@ pub(crate) async fn pace_fenced(
         .bind(task).bind(generation).bind(next).bind(automatic).execute(pool).await?.rows_affected()==1)
 }
 pub async fn finish_target(pool: &PgPool, record: &Record, target: &Target) -> Result<bool> {
-    finish_target_fenced(pool, record.task_id, record.generation, target).await
+    finish_target_fenced(pool, record.task_id, record.generation, target, false).await
 }
 pub(crate) async fn finish_target_fenced(
     pool: &PgPool,
     task: Uuid,
     generation: Uuid,
     target: &Target,
+    warmed: bool,
 ) -> Result<bool> {
-    Ok(sqlx::query("DELETE FROM prewarm_targets q WHERE media_file_id=$1 AND media_server_id=$2
-        AND q.task_id=$3 AND q.task_id=$5 AND EXISTS (SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$4 AND p.auto_new)")
-        .bind(target.media_file_id)
-        .bind(target.media_server_id)
-        .bind(task)
-        .bind(generation)
-        .bind(target.task_id)
-        .execute(pool)
-        .await?.rows_affected() == 1)
+    // Lock the policy first, as configure does. Only count a target once.
+    Ok(sqlx::query("WITH policy AS (
+          SELECT task_id FROM task_prewarm WHERE task_id=$3 AND generation=$4 AND auto_new FOR UPDATE
+        ), done AS (
+          DELETE FROM prewarm_targets q USING policy p WHERE q.media_file_id=$1 AND q.media_server_id=$2
+          AND q.task_id=p.task_id AND q.task_id=$5 AND isfinite(q.next_attempt_at) RETURNING q.task_id
+        )
+        UPDATE task_prewarm p SET state=jsonb_set(state,'{automatic}',
+          COALESCE(state->'automatic','{}'::jsonb) || jsonb_build_object($6::text,
+          COALESCE((state->'automatic'->>($6::text))::bigint,0)+1))
+        FROM done WHERE p.task_id=done.task_id AND p.generation=$4")
+        .bind(target.media_file_id).bind(target.media_server_id).bind(task).bind(generation)
+        .bind(target.task_id).bind(if warmed {"warmed"}else{"skipped"})
+        .execute(pool).await?.rows_affected()==1)
+}
+
+/// Keep exhausted intents out of the dispatcher while retaining their identity for retry.
+pub(crate) async fn fail_target_fenced(
+    pool: &PgPool,
+    task: Uuid,
+    generation: Uuid,
+    target: &Target,
+) -> Result<bool> {
+    Ok(sqlx::query(
+        "UPDATE prewarm_targets q SET next_attempt_at='infinity'
+        WHERE media_file_id=$1 AND media_server_id=$2 AND q.task_id=$3 AND q.task_id=$5
+        AND isfinite(q.next_attempt_at) AND EXISTS(SELECT 1 FROM task_prewarm p
+        WHERE p.task_id=q.task_id AND p.generation=$4 AND p.auto_new)",
+    )
+    .bind(target.media_file_id)
+    .bind(target.media_server_id)
+    .bind(task)
+    .bind(generation)
+    .bind(target.task_id)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+pub async fn retry_failed(pool: &PgPool, task: TaskId) -> Result<u64> {
+    Ok(sqlx::query(
+        "UPDATE prewarm_targets q SET attempts=0, discovery_offset=0,next_attempt_at=NOW()
+        FROM task_prewarm p WHERE p.task_id=$1 AND p.auto_new AND q.task_id=p.task_id
+        AND q.next_attempt_at='infinity'",
+    )
+    .bind(task.as_uuid())
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+pub async fn queue_counts(pool: &PgPool, task: TaskId) -> Result<(i64, i64)> {
+    Ok(sqlx::query_as("SELECT count(*) FILTER(WHERE isfinite(next_attempt_at)),count(*) FILTER(WHERE next_attempt_at='infinity') FROM prewarm_targets WHERE task_id=$1")
+        .bind(task.as_uuid()).fetch_one(pool).await?)
 }
 pub async fn defer_target(
     pool: &PgPool,
@@ -297,9 +365,9 @@ pub struct Sample {
 
 pub async fn samples(pool: &PgPool) -> Result<Vec<Sample>> {
     Ok(sqlx::query_as(
-        "SELECT p.task_id,p.enabled,p.auto_new,p.manual_requested,p.state,
+        "SELECT p.task_id,p.enabled,p.auto_new,p.manual_requested,p.state - 'automatic' AS state,
         COUNT(q.media_file_id) AS automatic_pending,MIN(q.created_at) AS oldest_target_at
-        FROM task_prewarm p LEFT JOIN prewarm_targets q ON q.task_id=p.task_id
+        FROM task_prewarm p LEFT JOIN prewarm_targets q ON q.task_id=p.task_id AND isfinite(q.next_attempt_at)
         GROUP BY p.task_id ORDER BY p.task_id",
     )
     .fetch_all(pool)

@@ -266,11 +266,15 @@ export type PrewarmSettings = {
 };
 export type PrewarmView = {
   automatic_pending: number;
+  automatic_failed: number;
+  automatic_warmed: number;
+  automatic_skipped: number;
   config: PrewarmSettings;
   manual_requested: boolean;
   next_run_at: string | null;
   state: {
     status: string;
+    backfill?: { checked: number; warmed: number; skipped: number; failed: number };
     checked: number;
     warmed: number;
     skipped: number;

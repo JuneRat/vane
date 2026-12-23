@@ -212,7 +212,7 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
         let flag = ready.clone();
         let root = fx.root();
         Mock::given(method("GET")).and(path(format!("{prefix}/Items"))).respond_with(move |req:&wiremock::Request| {
-            let item=|name:&str,key:&str|json!({"Id":name,"Path":format!("{root}/lib/{name}.strm"),"MediaSources":[{"Id":format!("s-{name}"),"Path":format!("http://vane.lan:19798/p/115/12345/{key}.mkv"),"MediaStreams":if flag.load(std::sync::atomic::Ordering::SeqCst) && name=="B" { json!([{"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR"},{"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}]) }else{json!([])}}]});
+            let item=|name:&str,key:&str|json!({"Id":name,"Path":format!("{root}/lib/{name}.strm"),"MediaSources":[{"Id":format!("s-{name}"),"RunTimeTicks":600000000,"Path":format!("http://vane.lan:19798/p/115/12345/{key}.mkv"),"MediaStreams":if flag.load(std::sync::atomic::Ordering::SeqCst) && name=="B" { json!([{"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR"},{"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}]) }else{json!([])}}]});
             let ids=req.url.query_pairs().find(|(key,_)|key=="Ids").map(|(_,value)|value.into_owned());
             let items=if ids.as_deref()==Some("B") {vec![item("B","pcb")]} else {vec![item("A","pca"),item("B","pcb")]};
             ResponseTemplate::new(200).set_body_json(json!({"Items":items,"TotalRecordCount":2}))

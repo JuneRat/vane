@@ -68,7 +68,7 @@ pub async fn task_summaries(
         WHERE ($1::uuid IS NULL OR b.task_id=$1) GROUP BY b.task_id
     ),
     jobs AS (SELECT task_id,COUNT(*) FILTER(WHERE pending) AS pending,COUNT(*) FILTER(WHERE needs_review) AS review FROM task_event_jobs WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
-    prewarm_q AS (SELECT task_id,COUNT(*) AS pending FROM prewarm_targets WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
+    prewarm_q AS (SELECT task_id,COUNT(*) FILTER (WHERE isfinite(next_attempt_at)) AS pending FROM prewarm_targets WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
     active AS (SELECT DISTINCT ON(task_id) task_id,jsonb_build_object('id',id,'run_seq',run_seq,'mode',mode,'status',status,'cancel_requested',cancel_requested,'started_at',started_at) AS run
         FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN') AND ($1::uuid IS NULL OR task_id=$1) ORDER BY task_id,started_at DESC,id DESC)
     SELECT t.id,jsonb_build_object('has_records',(SELECT m.id FROM media_files m WHERE m.task_id=t.id ORDER BY m.id LIMIT 1) IS NOT NULL OR EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id) OR p.task_id IS NOT NULL,

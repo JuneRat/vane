@@ -544,7 +544,7 @@ async fn task_summary_includes_bound_servers_and_prewarm_status() {
         }
         assert_eq!(initial["summary"]["bound_servers"], serde_json::json!([]));
         assert_eq!(initial["summary"]["prewarm_enabled"], false);
-        assert_eq!(initial["summary"]["prewarm_auto_new"], false);
+        assert_eq!(initial["summary"]["prewarm_auto_new"], true);
         assert_eq!(initial["summary"]["prewarm_manual_requested"], false);
         assert_eq!(initial["summary"]["prewarm_status"], "IDLE");
         assert_eq!(initial["summary"]["prewarm_automatic_pending"], "0");

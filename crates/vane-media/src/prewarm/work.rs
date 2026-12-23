@@ -117,11 +117,14 @@ impl Target {
         self.attempts
     }
     pub fn failed(&self) -> TargetDisposition {
+        self.failed_at(self.offset)
+    }
+    pub(super) fn failed_at(&self, offset: u32) -> TargetDisposition {
         if self.attempts >= 5 {
-            TargetDisposition::Finish
+            TargetDisposition::Failed
         } else {
             TargetDisposition::Defer {
-                offset: self.offset,
+                offset,
                 failed: true,
             }
         }
@@ -129,6 +132,8 @@ impl Target {
 }
 pub enum TargetDisposition {
     Finish,
+    Warmed,
+    Failed,
     Defer { offset: u32, failed: bool },
 }
 
@@ -227,6 +232,6 @@ mod tests {
         assert!(Target::new(task, file, server, 0, u32::MAX).is_err());
         let target = Target::new(task, file, server, 100, 6).unwrap();
         assert_eq!(target.offset(), 100);
-        assert!(matches!(target.failed(), TargetDisposition::Finish));
+        assert!(matches!(target.failed(), TargetDisposition::Failed));
     }
 }

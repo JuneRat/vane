@@ -146,8 +146,22 @@ impl<'a> PrewarmCommands<'a> {
         Self { store }
     }
     pub async fn run_now(&self, task: TaskId, now: OffsetDateTime) -> Result<(), CommandError> {
+        self.enqueue(task, now, false).await
+    }
+    pub async fn backfill(&self, task: TaskId, now: OffsetDateTime) -> Result<(), CommandError> {
+        self.enqueue(task, now, true).await
+    }
+    async fn enqueue(
+        &self,
+        task: TaskId,
+        now: OffsetDateTime,
+        all: bool,
+    ) -> Result<(), CommandError> {
         let expected = self.store.snapshot(task).await?;
-        let request = ManualRequest::new(task, expected, now)?;
+        let mut request = ManualRequest::new(task, expected, now)?;
+        if all {
+            request.cursor = Progress::backfill();
+        }
         self.store.enqueue_manual(&request).await
     }
 }

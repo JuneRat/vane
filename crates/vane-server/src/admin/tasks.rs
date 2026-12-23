@@ -144,6 +144,8 @@ pub(super) struct SyncTaskFields {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SyncTaskCreate {
+    #[serde(default = "new_task_prewarm")]
+    pub(super) prewarm: crate::prewarm::Settings,
     pub(super) source_task_id: Option<Uuid>,
     pub(super) name: String,
     pub(super) account_id: Uuid,
@@ -333,6 +335,13 @@ pub(super) async fn task_get(
     ))
 }
 
+fn new_task_prewarm() -> crate::prewarm::Settings {
+    crate::prewarm::Settings {
+        auto_new: true,
+        ..Default::default()
+    }
+}
+
 pub(super) async fn tasks_create(
     State(state): State<Arc<AdminState>>,
     Json(body): Json<SyncTaskCreate>,
@@ -361,10 +370,18 @@ pub(super) async fn tasks_create(
     if body.source_task_id.is_some() && task.incremental_cron_expr().is_some() {
         return Err(ApiError::bad_request("独立输出沿用来源任务调度"));
     }
+    let automatic = body.prewarm.auto_new;
+    let policy = body.prewarm.validate().map_err(ApiError::bad_request)?;
+    let next = policy
+        .enabled()
+        .then(|| crate::prewarm::next_schedule(&policy, OffsetDateTime::now_utc()))
+        .transpose()
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let (mut tx, root_identity) =
         lock_task_roots(&state.app, &task, None, body.source_task_id).await?;
     sync_tasks::insert_output_with_identity(&mut tx, &task, body.source_task_id, root_identity)
         .await?;
+    vane_db::repos::prewarm::initialize(&mut tx, task.id(), &policy, automatic, next).await?;
     tx.commit().await.map_err(DbError::from)?;
     reload_after_save(&state.app).await?;
     Ok((

@@ -47,6 +47,8 @@ impl Item {
         if !valid_library_id(&raw.id) {
             return Err(ControlError::Protocol);
         }
+        // An item duration cannot identify the runtime of a different version.
+        let single_duration = (raw.sources.len() == 1).then_some(raw.duration).flatten();
         Ok(Self {
             id: raw.id,
             path: raw.path,
@@ -56,6 +58,7 @@ impl Item {
                 .map(|source| Source {
                     id: source.id.filter(|id| valid_library_id(id)),
                     path: source.path,
+                    duration: source.duration.or(single_duration),
                     streams: source.streams,
                 })
                 .collect(),
@@ -75,9 +78,14 @@ impl Item {
 pub struct Source {
     id: Option<String>,
     path: Option<String>,
+    duration: Option<u64>,
     streams: Vec<Value>,
 }
 impl Source {
+    pub fn complete(&self) -> bool {
+        self.duration.is_some_and(|ticks| ticks > 0) && complete(&self.streams)
+    }
+
     pub fn id(&self) -> Option<&str> {
         self.id.as_deref()
     }
@@ -97,6 +105,8 @@ struct RawPage {
 }
 #[derive(Deserialize)]
 struct RawItem {
+    #[serde(rename = "RunTimeTicks")]
+    duration: Option<u64>,
     #[serde(rename = "Id")]
     id: String,
     #[serde(rename = "Path")]
@@ -106,6 +116,8 @@ struct RawItem {
 }
 #[derive(Deserialize)]
 struct RawSource {
+    #[serde(rename = "RunTimeTicks")]
+    duration: Option<u64>,
     #[serde(rename = "Id")]
     id: Option<String>,
     #[serde(rename = "Path")]
@@ -143,6 +155,33 @@ pub fn complete(streams: &[Value]) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn duration_must_belong_to_the_source_or_an_unambiguous_item() {
+        let source = json!({"Id":"v1","MediaStreams":[
+            {"Type":"Video","Codec":"hevc","Width":3840,"Height":2160},
+            {"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}
+        ]});
+        let mut timed = source.clone();
+        timed["RunTimeTicks"] = json!(90000000);
+        let page = Page::parse(
+            json!({"Items":[
+                {"Id":"a","MediaSources":[source]},
+                {"Id":"b","RunTimeTicks":90000000,"MediaSources":[source]},
+                {"Id":"c","RunTimeTicks":90000000,"MediaSources":[source,timed]},
+                {"Id":"d","RunTimeTicks":0,"MediaSources":[source]}
+            ]}),
+            4,
+        )
+        .unwrap();
+        let results: Vec<_> = page
+            .items()
+            .iter()
+            .flat_map(Item::sources)
+            .map(Source::complete)
+            .collect();
+        assert_eq!(results, [false, true, false, true, false]);
+    }
+
     #[test]
     fn sdr_and_both_measured_hdr10_dialects_are_complete() {
         for video in [

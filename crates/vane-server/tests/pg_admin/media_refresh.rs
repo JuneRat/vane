@@ -62,6 +62,8 @@ async fn refresh_handoff_survives_restart_without_prewarm_and_reaches_jellyfin_3
     use tower::ServiceExt;
     event_cases::with_event_database(|pool| async move {
         let (fx,task,up,_) = setup(&pool,ServerKind::Jellyfin).await;
+        // A pre-existing task with no policy must still refresh and play.
+        sqlx::query("DELETE FROM task_prewarm WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
         set_listing(&fx.storage,vec![sfile("901","Movie.mkv",700*1024*1024,"pcrf")]);
         let run = fx.app.engine.run_scoped_full(task,"",vane_library_adapter::RunOptions::default()).await.unwrap();
         assert!(run.is_terminal());

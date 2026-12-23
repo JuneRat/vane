@@ -104,7 +104,10 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<MaterializeOutcome> {
         repair: ctx.repair.clone(),
         prewarm_new_videos: matches!(
             ctx.mode,
-            SyncRunMode::Event | SyncRunMode::Incremental | SyncRunMode::PathTrigger
+            SyncRunMode::Full
+                | SyncRunMode::Event
+                | SyncRunMode::Incremental
+                | SyncRunMode::PathTrigger
         ),
     })?;
     MaterializationService::new(&run, &Adapter(ctx))

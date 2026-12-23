@@ -67,6 +67,9 @@ pub struct View {
     pub config: Settings,
     pub manual_requested: bool,
     pub automatic_pending: i64,
+    pub automatic_failed: i64,
+    pub automatic_warmed: u64,
+    pub automatic_skipped: u64,
     pub state: Progress,
     #[serde(with = "time::serde::rfc3339::option")]
     pub next_run_at: Option<OffsetDateTime>,
@@ -76,22 +79,31 @@ pub async fn view(pool: &sqlx::PgPool, task: TaskId) -> Result<View, PrewarmErro
         .await
         .map_err(|_| PrewarmError::Storage)?
     {
-        Some(r) => Ok(View {
-            config: Settings {
-                auto_new: r.auto_new,
-                ..Settings::from_policy(&r.policy().map_err(|_| PrewarmError::Storage)?)
-            },
-            manual_requested: r.manual_requested,
-            automatic_pending: prewarm::target_count(pool, task)
+        Some(r) => {
+            let (pending, failed) = prewarm::queue_counts(pool, task)
                 .await
-                .map_err(|_| PrewarmError::Storage)?,
-            state: r.progress().map_err(|_| PrewarmError::Storage)?,
-            next_run_at: r.next_run_at,
-        }),
+                .map_err(|_| PrewarmError::Storage)?;
+            Ok(View {
+                config: Settings {
+                    auto_new: r.auto_new,
+                    ..Settings::from_policy(&r.policy().map_err(|_| PrewarmError::Storage)?)
+                },
+                manual_requested: r.manual_requested,
+                automatic_pending: pending,
+                automatic_failed: failed,
+                automatic_warmed: r.state["automatic"]["warmed"].as_u64().unwrap_or_default(),
+                automatic_skipped: r.state["automatic"]["skipped"].as_u64().unwrap_or_default(),
+                state: r.progress().map_err(|_| PrewarmError::Storage)?,
+                next_run_at: r.next_run_at,
+            })
+        }
         None => Ok(View {
             config: Settings::default(),
             manual_requested: false,
             automatic_pending: 0,
+            automatic_failed: 0,
+            automatic_warmed: 0,
+            automatic_skipped: 0,
             state: Progress::default(),
             next_run_at: None,
         }),

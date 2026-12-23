@@ -137,7 +137,7 @@ const server = (id, name, fields = {}) => ({
 });
 
 const prewarm = (fields = {}) => ({
-  automatic_pending: 0,
+  automatic_pending: 0, automatic_warmed: 0, automatic_skipped: 0, automatic_failed: 0,
   manual_requested: false,
   config: {
     enabled: false,
@@ -568,18 +568,16 @@ test("single-page task form chains task creation, media bindings and prewarm", a
   await page.getByText(/当前选择整个网盘/).waitFor();
   await page.getByLabel("同步内容",{exact:true}).selectOption("all");
   await page.locator("summary").filter({hasText:"播放预热"}).click();
-  await page.getByRole("switch",{name:/开启新入库视频自动预热/}).click();
+  assert.equal(await page.getByRole("switch",{name:/开启新入库视频自动预热/}).isChecked(), true);
   await page.getByRole("button", { name: "创建同步目录" }).click();
   await page.getByRole("status").filter({ hasText: "同步目录已创建" }).waitFor();
 
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 2);
   assert.equal(calls[0][1], "/api/v1/sync-tasks");
   for (const key of ["download_nfo","download_images","download_subtitles"]) assert.equal(calls[0][2].sync_options[key],true);
   assert.equal(calls[1][1], "/api/v1/sync-tasks/new-id/servers");
   assert.deepEqual(calls[1][2], [{ media_server_id: "srv-1", library_id: null }]);
-  assert.equal(calls[2][1], "/api/v1/sync-tasks/new-id/prewarm");
-  assert.equal(calls[2][2].auto_new, true);
-  assert.equal(calls[2][2].enabled, false);
+  assert.deepEqual(calls[0][2].prewarm, {auto_new: true, enabled: false});
 });
 
 test("mobile task form keeps binding changes when leaving is cancelled", async (t) => {
@@ -4210,4 +4208,36 @@ test("playback diagnostics link internal failures, export filtered rows and clea
   await page.getByText("停止并清空").click();
   await start.waitFor();
   assert.equal(enabled, false);
+});
+
+test("automatic prewarm counters and retry stay separate from manual scans", async (t) => {
+  let retries = 0;
+  let all = false;
+  const page = await consolePage(t, {handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith("/prewarm/run") && req.method() === "POST") {
+      all = new URL(req.url()).searchParams.get("all") === "true";
+      return {json:{}};
+    }
+    if (path.endsWith("/prewarm/retry") && req.method() === "POST") {
+      retries++;
+      return {json:{queued:2}};
+    }
+    if (path.endsWith("/prewarm")) {
+      const view = prewarm({automatic_pending: retries ? 3 : 1, automatic_failed: retries ? 0 : 2, automatic_warmed: 7, automatic_skipped: 4});
+      view.config.auto_new = true;
+      if (all) Object.assign(view.state, {checked:1, warmed:1, backfill:{checked:100,warmed:10,skipped:90,failed:0}});
+      return {json:view};
+    }
+  }});
+  await go(page,"tasks/a/media");
+  await page.getByText("已补齐 7").waitFor();
+  await page.getByText("已跳过 4").waitFor();
+  await page.getByRole("button",{name:"重试失败项"}).click();
+  await page.getByText("待处理 3").waitFor();
+  assert.equal(retries,1);
+  assert.equal(await page.getByRole("button",{name:"重试失败项"}).count(),0);
+  await page.getByRole("button",{name:"补齐存量"}).click();
+  await page.getByText("存量补热 · 累计已检查 101").waitFor();
+  await page.getByText("已补齐 11").waitFor();
 });

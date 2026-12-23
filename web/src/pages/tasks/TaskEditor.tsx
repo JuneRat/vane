@@ -109,7 +109,7 @@ function TaskCreateForm({
     bindings: servers.length === 1 && servers[0].enabled
       ? [{ media_server_id: servers[0].id, library_id: null }] as Binding[]
       : [],
-    prewarmAutoNew: false,
+    prewarmAutoNew: true,
     prewarmScheduled: false,
   });
   const { bindings, prewarmAutoNew, prewarmScheduled } = media.value;
@@ -142,6 +142,7 @@ function TaskCreateForm({
         remote_root_id,
         remote_root_path,
         local_root: local_root.trim(),
+        prewarm: { auto_new: prewarmAutoNew, enabled: prewarmScheduled },
       });
       const warnings: string[] = [];
       let bindingFailed = false;
@@ -151,19 +152,6 @@ function TaskCreateForm({
         } catch {
           bindingFailed = true;
           warnings.push("媒体库绑定未保存，请重新选择并保存绑定");
-        }
-      }
-      if (prewarmAutoNew || prewarmScheduled) {
-        try {
-          await call(`${base}/sync-tasks/${saved.id}/prewarm`, "PUT", {
-            enabled: prewarmScheduled,
-            auto_new: prewarmAutoNew,
-            cron_expr: "0 18 * * *",
-            interval_secs: 30,
-            max_items: 50,
-          });
-        } catch {
-          warnings.push("预热设置未保存，请在任务页补充");
         }
       }
       draft.reset(taskDraft(saved, accounts));
@@ -288,7 +276,7 @@ function TaskCreateForm({
               </summary>
               <SyncFilterFields value={v.sync_options} onChange={(sync_options) => draft.set({ ...v, sync_options })} />
             </details>
-            {servers.length > 0 && <details className="space-y-3 border-t border-line pt-4">
+            <details className="space-y-3 border-t border-line pt-4">
               <summary className="cursor-pointer text-sm font-medium text-ink">
                 播放预热 · 新片{prewarmAutoNew ? "自动预热" : "关闭"}，每日巡检{prewarmScheduled ? "开启" : "关闭"}
               </summary>
@@ -297,7 +285,7 @@ function TaskCreateForm({
                   checked={prewarmAutoNew}
                   onChange={(prewarmAutoNew) => media.set({ ...media.value, prewarmAutoNew })}
                   label="开启新入库视频自动预热（推荐）"
-                  description="新片通过事件/增量入库后自动通知媒体服务器探测音视频轨，提升首次起播速度"
+                  description="首次扫描和后续入库的新视频，会在已绑定的媒体库刷新后补齐时长和音视频轨道。未绑定时不会探测。"
                 />
                 <div className="border-t border-line/70 pt-3">
                   <Switch
@@ -308,7 +296,7 @@ function TaskCreateForm({
                   />
                 </div>
               </div>
-            </details>}
+            </details>
           </div>
         </Card>
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -623,6 +623,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/sync-runs/{id}/cancel", post(run_cancel))
         .route("/api/v1/sync-runs/{id}", get(run_get))
         .route("/api/v1/sync-tasks/{id}/prewarm/run", post(prewarm_run))
+        .route("/api/v1/sync-tasks/{id}/prewarm/retry", post(prewarm_retry))
         .route("/api/v1/recovery", get(recovery::status))
         .route("/api/v1/recovery/pause", post(recovery::pause))
         .route("/api/v1/recovery/resume", post(recovery::resume))

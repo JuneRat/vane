@@ -91,6 +91,10 @@ function PrewarmForm({
     await reload();
     await after(async () => {}, "");
   });
+  const disabled = busy || view.manual_requested || ["RUNNING", "WAITING"].includes(view.state.status);
+  const { backfill } = view.state;
+  const total = (key: "checked" | "warmed" | "skipped" | "failed") =>
+    view.state[key] + (backfill?.[key] ?? 0);
   const [statusLabel, statusTone] =
     statuses[view.state.status] || [view.state.status, "neutral"];
 
@@ -100,23 +104,28 @@ function PrewarmForm({
         <span className="inline-flex items-center gap-2">
           <span>MediaInfo 预热</span>
           <Badge tone={statusTone} dot>
-            {view.manual_requested ? "已排队" : statusLabel}
+            {view.manual_requested && view.state.status === "IDLE" ? "手动预热已排队" : "手动与定时 · " + statusLabel}
           </Badge>
-          <HelpTip text="低速请求 Emby/Jellyfin 补齐缺失音视频轨与 HDR 信息，提升首次起播速度；走 P2 配额，播放繁忙时自动让步。若媒体服务开启 NFO Saver 且目录可写，可能触发服务器改写 NFO。" />
+          <HelpTip text="低速请求 Emby/Jellyfin 补齐缺失时长和音视频轨道。播放繁忙时自动让步。若媒体服务开启 NFO Saver 且目录可写，可能触发服务器改写 NFO。" />
         </span>
       }
-      description="提前探测媒体轨信息，跳过已有完整信息的条目"
+      description="自动预热只处理新入库的视频。「立即预热一次」检查一批。「补齐存量」从头分批检查绑定库，跳过信息完整的影片，遍历完成后停止。"
       actions={
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Button
             variant="secondary"
             size="sm"
             type="button"
-            disabled={
-              busy ||
-              view.manual_requested ||
-              ["RUNNING", "WAITING"].includes(view.state.status)
-            }
+            disabled={disabled}
+            onClick={() => void act(() => call(endpoint + "/run?all=true", "POST"), "存量补热已排队")}
+          >
+            补齐存量
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            type="button"
+            disabled={disabled}
             onClick={() =>
               void act(
                 () => call(endpoint + "/run", "POST"),
@@ -146,10 +155,24 @@ function PrewarmForm({
       )}
 
       <div className="mb-4 flex flex-wrap gap-2 text-xs text-muted">
-        {view.automatic_pending > 0 && <span>待自动预热 {view.automatic_pending}</span>}
-        {view.state.warmed > 0 && <span>已补齐 {view.state.warmed}</span>}
-        {view.state.skipped > 0 && <span>已跳过 {view.state.skipped}</span>}
-        {view.state.failed > 0 && <Badge tone="danger">失败 {view.state.failed}</Badge>}
+        <div className="flex w-full flex-wrap items-center gap-2 rounded-lg bg-subtle p-3">
+          <span className="font-medium text-ink">新片自动预热 · {view.config.auto_new ? "已开启" : "已关闭"}</span>
+          <span>待处理 {view.automatic_pending}</span>
+          <span>已补齐 {view.automatic_warmed}</span>
+          <span>已跳过 {view.automatic_skipped}</span>
+          {view.automatic_failed > 0 && <>
+            <Badge tone="danger">失败 {view.automatic_failed}</Badge>
+            <Button type="button" size="sm" variant="secondary" disabled={busy}
+              onClick={() => void act(() => call(endpoint + "/retry", "POST"), "失败项已重新排队")}>
+              重试失败项
+            </Button>
+          </>}
+          <span className="w-full">按影片和媒体服务器分别计数，保存预热设置后重新统计。</span>
+        </div>
+        <span>{backfill ? `存量补热 · 累计已检查 ${total("checked")}` : `手动与定时 · 本轮已检查 ${view.state.checked} / ${view.config.max_items}`}</span>
+        {total("warmed") > 0 && <span>已补齐 {total("warmed")}</span>}
+        {total("skipped") > 0 && <span>已跳过 {total("skipped")}</span>}
+        {total("failed") > 0 && <Badge tone="danger">失败 {total("failed")}</Badge>}
         {view.next_run_at && <span>下次定时 {date(view.next_run_at)}</span>}
         {view.state.message && <p className="w-full wrap-anywhere">{view.state.message}</p>}
       </div>
@@ -174,14 +197,14 @@ function PrewarmForm({
             checked={v.auto_new}
             onChange={(checked) => draft.set({ ...v, auto_new: checked })}
             label="新入库视频自动预热"
-            description="仅针对事件、增量与定点触发新入库的视频自动探测，不回扫存量"
+            description="含首次扫描和后续完整扫描。媒体库刷新后按间隔探测，播放期间自动让步。"
           />
           <div className="border-t border-line/70 pt-3">
             <Switch
               checked={v.enabled}
               onChange={(checked) => draft.set({ ...v, enabled: checked })}
               label="启用定时预热"
-              description="按下方 UTC 计划低速巡检存量条目，补齐缺失的音视频轨"
+              description="按下方 UTC 计划低速巡检存量条目，补齐缺失的时长和音视频轨"
             />
           </div>
         </div>
@@ -227,7 +250,7 @@ function PrewarmForm({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
           <span className="text-xs text-muted">
-            {draft.dirty ? "有未保存的预热更改" : "立即预热按已保存设置执行"}
+            {draft.dirty ? "保存会取消现有预热队列，并重置统计" : "立即预热按已保存设置执行"}
           </span>
           <Button loading={busy} disabled={!draft.dirty}>
             保存预热设置

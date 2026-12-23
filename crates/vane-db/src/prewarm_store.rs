@@ -193,12 +193,22 @@ impl PrewarmWorkStore for PgPrewarmStore {
             attempts: i32::try_from(target.attempts()).map_err(|_| WorkStoreError)?,
         };
         match disposition {
-            TargetDisposition::Finish => {
+            TargetDisposition::Failed => {
+                prewarm::fail_target_fenced(
+                    &self.pool,
+                    run.task().as_uuid(),
+                    run.generation(),
+                    &row,
+                )
+                .await
+            }
+            TargetDisposition::Finish | TargetDisposition::Warmed => {
                 prewarm::finish_target_fenced(
                     &self.pool,
                     run.task().as_uuid(),
                     run.generation(),
                     &row,
+                    matches!(disposition, TargetDisposition::Warmed),
                 )
                 .await
             }
@@ -306,7 +316,7 @@ impl PrewarmCommandStore for PgPrewarmStore {
         let changed = sqlx::query(
             "INSERT INTO task_prewarm (task_id,manual_requested,next_run_at,state,generation)
             VALUES ($1,TRUE,GREATEST(clock_timestamp(),$2),$3,$5) ON CONFLICT (task_id) DO UPDATE SET
-            manual_requested=TRUE,next_run_at=GREATEST(clock_timestamp(),$2),generation=$5,state=$3,updated_at=NOW()
+            manual_requested=TRUE,next_run_at=GREATEST(clock_timestamp(),$2),generation=$5,state=$3::jsonb || jsonb_strip_nulls(jsonb_build_object('automatic',task_prewarm.state->'automatic')),updated_at=NOW()
             WHERE task_prewarm.generation=$4"
         ).bind(task.as_uuid()).bind(request.not_before()).bind(cursor)
             .bind(request.expected().map(PrewarmSnapshot::generation)).bind(generation).execute(&mut *tx).await.map_err(|_| CommandError::Storage)?.rows_affected();

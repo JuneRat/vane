@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     control::{ControlError, MediaControl, VideoQuery},
-    metadata::{Item, complete},
+    metadata::Item,
     refresh::{BoundLibrary, MediaRegistry, RegistryError},
 };
 use time::OffsetDateTime;
@@ -313,32 +313,31 @@ impl<'a> PrewarmService<'a> {
                     .await
                     .map(Some);
             }
-            let offset = if count < usize::from(limit) {
-                0
+            let disposition = if count < usize::from(limit) {
+                target.failed_at(0)
             } else {
-                target
-                    .offset()
-                    .saturating_add(count as u32)
-                    .min(i32::MAX as u32)
+                TargetDisposition::Defer {
+                    offset: target
+                        .offset()
+                        .saturating_add(count as u32)
+                        .min(i32::MAX as u32),
+                    failed: false,
+                }
             };
-            self.store
-                .settle(
-                    &run,
-                    &target,
-                    TargetDisposition::Defer {
-                        offset,
-                        failed: count < usize::from(limit),
-                    },
-                )
-                .await?;
+            self.store.settle(&run, &target, disposition).await?;
             Ok(None)
         }
         .await;
         match result {
-            Ok(Some(Outcome::Skipped | Outcome::End | Outcome::Warmed { more: false })) => {
-                self.store
-                    .settle(&run, &target, TargetDisposition::Finish)
-                    .await?;
+            Ok(Some(
+                outcome @ (Outcome::Skipped | Outcome::End | Outcome::Warmed { more: false }),
+            )) => {
+                let disposition = if matches!(outcome, Outcome::Warmed { .. }) {
+                    TargetDisposition::Warmed
+                } else {
+                    TargetDisposition::Finish
+                };
+                self.store.settle(&run, &target, disposition).await?;
             }
             Ok(Some(Outcome::Warmed { more: true } | Outcome::Wait)) => {
                 self.store
@@ -514,7 +513,7 @@ impl<'a> PrewarmService<'a> {
         };
         let mut candidates = Vec::new();
         for (source, reference) in item.sources().iter().zip(&references) {
-            if complete(source.streams()) {
+            if source.complete() {
                 continue;
             }
             if let Some(id) = source
@@ -576,7 +575,7 @@ impl<'a> PrewarmService<'a> {
             .any(|source| {
                 source.id() == Some(source_id)
                     && self.environment.play_ref(source).as_ref() == Some(reference)
-                    && complete(source.streams())
+                    && source.complete()
             });
         if !confirmed {
             return Err(PrewarmError::Incomplete);
