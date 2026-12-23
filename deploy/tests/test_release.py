@@ -1,6 +1,7 @@
 """Release identity and source-free deployment packaging boundaries."""
 import copy
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -11,7 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from deploy import release
 
@@ -86,6 +87,36 @@ class ReleaseIdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.validate_manifest(altered, refs)
 
+    def test_publish_retries_only_push_per_architecture(self):
+        image = IMAGE.split("@")[0]
+        tag = "candidate-" + REVISION
+        refs = [image + "@sha256:" + c * 64 for c in "cd"]
+        stages = [image + ":build-42-1-" + arch for arch in ("amd64", "arm64")]
+        responses = []
+        for arch, ref in zip(("amd64", "arm64"), refs):
+            labels = {"org.opencontainers.image.revision": REVISION}
+            responses.extend(["", json.dumps([dict(Os="linux", Architecture=arch,
+                                                    Config=dict(Labels=labels))]),
+                              "", json.dumps([dict(RepoDigests=[ref])])])
+        failure = subprocess.CompletedProcess([], 1, "unknown blob", "")
+        success = subprocess.CompletedProcess([], 0, "", "")
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, self.env, VANE_IMAGE=image, VANE_IMAGE_TAG=tag,
+                        VANE_RELEASE_VERSION=release.cargo_version(), GITHUB_RUN_ID="42",
+                        GITHUB_RUN_ATTEMPT="1", GITHUB_STEP_SUMMARY=directory + "/summary"), \
+             patch.object(release, "command", side_effect=responses) as command, \
+             patch.object(subprocess, "run", side_effect=[failure, success] * 2) as run, \
+             patch.object(release.time, "sleep") as sleep, patch("sys.stderr", new_callable=io.StringIO), \
+             patch.object(release, "publish_manifest", return_value=(DIGEST, set())) as manifest, \
+             patch.object(release, "bundle"):
+            release.publish(Path(directory), Path(directory))
+            self.assertEqual([c.args[0] for c in run.call_args_list],
+                             [["docker", "push", stage] for stage in stages for _ in range(2)])
+            self.assertEqual(sleep.call_args_list, [call(1), call(1)])
+            self.assertEqual([c.args[1] for c in command.call_args_list],
+                             ["load", "image", "tag", "image"] * 2)
+            manifest.assert_called_once_with(image + ":" + tag, refs)
+
     def test_retry_after_bundle_failure_never_replaces_existing_tag(self):
         refs = ["ghcr.io/junerat/vane@sha256:" + c * 64 for c in "cd"]
         manifest = dict(digest=DIGEST, manifests=[
@@ -112,6 +143,41 @@ class ReleaseIdentityTests(unittest.TestCase):
             for image, revision in (("ghcr.io/junerat/vane:latest", REVISION), (IMAGE, "dirty")):
                 with self.assertRaises(ValueError):
                     release.bundle(Path(directory), image, "0.4.0-dev", revision)
+
+
+class StagingPushTests(unittest.TestCase):
+    def test_staging_requires_one_valid_digest_for_the_target_repository(self):
+        image = IMAGE.split("@")[0]
+        other = "other@" + DIGEST
+        self.assertEqual(release.staging_ref(image, [other, IMAGE]), IMAGE)
+        for digests in (None, [], [other], [IMAGE[:-1]], [IMAGE, image + "@sha256:" + "d" * 64]):
+            with self.subTest(digests=digests), self.assertRaises(ValueError):
+                release.staging_ref(image, digests)
+
+    @patch("sys.stderr", new_callable=io.StringIO)
+    @patch.object(release.time, "sleep")
+    @patch.object(subprocess, "run")
+    def test_exhausts_backoff_without_logging_registry_output(self, run, sleep, stderr):
+        run.side_effect = [subprocess.CompletedProcess([], 1, "", "secret-url: " + error)
+                           for error in ("i/o timeout", "unexpected HTTP status: 503 Service Unavailable",
+                                         "BLOB_UNKNOWN", "connection reset by peer")]
+        with self.assertRaisesRegex(RuntimeError, "attempt 4") as failure:
+            release.push_staging("image:build")
+        self.assertEqual(run.call_count, 4)
+        self.assertEqual(sleep.call_args_list, [call(1), call(2), call(4)])
+        self.assertNotIn("secret-url", stderr.getvalue() + str(failure.exception))
+
+    def test_permanent_and_unrecognized_failures_stop_immediately(self):
+        for message in ("unauthorized: unknown blob", "denied: i/o timeout", "HTTP 403",
+                        "digest mismatch: unexpected EOF", "invalid reference format",
+                        "invalid digest: unknown blob", "layer: 500 MB", "unknown error"):
+            with self.subTest(message=message), patch.object(release.time, "sleep") as sleep, \
+                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                     [], 1, "", message)) as run:
+                with self.assertRaises(RuntimeError):
+                    release.push_staging("image:build")
+                run.assert_called_once()
+                sleep.assert_not_called()
 
 
 @unittest.skipUnless(shutil.which("docker"), "Docker Compose not installed")

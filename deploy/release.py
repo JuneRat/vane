@@ -8,8 +8,10 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -180,6 +182,52 @@ def publish_manifest(ref, refs):
     return manifest["digest"], validate_manifest(manifest, refs)
 
 
+PUSH_BACKOFF = (1, 2, 4)
+
+
+def transient_push_error(message):
+    # Docker may print several layer failures. A permanent error takes precedence.
+    if re.search(r"unauthorized|denied|forbidden|authentication required|no basic auth credentials|"
+                 r"insufficient[ _]scope|invalid token|\b(?:401|403)\b|x509:|certificate verify failed|"
+                 r"invalid reference|immutable|name unknown|manifest invalid|invalid manifest|"
+                 r"invalid digest|digest[_ ](?:invalid|mismatch|verification failed)|"
+                 r"digest does not match|signature verification failed", message, re.I):
+        return False
+    return bool(re.search(
+        r"\b(?:unknown blob|blob[ _]unknown|i/o timeout|tls handshake timeout|"
+        r"context deadline exceeded|client\.timeout exceeded|temporary failure in name resolution|"
+        r"connection (?:reset|refused|timed out|aborted)|broken pipe|unexpected EOF)\b|"
+        r"(?:^|: )EOF\s*$|"
+        r"\b(?:HTTP(?:/\d(?:\.\d)?)?|status(?: code)?)[ :]+"
+        r"(?:408|429|500|502|503|504)\b|"
+        r"\b(?:500 internal server error|502 bad gateway|503 service unavailable|504 gateway timeout)\b",
+        message, re.I | re.M))
+
+
+def push_staging(staging):
+    for attempt in range(len(PUSH_BACKOFF) + 1):
+        result = subprocess.run(["docker", "push", staging], capture_output=True,
+                                text=True, errors="replace")
+        if result.returncode == 0:
+            return
+        # Registry diagnostics can contain signed URLs. Never echo raw output.
+        if (result.returncode < 0 or attempt == len(PUSH_BACKOFF)
+                or not transient_push_error(result.stderr + "\n" + result.stdout)):
+            raise RuntimeError(f"docker push {staging} failed on attempt {attempt + 1} "
+                               f"(exit {result.returncode})")
+        delay = PUSH_BACKOFF[attempt]
+        print(f"Transient docker push failure for {staging}, retrying in {delay}s",
+              file=sys.stderr, flush=True)
+        time.sleep(delay)
+
+
+def staging_ref(image, digests):
+    matches = [value for value in digests or [] if value.startswith(image + "@")]
+    if len(matches) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0].split("@", 1)[1]):
+        raise ValueError("missing, ambiguous or invalid staging image digest")
+    return matches[0]
+
+
 def publish(images, output):
     env = os.environ
     image, tag, version = (env[k] for k in ("VANE_IMAGE", "VANE_IMAGE_TAG", "VANE_RELEASE_VERSION"))
@@ -199,9 +247,9 @@ def publish(images, output):
         # Unique staging tags prevent a retry from mixing another run's builds.
         staging = f"{image}:build-{env['GITHUB_RUN_ID']}-{env['GITHUB_RUN_ATTEMPT']}-{arch}"
         command("docker", "tag", local, staging)
-        subprocess.run(["docker", "push", staging], check=True)
+        push_staging(staging)
         digests = json.loads(command("docker", "image", "inspect", staging))[0]["RepoDigests"]
-        refs.append(next(value for value in digests if value.startswith(image + "@sha256:")))
+        refs.append(staging_ref(image, digests))
     # Check after staging creates the package (a never-created GHCR package can
     # reject pulls with an auth error). No release tag has been written yet.
     # Workflow concurrency serializes this ref; administrators must also keep
