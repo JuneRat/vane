@@ -316,7 +316,7 @@ export function ServerEditor({
                 </Button>
               </div>
               {v.path_prefix_map.length === 0 && (
-                <p role="alert" className="text-xs text-warn">
+                <p className="text-xs text-muted">
                   路径一致可留空。在系统设置的 NAS 地址中允许媒体服务器访问内部解析入口。
                 </p>
               )}

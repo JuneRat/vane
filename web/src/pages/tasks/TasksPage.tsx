@@ -94,6 +94,7 @@ export function TasksPage() {
   const { call, seconds } = useConsole(),
     route = useRoute(),
     creating = route.id === "new",
+    setup = creating && route.query.get("from") === "setup",
     section = route.section || "sync";
   const [statsTask, setStatsTask] = useState("");
   const [scanTask, setScanTask] = useState<Task | null>(null);
@@ -107,7 +108,7 @@ export function TasksPage() {
   const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts"),
     servers = usePollingQuery<Server[]>(
       call,
-      creating || (route.id && section === "media")
+      (creating && !setup) || (route.id && section === "media")
         ? "/api/v1/media-servers"
         : null,
     );
@@ -147,10 +148,10 @@ export function TasksPage() {
         ) : creating ? (
           <TaskEditor
             accounts={accounts.data || []}
-            servers={servers.data || []}
+            servers={setup ? [] : servers.data || []}
             call={call}
             act={act}
-            onCreated={(saved, failed) => navigate(`tasks/${saved.id}/${failed ? "media" : "sync"}`, { created: failed ? "binding" : "scan" })}
+            onCreated={(saved, failed) => setup ? navigate("overview") : navigate(`tasks/${saved.id}/${failed ? "media" : "sync"}`, { created: failed ? "binding" : "scan" })}
           />
         ) : task ? (
           <>
@@ -198,7 +199,7 @@ export function TasksPage() {
               </div>
             )}
             {!task.has_records && !task.summary?.active_run &&
-              Number(task.summary?.server_count) > 0 && section !== "sync" && (
+              section !== "sync" && (
                 <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>前往首次扫描</ButtonLink>
               )}
 

@@ -2,6 +2,8 @@ import type { Server } from "../api";
 
 // Check the reverse suggestion against the proxy's longest container prefix.
 export function mappedRoots(server: Server, root: string) {
+  // Without mappings, discovery and prewarm compare the original path directly.
+  if (!server.path_prefix_map.length) return [root];
   const trim = (path: string) => path.replace(/\/+$/, "");
   const under = (path: string, prefix: string) => path === prefix || path.startsWith(prefix + "/");
   const mappings = server.path_prefix_map.map(m => ({from:trim(m.container), to:trim(m.host)}))

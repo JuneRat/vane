@@ -1,3 +1,4 @@
+import { OutputRow } from "./OutputRow";
 import { mappedRoots } from "../../lib/mappedRoots";
 import { useState } from "react";
 import { date, type MediaRefreshPage } from "../../api";
@@ -14,9 +15,9 @@ import { Button, ButtonLink } from "../ui/Button";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
 
 export function InitializationChecklist({
-  nas, settings, accounts, servers, tasks, error,
+  nas, settings, accounts, servers = [], tasks, error,
 }: {
-  nas?: {ip:string|null; base:string; strict:boolean; proxy_port:number};
+  nas?: {ip:string|null; base:string; resolver_sources?:string[]; proxy_port:number};
   settings?: Open115Settings;
   accounts?: Account[];
   servers?: Server[];
@@ -26,26 +27,20 @@ export function InitializationChecklist({
   if (error) return <p role="alert" className="text-sm text-warn wrap-anywhere">
     无法确认配置进度，请刷新重试。{error}
   </p>;
-  if (!nas || !settings || !accounts || !servers || !tasks)
+  if (!nas || !settings || !accounts || !tasks)
     return <p role="status" className="text-sm text-muted">正在检查入库配置…</p>;
 
-  // Guide one real task through setup. Don't combine a binding from one
-  // task with the scan history of another, or restart for each new task.
-  const enabled = tasks.filter(t =>  t.enabled &&
-    accounts.some(a => a.id === t.account_id && a.status === "ACTIVE"));
-  const liveTasks = tasks;
-  const enabledServers = servers.filter(s => s.enabled);
-  const ready=enabledServers;
-  const matches = (t: Task) => ready.filter(s => t.summary?.bound_servers?.some(b => b.id === s.id) || (!t.summary?.bound_servers && s.bound_tasks?.includes(t.id)));
-  const bound = enabled.filter(t => matches(t).length > 0);
-  const task = bound.find(t => t.has_records) ?? bound[0] ?? enabled[0];
   const active = accounts.filter(a => a.status === "ACTIVE");
   const connected = active.length > 0;
+  const enabled = tasks.filter(t => !t.source_task_id && t.enabled && active.some(a => a.id === t.account_id));
+  const task = enabled.find(t => t.has_records && !t.summary?.active_run) ?? enabled.find(t => t.summary?.active_run) ?? enabled[0];
+  const targets = servers.filter(s => s.enabled && task && (task.summary?.bound_servers?.some(b => b.id === s.id)
+    || (!task.summary?.bound_servers && s.bound_tasks?.includes(task.id))));
   const run = task?.summary?.active_run;
+  const account = active.find(a => a.id === task?.account_id) ?? active[0];
+  const create = new URLSearchParams({from:"setup"});
+  if (active.length === 1) create.set("account_id", active[0].id);
   const steps = [
-    { label: "NAS 地址", done: !!nas.ip || (nas.base !== "http://vane:10032" && nas.base !== "http://vane:20001" && nas.base !== "http://vane:19798" && nas.base !== "http://vane:19799"),
-      title: "确认媒体服务器能访问的 NAS 地址", hint: "此地址将写入 STRM。请先确认 Jellyfin 或 Emby 能访问这个地址的解析端口。",
-      path: "settings/nas?from=setup", action: "确认 NAS 地址" },
     {
       label: "网盘账号", done: connected,
       title: accounts.length ? "检查网盘授权" : settings.app_id ? "扫码连接 115 网盘" : "先配置 115 App ID",
@@ -55,46 +50,55 @@ export function InitializationChecklist({
       action: accounts.length ? "查看账号" : settings.app_id ? "前往添加账号" : "配置 App ID",
     },
     {
-      label: "媒体服务器", done: ready.length > 0,
-      title: !servers.length ? "连接 Emby 或 Jellyfin" : enabledServers.length ? "检查媒体服务器" : "媒体服务器已停用",
-      hint: servers.length && !enabledServers.length ? "请启用用于首次入库的服务器，再测试连接。" : "测试连接、读取媒体库，再确认路径映射与播放入口。",
-      path: servers.length ? "media/servers" : "media/servers/new?from=setup",
-      action: servers.length ? "查看服务器" : "添加媒体服务器",
+      label: "选择目录", done: !!task,
+      title: tasks.length ? "检查同步目录" : "选择网盘目录和本地输出位置",
+      hint: tasks.length ? "请启用同步目录，并确认对应的网盘账号授权有效。" : "建议从小目录开始。默认生成 STRM 并下载字幕，无需连接媒体服务器。",
+      path: tasks.length ? "tasks" : "tasks/new?" + create,
+      action: tasks.length ? "查看任务" : "新建同步目录",
     },
     {
-      label: "同步目录", done: !!bound.length,
-      title: task ? `为「${task.name}」绑定媒体服务器` : liveTasks.length ? "检查同步目录" : "选择要入库的目录",
-      hint: task ? "在同步目录的「输出与绑定」中选择对应的服务器并保存绑定。" : liveTasks.length
-        ? liveTasks.some(t => t.enabled) ? "已启用的同步目录缺少有效的网盘授权，请检查对应账号。" : "同步目录已停用，请先启用要扫描的同步目录。"
-        : "选择网盘来源和本地 STRM 输出目录。建议先用一个小目录测试。",
-      path: task ? `tasks/${task.id}/media` : liveTasks.length ? "tasks"
-        : active.length === 1 ? `tasks/new?account_id=${encodeURIComponent(active[0].id)}` : "tasks/new",
-      action: task ? "绑定媒体库" : liveTasks.length ? "查看任务" : "新建同步目录",
+      label: "内部地址与来源", done: !!nas.ip,
+      title: "确认 NAS 地址与允许取源的设备",
+      hint: "填写将写入 STRM 的内部地址。暂未接入媒体服务器时可以留空来源列表，仅允许本机回环。",
+      path: "settings/nas?from=setup", action: "确认 NAS 地址",
     },
     {
-      label: "首次入库", done: !!task?.has_records && !!bound.length,
+      label: "开始同步", done: !!task?.has_records && !run,
       title: task?.summary?.active_run ? "正在同步，查看入库进度" : `开始「${task?.name}」的首次扫描`,
-      hint: "扫描完成后，到媒体库确认影片已被发现，再用客户端试播。",
+      hint: "建议先运行目录自检，再手动选择扫描范围。完成后可查看样本和处理失败项。",
       path: run ? `activity/runs?run_id=${encodeURIComponent(run.id)}` : `tasks/${task?.id}/sync`,
       action: task?.summary?.active_run ? "查看进度" : "前往扫描",
     },
   ];
   const next = steps.find(step => !step.done);
-  if (!next) return <PlaybackGuide key={task.id} task={task} servers={servers} targets={matches(task)} nas={nas} />;
-
+  if (!next) {
+    if (targets.length) return <PlaybackGuide key={task.id} task={task} servers={servers} targets={targets} nas={nas} />;
+    return <section aria-label="同步结果" className="space-y-3 rounded-xl border border-line bg-surface p-5">
+      <h2 className="font-semibold text-ink wrap-anywhere">「{task.name}」已有同步记录</h2>
+      <p className="text-sm text-secondary">可将输出目录只读挂载给 Emby 和 Jellyfin。自动刷库、预热和客户端直放可稍后配置。</p>
+      <div className="flex flex-wrap gap-2">
+        <ButtonLink size="sm" href={href("activity/files",{task_id:task.id})}>查看文件样本</ButtonLink>
+        <ButtonLink size="sm" variant="secondary" href={href("tasks/"+task.id+"/sync")}>查看请求与重试</ButtonLink>
+        <ButtonLink size="sm" variant="ghost" href={href(servers.length ? "tasks/"+task.id+"/media" : "media/servers/new?from=setup")}>按需连接媒体服务器</ButtonLink>
+      </div>
+    </section>;
+  }
+  const scan = next === steps[3] && !run;
   return (
     <section aria-label="初始化向导" className="overflow-hidden rounded-xl border border-accent-line bg-surface shadow-panel">
       <div className="flex flex-wrap items-center justify-between gap-4 bg-accent-soft/50 p-5 md:p-6">
         <div className="min-w-0 space-y-1.5">
           <p className="text-xs font-medium text-accent">首次入库 · 第 {steps.indexOf(next) + 1} 步，共 {steps.length} 步</p>
+          {account && <p className="text-xs text-good wrap-anywhere">115 授权有效 · {account.name}</p>}
           <h2 className="text-xl font-semibold text-ink wrap-anywhere">{next.title}</h2>
           <p className="text-sm leading-relaxed text-secondary">{next.hint}</p>
         </div>
-        {next === steps[4] && !run && <FirstScan key={task.id} task={task} />}
-        <ButtonLink variant={next === steps[4] && !run ? "ghost" : "primary"} href={href(next.path)}>{next.action}<ArrowRight size={15} /></ButtonLink>
+        {scan && <FirstScan key={task.id} task={task} />}
+        <ButtonLink variant={scan ? "ghost" : "primary"} href={href(next.path)}>{next.action}<ArrowRight size={15} /></ButtonLink>
       </div>
-      {next === steps[4] && !run && <ScanChecks task={task} targets={matches(task)} base={nas.base} />}
-      <ol className="grid grid-cols-2 gap-3 border-t border-line px-5 py-4 md:grid-cols-5">
+      {task && !run && <SetupOutput key={JSON.stringify([task.id,task.local_root])} task={task} />}
+      {scan && <ScanChecks task={task} targets={targets} base={nas.base} sources={nas.resolver_sources ?? []} />}
+      <ol className="grid grid-cols-2 gap-3 border-t border-line px-5 py-4 md:grid-cols-4">
         {steps.map((step, i) => (
           <li key={step.label} aria-current={step === next ? "step" : undefined}
             className={`flex items-center gap-2 text-xs ${step === next ? "font-semibold text-accent" : "text-muted"}`}>
@@ -108,10 +112,19 @@ export function InitializationChecklist({
   );
 }
 
-function ScanChecks({ task, targets, base }: { task: Task; targets: Server[]; base: string }) {
+function SetupOutput({task}: {task: Task}) {
+  const {call} = useConsole();
+  return <div className="px-5 pb-3">
+    <OutputRow task={task} current call={call} />
+    <p className="mt-1 text-xs text-muted">自检只在输出目录创建临时样本，验证写入、替换和清理。</p>
+  </div>;
+}
+
+function ScanChecks({ task, targets, base, sources }: { task: Task; targets: Server[]; base: string; sources: string[] }) {
   return <div className="space-y-2 border-t border-line px-5 py-4 text-sm wrap-anywhere">
-    <p>网盘来源 <code>{task.remote_root_path}</code> → Vane 输出 <code>{task.local_root}</code></p>
+    <p>网盘来源 <code>{task.remote_root_path}</code></p>
     <p>媒体服务器 → STRM 解析地址 <code>{base}</code></p>
+    <p>允许取源 · {sources.length ? sources.join("、") : "仅本机回环"} · <a className="text-accent" href={href("settings/nas?from=setup")}>修改来源</a></p>
     {targets.map(server => {
       const paths = mappedRoots(server, task.local_root);
       return <div key={server.id} className="flex flex-wrap items-center gap-2">
@@ -123,7 +136,7 @@ function ScanChecks({ task, targets, base }: { task: Task; targets: Server[]; ba
         <a href={href("settings/diagnostics", { task_id: task.id, media_server_id: server.id })}>检查目录与连接</a>
       </div>;
     })}
-    <p className="text-xs text-muted">以上路径按配置推算。请确认两端挂载同一目录。自检会用临时样本验证创建、替换、冲突还原和清理。播放检查需要已入库样本。</p>
+    {!!targets.length && <p className="text-xs text-muted">以上路径按配置推算。请确认两端挂载同一目录。播放检查需要已入库样本。</p>}
   </div>;
 }
 

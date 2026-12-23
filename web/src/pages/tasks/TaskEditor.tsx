@@ -13,6 +13,7 @@ import { Schedule } from "../../components/domain/SchedulePicker";
 import {
   TaskSettings,
   SyncFilterFields,
+  MetadataPreset,
   defaultTaskSettings,
   taskSettingsDraft,
   taskSettingsValues,
@@ -108,7 +109,7 @@ function TaskCreateForm({
     bindings: servers.length === 1 && servers[0].enabled
       ? [{ media_server_id: servers[0].id, library_id: null }] as Binding[]
       : [],
-    prewarmAutoNew: true,
+    prewarmAutoNew: false,
     prewarmScheduled: false,
   });
   const { bindings, prewarmAutoNew, prewarmScheduled } = media.value;
@@ -243,6 +244,12 @@ function TaskCreateForm({
           )}
         </Card>
 
+        <Card title="输出内容" description="只下载网盘已有的附属文件，不刮削或改写原文件。可在自定义过滤中逐项调整。">
+          <MetadataPreset value={v.sync_options} onChange={options => draft.set({
+            ...v, sync_options: {...v.sync_options, ...options},
+          })} />
+        </Card>
+
         {servers.length > 0 && (
           <Card title="媒体库绑定" description="绑定用于自动刷库和预热，可跳过。选中后自动读取列表。默认刷新全部媒体库，也可只刷新指定媒体库。">
             <BindingFields localRoot={v.local_root} servers={servers} bindings={bindings} call={call}
@@ -281,7 +288,7 @@ function TaskCreateForm({
               </summary>
               <SyncFilterFields value={v.sync_options} onChange={(sync_options) => draft.set({ ...v, sync_options })} />
             </details>
-            <details className="space-y-3 border-t border-line pt-4">
+            {servers.length > 0 && <details className="space-y-3 border-t border-line pt-4">
               <summary className="cursor-pointer text-sm font-medium text-ink">
                 播放预热 · 新片{prewarmAutoNew ? "自动预热" : "关闭"}，每日巡检{prewarmScheduled ? "开启" : "关闭"}
               </summary>
@@ -301,7 +308,7 @@ function TaskCreateForm({
                   />
                 </div>
               </div>
-            </details>
+            </details>}
           </div>
         </Card>
         <div className="flex flex-wrap items-center justify-between gap-3">

@@ -555,6 +555,10 @@ export function RunDetail({
     p?.issues.some(issue => issue.code === "CREATE_CONFLICT" || issue.code === "MOVE_CONFLICT");
   const approvals = current.status === "DELETE_FROZEN" || hasCount("frozen");
   const aborted = current.status === "ABORTED_ERROR";
+  const total = (...keys: string[]) => keys.reduce((sum, key) => {
+    const value = current.stats?.[key];
+    return sum + (typeof value === "number" ? value : 0);
+  }, 0);
   const stats = Object.entries(counters).filter(
     ([key]) => typeof current.stats?.[key] === "number",
   );
@@ -614,6 +618,22 @@ export function RunDetail({
           })}>全局服务告警</ButtonLink>}
         </div>
       )}
+
+      {current.finished_at && stats.length > 0 && <section aria-label="同步结果汇总" className="space-y-2">
+        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {[
+            ["已生成", total("created")],
+            ["跳过", total("samples_skipped","skipped_no_play_key","unknown_parent_skipped","cross_root_skipped","repair_skipped")],
+            ["冲突", total("conflicts_create","conflicts_move")],
+            ["失败", total("download_failures","fs_errors","unsupported_renames") + Math.max(current.failed_dirs ?? 0,total("failed_dirs"))],
+          ].map(([label,count]) => <div key={label} className="rounded-lg bg-subtle px-3 py-2">
+            <dt className="text-xs text-muted">{label}</dt>
+            <dd className="mt-1 text-lg font-semibold tabular-nums">{count}</dd>
+          </div>)}
+        </dl>
+        <p className="text-xs text-secondary">已生成含新建的 STRM 和附属文件，另接管 {total("adopted")} 项。失败按目录、下载和文件操作计次。</p>
+        <a className="text-xs text-accent underline" href={"#/activity/files?task_id="+encodeURIComponent(current.task_id)}>查看该目录的文件样本</a>
+      </section>}
 
       {current.mode === "FULL" && (
         <div className="rounded-lg border border-line bg-subtle/40 px-3.5 py-2.5 text-xs">

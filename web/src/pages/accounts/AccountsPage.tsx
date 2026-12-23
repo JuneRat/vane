@@ -392,7 +392,7 @@ export function AccountsPage() {
           description={
             account
               ? `当前驱动：${activeDriver.name}（${activeDriver.authLabel}）`
-              : "使用 115 手机客户端扫码，授权后即可同步、整理和下载文件。"
+              : "使用 115 手机客户端扫码。若此 UID 已添加，请在原账号详情中选择「扫码更新登录」。"
           }
           size="md"
           onClose={closeModal}

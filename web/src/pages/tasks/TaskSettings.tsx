@@ -37,9 +37,9 @@ export const defaultTaskSettings: Settings = {
     exclude_dirs: [],
     exclude_files: [],
     min_video_bytes: 10 * 1024 * 1024,
-    download_nfo: true,
+    download_nfo: false,
     download_subtitles: true,
-    download_images: true,
+    download_images: false,
   },
   delete_budget: {
     video: { max_count: 50, min_count: 5, percent: 1 },
@@ -151,6 +151,33 @@ function filterReason(result: FilterResult): string {
     case "video_too_small":
       return `视频小于最小体积 ${decision.minimum_bytes} 字节`;
   }
+}
+
+type Downloads = Pick<SyncOptions, "download_nfo" | "download_images" | "download_subtitles">;
+
+export function MetadataPreset({value, onChange}: {
+  value: Downloads;
+  onChange: (options: Downloads) => void;
+}) {
+  const {download_nfo: nfo, download_images: images, download_subtitles: subtitles} = value;
+  const selected = nfo !== images || (nfo && !subtitles) ? "custom"
+    : nfo ? "all" : subtitles ? "subtitles" : "video";
+  return <Field>
+    <span>同步内容</span>
+    <Select aria-label="同步内容" value={selected} onChange={event => {
+      const preset = event.target.value;
+      onChange({
+        download_nfo: preset === "all",
+        download_images: preset === "all",
+        download_subtitles: preset !== "video",
+      });
+    }}>
+      <option value="subtitles">STRM 和字幕</option>
+      <option value="all">同时下载网盘 NFO 和图片</option>
+      <option value="video">仅生成 STRM</option>
+      {selected === "custom" && <option value="custom" disabled>自定义组合</option>}
+    </Select>
+  </Field>;
 }
 
 export function SyncFilterFields({

@@ -173,7 +173,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.ok(login.data.csrf_token, "real session provides CSRF metadata");
     await page.getByRole("heading", { name: "近期同步运行", exact: true }).waitFor();
 
-    await go(page, "tasks/new");
+    await page.getByLabel("初始化向导").getByRole("link", { name: "新建同步目录" }).click();
     await page.getByLabel("同步目录名称", { exact: true }).fill("浏览器贯通电影");
     await page.getByLabel("账号", { exact: true }).selectOption(fixture.account_id);
     await page.getByRole("button", { name: "浏览目录", exact: true }).click();
@@ -182,11 +182,8 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal(await page.getByLabel("远端根路径", { exact: true }).inputValue(), "/Movies");
     await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill(fixture.media_root);
     assert.equal(await page.getByLabel("同步目录名称", { exact: true }).inputValue(), "浏览器贯通电影");
-    await page.locator("summary").filter({ hasText: "播放预热" }).click();
-    const autoPrewarmSwitch = page.getByRole("switch", { name: /开启新入库视频自动预热/ });
-    if (await autoPrewarmSwitch.isChecked()) await autoPrewarmSwitch.click();
-    const serverSwitch = page.getByRole("switch", { name: new RegExp(fixture.server_name) });
-    if (await serverSwitch.count() && await serverSwitch.isChecked()) await serverSwitch.click();
+    assert.equal(await page.getByLabel("同步内容", {exact:true}).inputValue(), "subtitles");
+    assert.equal(await page.getByRole("switch", {name:new RegExp(fixture.server_name)}).count(), 0);
     await page.locator("summary").filter({ hasText: "自定义过滤" }).click();
     await page.getByRole("button", { name: "创建同步目录", exact: true }).waitFor();
     assert.deepEqual((await browserApi(page, "/api/v1/sync-tasks")).data, [], "opening filter options must not submit the task");
@@ -219,21 +216,10 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.ok(created.request.headers()["x-vane-csrf"], "the real UI attaches its CSRF nonce");
     await page.getByRole("status").filter({ hasText: "同步目录已创建" }).waitFor();
 
-    await go(page, `tasks/${taskId}/media`);
-    const libraries = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/libraries"));
-    await page.getByRole("switch", { name: new RegExp(fixture.server_name) }).click();
-    assert.equal((await libraries).status(), 200);
-    await page.getByLabel("绑定媒体库 " + fixture.server_name, { exact: true }).selectOption("library-browser");
-    const bound = await submitted(
-      page,
-      "PUT",
-      `/api/v1/sync-tasks/${taskId}/servers`,
-      page.getByRole("button", { name: "保存绑定", exact: true }),
-      200,
-    );
-    assert.equal(bound.data[0].library_id, "library-browser");
-    await page.getByRole("status").filter({ hasText: "媒体库绑定已保存" }).waitFor();
-
+    assert.equal(created.data.sync_options.download_images,false);
+    assert.equal(created.data.sync_options.download_nfo,false);
+    assert.equal(created.data.sync_options.download_subtitles,true);
+    assert.deepEqual((await browserApi(page,"/api/v1/sync-tasks/"+taskId+"/servers")).data,[]);
     await go(page, `tasks/${taskId}/sync`);
     await page.getByRole("button", { name: "选用任务根目录" }).click();
     assert.equal(await page.getByLabel("相对目录路径", { exact: true }).inputValue(), "/");
@@ -254,6 +240,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal(completed.run.status, "COMPLETED");
     await page.reload();
     await page.getByRole("dialog").getByLabel("同步运行详情").waitFor();
+    await page.getByRole("dialog").getByLabel("同步结果汇总").getByText("已生成",{exact:true}).waitFor();
     const requestUrl = `/api/v1/sync-tasks/${taskId}/run`;
     assert.equal((await browserMutation(page,requestUrl,"POST",{directory:"/"},false)).status,403);
     assert.equal((await browserMutation(page,`/api/v1/sync-tasks/${taskId}`,"PATCH",{enabled:false})).status,200);
@@ -281,6 +268,21 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await dialog.getByRole("button",{name:"取消请求",exact:true}).click();
     assert.equal((await completedRequest(page,taskId,retried.data.request_id,"cancelled")).run,null);
     assert.equal((await browserMutation(page,`/api/v1/sync-tasks/${taskId}`,"PATCH",{enabled:true})).status,200);
+
+    await go(page, `tasks/${taskId}/media`);
+    const libraries = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/libraries"));
+    await page.getByRole("switch", { name: new RegExp(fixture.server_name) }).click();
+    assert.equal((await libraries).status(), 200);
+    await page.getByLabel("绑定媒体库 " + fixture.server_name, { exact: true }).selectOption("library-browser");
+    const bound = await submitted(
+      page,
+      "PUT",
+      `/api/v1/sync-tasks/${taskId}/servers`,
+      page.getByRole("button", { name: "保存绑定", exact: true }),
+      200,
+    );
+    assert.equal(bound.data[0].library_id, "library-browser");
+    await page.getByRole("status").filter({ hasText: "媒体库绑定已保存" }).waitFor();
 
     await go(page, "activity/files?task_id=" + taskId);
     await page.getByText("BrowserMovie.mkv", { exact: true }).waitFor();

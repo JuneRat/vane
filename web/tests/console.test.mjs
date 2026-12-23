@@ -565,11 +565,15 @@ test("single-page task form chains task creation, media bindings and prewarm", a
   await page.getByLabel("同步目录名称", { exact: true }).fill("新电影库");
   await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
   await page.getByText(/当前选择整个网盘/).waitFor();
+  await page.getByLabel("同步内容",{exact:true}).selectOption("all");
+  await page.locator("summary").filter({hasText:"播放预热"}).click();
+  await page.getByRole("switch",{name:/开启新入库视频自动预热/}).click();
   await page.getByRole("button", { name: "创建同步目录" }).click();
   await page.getByRole("status").filter({ hasText: "同步目录已创建" }).waitFor();
 
   assert.equal(calls.length, 3);
   assert.equal(calls[0][1], "/api/v1/sync-tasks");
+  for (const key of ["download_nfo","download_images","download_subtitles"]) assert.equal(calls[0][2].sync_options[key],true);
   assert.equal(calls[1][1], "/api/v1/sync-tasks/new-id/servers");
   assert.deepEqual(calls[1][2], [{ media_server_id: "srv-1", library_id: null }]);
   assert.equal(calls[2][1], "/api/v1/sync-tasks/new-id/prewarm");
@@ -2167,6 +2171,7 @@ test("empty setup offers a single next step and an account path from task creati
     "/api/v1/settings/115": { app_id: null, source: "unconfigured" },
   }});
   const guide = page.getByLabel("初始化向导");
+  await guide.getByText(/第 1 步，共 4 步/).waitFor();
   await guide.getByRole("link", {name:"配置 App ID"}).waitFor();
   assert.equal(await guide.getByRole("link").count(), 1);
   await page.screenshot({path: new URL("../../target/web-console-review/setup-mobile.png", import.meta.url).pathname});
@@ -2180,14 +2185,14 @@ test("empty setup offers a single next step and an account path from task creati
   await page.getByRole("dialog",{name:"添加网盘账号"}).waitFor();
 });
 
-test("first scan belongs to a bound task and does not borrow records from another task", async (t) => {
+test("existing unbound sync records complete onboarding without a media server", async (t) => {
   const page = await consolePage(t, {extra: {"/api/v1/sync-tasks": [
     task("a","未绑定",{summary:{...task("a","").summary, server_count:"0", bound_servers:[]}}),
     task("b","已绑定",{has_records:false}),
   ]}});
-  const scan = page.getByRole("link",{name:"前往扫描"});
-  await scan.waitFor();
-  assert.equal(await scan.getAttribute("href"), "#/tasks/b/sync");
+  const result = page.getByLabel("同步结果",{exact:true});
+  assert.equal(await result.getByRole("link",{name:"查看文件样本"}).getAttribute("href"), "#/activity/files?task_id=a");
+  assert.equal(await result.getByRole("link",{name:"查看请求与重试"}).getAttribute("href"), "#/tasks/a/sync");
 });
 
 test("run details link to task conflicts, approvals and global service warnings", async (t) => {
@@ -2195,7 +2200,10 @@ test("run details link to task conflicts, approvals and global service warnings"
   const page = await consolePage(t, {
     viewport: { width: 390, height: 844 },
     runs: [{ id: "aborted", task_id: "a", run_seq: 2, mode: "FULL", status: "ABORTED_ERROR",
-      started_at: at, finished_at: at, failed_dirs: 0, scope_path: "", stats: { frozen: 1, dirs: 4 },
+      started_at: at, finished_at: at, failed_dirs: 2, scope_path: "", stats: {
+        frozen: 1, dirs: 4, created: 7, adopted: 3, samples_skipped: 4, skipped_no_play_key: 1,
+        conflicts_create: 2, conflicts_move: 1, failed_dirs: 2, download_failures: 1, fs_errors: 1,
+      },
       progress: { total_files: null, issues: [{ code: "MOVE_CONFLICT", path: "Movie.strm", at }], dropped_issues: 0 } }],
     extra: { "/api/v1/logs": { items: [{ id: "1", kind: "service", level: "WARN", at, target: "sync",
       node_id: "core", message: "同步任务中止", fields: { stage: "scan" }, omitted_fields: 0 }],
@@ -2203,8 +2211,11 @@ test("run details link to task conflicts, approvals and global service warnings"
   });
   await page.getByRole("button", { name: "电影", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByText("移动冲突", { exact: true }).waitFor();
+  await dialog.getByRole("listitem").getByText("移动冲突", { exact: true }).waitFor();
+  const summary = dialog.getByLabel("同步结果汇总");
+  assert.deepEqual(await summary.locator("dd").allTextContents(), ["7","5","3","4"]);
   const link = name => dialog.getByRole("link", { name });
+  assert.equal(await link("查看该目录的文件样本").getAttribute("href"), "#/activity/files?task_id=a");
   assert.equal(await link("查看任务冲突").getAttribute("href"), "#/activity/files?task_id=a&status=CONFLICT_CREATE%2CCONFLICT_MOVE");
   assert.equal(await link("查看待审批文件").getAttribute("href"), "#/activity/approvals?task_id=a");
   await page.screenshot({ path: new URL("../../target/web-console-review/run-actions.png", import.meta.url).pathname, animations: "disabled" });
@@ -2370,7 +2381,8 @@ test("setup returns from combined authorization to the next step", async (t) => 
   await page.getByRole("link", { name: "前往添加账号" }).click();
   await page.getByLabel("账号名称").fill("测试账号");
   await page.getByRole("button", { name: "生成授权二维码" }).click();
-  await page.getByLabel("初始化向导").getByRole("link", { name: "添加媒体服务器" }).waitFor();
+  await page.getByLabel("初始化向导").getByRole("link", { name: "新建同步目录" }).waitFor();
+  await page.getByText("115 授权有效 · 测试账号").waitFor();
 });
 
 test("first scan links to the active run and root selection never starts a scan", async (t) => {
@@ -2551,12 +2563,49 @@ test("independent STRM output copies source identity without inheriting bindings
   assert.equal(writes[0].bindings,undefined);
 });
 
-test("NAS address comes before cloud authorization", async t => {
-  const page=await consolePage(t,{extra:{"/api/v1/settings/nas":{ip:null,base:"http://vane:19798",strict:true,proxy_port:19797}}});
+test("four-step setup creates an unbound task before NAS settings and waits for manual scan", async t => {
+  let nas={ip:null,base:"http://vane:10032",resolver_port:10032,version:null};
+  const tasks=[],writes=[];
+  const page=await consolePage(t,{viewport:{width:390,height:844},extra:{"/api/v1/media-servers":[]},handle(req){
+    const path=new URL(req.url()).pathname;
+    if(["POST","PUT"].includes(req.method())) writes.push(path);
+    if(path==="/api/v1/sync-tasks"){
+      if(req.method()==="GET")return {json:tasks};
+      const draft=req.postDataJSON();
+      tasks.push(task("a",draft.name,{...draft,has_records:false,summary:{...task("a","").summary,bound_servers:[],server_count:"0"}}));
+      return {status:201,json:tasks[0]};
+    }
+    if(path.endsWith("/diagnostics/filesystem"))return {json:{status:"PASS",detail:"写入检查完成"}};
+    if(path==="/api/v1/settings/nas"){
+      if(req.method()==="PUT") nas={...req.postDataJSON(),base:"http://nas:10032",version:"updated"};
+      return {json:nas};
+    }
+  }});
   const guide=page.getByLabel("初始化向导");
-  await guide.getByText(/第 1 步，共 5 步/).waitFor();
+  await guide.getByText(/第 2 步，共 4 步/).waitFor();
+  await guide.getByRole("link",{name:"新建同步目录"}).click();
+  await page.getByLabel("同步目录名称",{exact:true}).fill("家庭电影");
+  await page.getByLabel("本地输出目录（容器内路径）").fill("/media/home");
+  await page.getByRole("button",{name:"创建同步目录"}).click();
+  await guide.getByText(/第 3 步，共 4 步/).waitFor();
+  assert.equal(tasks[0].sync_options.download_nfo,false);
+  assert.equal(tasks[0].sync_options.download_images,false);
+  assert.equal(tasks[0].sync_options.download_subtitles,true);
+  await guide.getByRole("button",{name:"目录自检 家庭电影"}).click();
+  await guide.getByText("写入检查完成",{exact:false}).waitFor();
   await guide.getByRole("link",{name:"确认 NAS 地址"}).click();
-  await page.getByLabel("NAS IP").waitFor();
+  await page.getByLabel("NAS IP").fill("nas");
+  const sources = page.getByLabel("允许内部取源的 IP 或 CIDR");
+  await sources.fill("192.168.1.0/24");
+  await page.getByText(/将允许这些网段内的全部私网设备取源/).waitFor();
+  await sources.fill("192.168.1.3");
+  assert.equal(await page.getByText(/将允许这些网段内的全部私网设备取源/).count(),0);
+  await page.getByRole("button",{name:"保存 NAS 地址"}).click();
+  await guide.getByText(/第 4 步，共 4 步/).waitFor();
+  await guide.getByText(/192.168.1.3/).waitFor();
+  await guide.getByRole("button",{name:"选择目录并首次扫描"}).waitFor();
+  assert.deepEqual(writes,["/api/v1/sync-tasks","/api/v1/sync-tasks/a/diagnostics/filesystem","/api/v1/settings/nas"]);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 });
 test("setup requires matching passwords and exchanges a one-time code",async t=>{
   let sent;
@@ -2726,10 +2775,10 @@ test("first playback uses only a ready bound server and links its own diagnostic
   assert.equal(await page.getByRole("link",{name:"查看刷新状态"}).getAttribute("href"),"#/tasks/a/media");
 });
 
-test("single zero-config media server satisfies strict checklist without CIDR", async t => {
+test("single server uses its playback port independently of internal sources", async t => {
   const page = await consolePage(t, {extra: {
     "/api/v1/settings/nas": {ip: "192.168.1.10", base: "http://192.168.1.10:19798", strict: true, proxy_port: 8097},
-    "/api/v1/media-servers": [server("srv-1", "家庭", {route_host: null, listen_port: 8097, resolver_host: null, resolver_allow_cidrs: []})],
+    "/api/v1/media-servers": [server("srv-1", "家庭", {route_host: null, listen_port: 8097, path_prefix_map: []})],
     "/api/v1/sync-tasks": [task("a", "家庭电影")],
   }});
   await page.getByText("http://192.168.1.10:8097", {exact: true}).waitFor();
@@ -2947,7 +2996,7 @@ test("first scan distinguishes disabled servers and mismatched directory prefixe
     "/api/v1/media-servers":[s],
   }});
   const guide = page.getByLabel("初始化向导");
-  await guide.getByText("媒体服务器已停用").waitFor();
+  await guide.getByRole("button",{name:"选择目录并首次扫描"}).waitFor();
   s.enabled = true;
   await page.reload();
   await guide.getByText("未找到匹配的路径映射").waitFor();
@@ -3387,7 +3436,7 @@ test("first play isolates credentials and evidence across instances", async t =>
   await page.getByLabel("媒体用户令牌（临时）").fill("test-only");
   const target = page.getByLabel("自检媒体服务器");
   await target.selectOption("srv-2");
-  await page.getByText(/没有匹配的挂载目录/).waitFor();
+  await page.getByText(/副服 预计读取/).waitFor();
   await toggle.click();
   assert.equal(await page.getByLabel("代理入口地址").inputValue(),"");
   assert.equal(await page.getByLabel("媒体用户令牌（临时）").inputValue(),"");
@@ -3905,7 +3954,7 @@ test("organizer editor enables append_folder for SEASONS layout and forwards exi
   assert.equal(savedPayloads[0].config.append_folder, "Show (2024)");
 });
 
-test("single zero-config server saves in strict setup wizard without CIDR or explicit port", async t => {
+test("single server saves without path mapping or explicit port", async t => {
   const writes = [];
   const page = await consolePage(t, {
     extra: {

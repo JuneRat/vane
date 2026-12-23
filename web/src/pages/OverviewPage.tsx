@@ -119,7 +119,7 @@ export function OverviewPage() {
       seconds,
     ),
     tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks", seconds),
-    nas = usePollingQuery<{ip:string|null; base:string; strict:boolean; proxy_port:number}>(call, "/api/v1/settings/nas"),
+    nas = usePollingQuery<{ip:string|null; base:string; resolver_sources?:string[]; proxy_port:number}>(call, "/api/v1/settings/nas"),
     settings = usePollingQuery<Open115Settings>(
       call,
       "/api/v1/settings/115",
@@ -149,7 +149,7 @@ export function OverviewPage() {
         servers={servers.data}
         nas={nas.data} settings={settings.data}
         tasks={tasks.data}
-        error={nas.error || settings.error || accounts.error || servers.error || tasks.error}
+        error={nas.error || settings.error || accounts.error || tasks.error}
       />}
 
       {hasTasks && !held && (
