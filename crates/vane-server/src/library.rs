@@ -151,12 +151,16 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
     {
         return Ok(());
     }
-    let tasks = vane_db::repos::library_observations::rotation_tasks(&app.pool, limit)
-        .await
-        .map_err(db)?;
+    let tasks = vane_db::repos::library_observations::rotation_tasks_except(
+        &app.pool,
+        limit,
+        &app.organizing.snapshot(),
+    )
+    .await
+    .map_err(db)?;
     for task in tasks {
         let (binding, enabled) = repo::binding(&app.pool, task, revision(app)).await?;
-        if !enabled {
+        if !enabled || app.organizing.contains(binding.account_id) {
             continue;
         }
         vane_db::repos::library_observations::seed(&app.pool, &binding)
@@ -189,6 +193,9 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
             {
                 vane_db::repos::library_observations::defer_excluded(&app.pool, &target).await?;
                 continue;
+            }
+            if app.organizing.contains(binding.account_id) {
+                break;
             }
             vane_db::repos::library_observations::enqueue(
                 &app.pool,
@@ -232,6 +239,17 @@ fn db(_: impl std::fmt::Debug) -> Error {
 }
 
 struct Executor<'a>(&'a Arc<App>);
+impl Executor<'_> {
+    fn defer(&self, request: &Request) -> bool {
+        matches!(
+            request.origin(),
+            Origin::Scheduled | Origin::Event | Origin::EventBatch | Origin::Cron
+        ) && self
+            .0
+            .organizing
+            .contains(request.target().binding.account_id)
+    }
+}
 
 #[async_trait::async_trait]
 impl Materializer for Executor<'_> {
@@ -283,6 +301,11 @@ impl Materializer for Executor<'_> {
         Ok(false)
     }
     async fn verify(&self, request: &Request) -> Result<(), VerificationError> {
+        // Cancellation and completion settlement have already run. Move only
+        // the retry cursor instead of spending quota verifying a queued target.
+        if self.defer(request) {
+            return Err(VerificationError::Wait(Issue::Busy));
+        }
         if request.origin() == Origin::Organizer {
             return crate::organizer_sync::verify(self.0, request).await;
         }
@@ -345,6 +368,10 @@ impl workflow::RunExecutor for Executor<'_> {
         &self,
         request: &Request,
     ) -> Result<workflow::Admission<Self::Reservation>, Issue> {
+        // A baseline may have started during remote verification.
+        if self.defer(request) {
+            return Err(Issue::Busy);
+        }
         let start_delay = (request.origin() == Origin::Cron)
             .then(|| crate::scheduler::deterministic_stagger(request.target().binding.task_id));
         match self.0.engine.try_reserve_library_request(request).await {

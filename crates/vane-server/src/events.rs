@@ -207,7 +207,10 @@ impl EventService {
         {
             can_work = false;
         }
-        if can_work {
+        // Continue collecting durable hints while writes are in progress.
+        // Repeated moves/renames update the same job generation. Resolve only
+        // the latest position when the account is available again.
+        if can_work && !app.organizing.contains(id) {
             let mut batches: Vec<(Uuid, Vec<events::Job>)> = Vec::new();
             for job in events::due_jobs(&app.pool, account).await? {
                 if let Some((_, jobs)) = batches.iter_mut().find(|(id, _)| *id == job.task_id) {
@@ -366,6 +369,9 @@ impl EventService {
         }
         let mut members = Vec::new();
         for job in jobs {
+            if app.organizing.contains(account.as_uuid()) {
+                return Ok(());
+            }
             let hint: EventHint =
                 serde_json::from_value(job.hint.clone()).map_err(|_| EventError::Protocol)?;
             if hint.file_id != job.file_id {
@@ -425,6 +431,9 @@ impl EventService {
                 )
                 .map_err(|_| EventError::Protocol)?,
             );
+        }
+        if app.organizing.contains(account.as_uuid()) {
+            return Ok(());
         }
         let batch = Batch::new(source_generation, members).map_err(|_| EventError::Protocol)?;
         match vane_db::repos::library_requests::PgStore(app.pool.clone())

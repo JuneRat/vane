@@ -12,6 +12,7 @@ use vane_organizer::{
 };
 
 pub(super) struct Lease {
+    pub(super) priority: super::priority::Priority,
     pub(super) rule_guard: PgAdvisoryLockGuard,
     pub(super) roots_guard: PgAdvisoryLockGuard,
     pub(super) task_guards: Vec<PgAdvisoryLockGuard>,
@@ -52,7 +53,13 @@ impl ExecutionAdmissionStore for Store<'_> {
     }
     async fn reserve(&self, rule: Uuid) -> Result<Lease> {
         let (rule_guard, roots_guard) = locks(self.0, rule).await?;
+        // Start before the first upstream baseline read, including explicit resume.
+        let account = rules::get(&self.0.pool, rule)
+            .await?
+            .ok_or(ExecutionError::NotFound)?
+            .account_id;
         Ok(Lease {
+            priority: self.0.organizing.enter(account),
             rule_guard,
             roots_guard,
             task_guards: vec![],

@@ -122,6 +122,7 @@ pub struct App {
     pub proxy: Arc<ProxyState>,
     /// Recent sanitized service and playback logs, never persisted to the DB.
     pub logs: Arc<crate::logs::LogStore>,
+    pub(crate) organizing: crate::organizer_execution::ActiveAccounts,
     pub(crate) profiles: crate::admin::profiles::Profiles,
     pub(crate) offline_quotas: crate::admin::offline_quota::Quotas,
     pub(crate) offline_tasks: crate::admin::offline_tasks::Tasks,
@@ -392,6 +393,7 @@ impl App {
             traffic,
             recovery_lease: Mutex::new(Some(recovery_lease)),
             logs,
+            organizing: Default::default(),
             profiles: crate::admin::profiles::Profiles::default(),
             offline_quotas: crate::admin::offline_quota::Quotas::default(),
             offline_tasks: crate::admin::offline_tasks::Tasks::default(),

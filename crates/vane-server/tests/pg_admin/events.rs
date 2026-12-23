@@ -389,6 +389,12 @@ async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
         .execute(&pool)
         .await
         .unwrap();
+        let priority=vane_server::organizer_execution::hold_priority_for_test(&fx.app,account);
+        fx.app.events.tick(&fx.app).await.unwrap();
+        assert_eq!(events::counts(&pool,account).await.unwrap(),(3,0));
+        assert!(!wire.received_requests().await.unwrap().iter().any(|r|r.url.path()=="/files/get_info"));
+        assert!(sync_runs::list_for_task(&pool, task, 10).await.unwrap().is_empty());
+        drop(priority);
         fx.app.events.tick(&fx.app).await.unwrap();
         wait_background_runs(&fx.app).await;
         let runs = sync_runs::list_for_task(&pool, task, 10).await.unwrap();

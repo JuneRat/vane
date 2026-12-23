@@ -266,16 +266,26 @@ pub async fn defer_excluded(pool: &PgPool, target: &Target) -> Result<bool, Erro
     Ok(updated == 1)
 }
 pub async fn rotation_tasks(pool: &PgPool, limit: usize) -> Result<Vec<Uuid>, DbError> {
+    rotation_tasks_except(pool, limit, &[]).await
+}
+
+/// Exclude busy accounts before applying the fair page limit. Skipping a
+/// rotation must not advance its coverage cursor or consume its event hint.
+pub async fn rotation_tasks_except(
+    pool: &PgPool,
+    limit: usize,
+    excluded: &[Uuid],
+) -> Result<Vec<Uuid>, DbError> {
     if !(1..=32).contains(&limit) {
         return Err(DbError::invariant("invalid rotation limit"));
     }
     sqlx::query_scalar("SELECT t.id FROM sync_tasks t JOIN accounts a ON a.id=t.account_id
-        WHERE t.enabled AND a.status='ACTIVE'
+        WHERE t.enabled AND a.status='ACTIVE' AND t.account_id <> ALL($2::uuid[])
         AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=t.id AND q.status IN ('waiting','running'))
         AND NOT EXISTS(SELECT 1 FROM account_quota_states q WHERE q.account_id=t.account_id AND q.sync_cooldown_until>now())
         AND (NOT EXISTS(SELECT 1 FROM library_coverage c WHERE c.task_id=t.id) OR EXISTS(SELECT 1 FROM library_coverage c WHERE c.task_id=t.id AND c.next_due<=now()))
         ORDER BY COALESCE((SELECT max(last_attempt_at) FROM library_coverage c WHERE c.task_id=t.id),'epoch'::timestamptz),t.id LIMIT $1")
-        .bind(limit as i64).fetch_all(pool).await.map_err(Into::into)
+        .bind(limit as i64).bind(excluded).fetch_all(pool).await.map_err(Into::into)
 }
 /// Events only prioritize a known directory. They do not certify coverage.
 pub async fn prioritize(pool: &PgPool, task: Uuid, directory: &str) -> Result<(), DbError> {

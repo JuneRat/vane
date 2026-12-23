@@ -996,3 +996,93 @@ async fn manual_selection_mixes_files_and_folders_and_hands_off_only_selected_me
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn organizer_priority_defers_only_same_account_rotations_and_releases_queued_work() {
+    use vane_db::repos::library_requests as requests;
+    use vane_library::{Issue, State};
+    use vane_server::library::{rotate_for_test, suspend_for_test};
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        suspend_for_test(&fx.app).await;
+        let (account, _, preview, hash, selected) = setup(&fx).await;
+        let other = fx.insert_account("other-rotation").await;
+        enable_live(&fx, true).await;
+        for (id, owner) in [("30", account), ("40", account), ("50", other)] {
+            let path = format!("/Root{id}");
+            fx.storage
+                .ancestors
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .push((
+                    id.into(),
+                    vec![("0".into(), "".into()), (id.into(), format!("Root{id}"))],
+                ));
+            set_dir(&fx.storage, id, vec![]);
+            let local = format!("{}{}", fx.root(), path);
+            std::fs::create_dir_all(&local).unwrap();
+            let task = SyncTask::create(
+                &format!("rotation{id}"),
+                owner,
+                FileId::new(id).unwrap(),
+                &path,
+                &local,
+                &[],
+                240,
+            )
+            .unwrap();
+            crate::common::insert_registered(&pool, &task, None).await;
+            if id == "30" {
+                rotate_for_test(&fx.app, 1).await.unwrap();
+            }
+        }
+        let list = || async {
+            sqlx::query_as::<_, (String, Uuid)>(
+                "SELECT target->>'directory_id',id FROM library_requests ORDER BY 1",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let first = list().await;
+        assert_eq!(first.len(), 1);
+        let queued = first[0].1;
+        let lease =
+            vane_server::organizer_execution::prepare_live(&fx.app, preview, &hash, selected)
+                .await
+                .unwrap();
+        assert!(
+            journal::claims(&pool, execution_id(lease.stored()))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        rotate_for_test(&fx.app, 1).await.unwrap();
+        let during = list().await;
+        assert_eq!(during.len(), 2);
+        assert_eq!(during[1].0, "50");
+        fx.storage.ancestor_calls.lock().unwrap().clear();
+        vane_server::library::dispatch_for_test(&fx.app, queued)
+            .await
+            .unwrap();
+        assert!(fx.storage.ancestor_calls.lock().unwrap().is_empty());
+        let waiting = vane_library::Store::get(&requests::PgStore(pool.clone()), queued)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(waiting.state(), State::Waiting);
+        assert_eq!(waiting.issue(), Some(Issue::Busy));
+        lease.release().await.unwrap();
+        rotate_for_test(&fx.app, 32).await.unwrap();
+        let after = list().await;
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[1].0, "40");
+        crate::library_cases::wait_state(&fx.app, queued, State::Succeeded).await;
+        assert_eq!(list().await.len(), 3);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

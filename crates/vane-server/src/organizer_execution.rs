@@ -51,6 +51,8 @@ type Result<T> = std::result::Result<T, ExecutionError>;
 use vane_organizer::enums::OrganizerExecutionStatus as Status;
 
 mod admission;
+mod priority;
+pub(crate) use priority::ActiveAccounts;
 mod runtime;
 
 #[cfg(feature = "test-hooks")]
@@ -171,6 +173,7 @@ pub async fn prepare_offline(
 pub type OfflineExecutionError = ExecutionError;
 
 pub struct ExecutionReservation {
+    _priority: priority::Priority,
     stored: StoredExecution,
     rule_guard: PgAdvisoryLockGuard,
     roots_guard: PgAdvisoryLockGuard,
@@ -309,6 +312,7 @@ fn prepared(value: vane_organizer::PreparedExecution<admission::Lease>) -> Execu
             environment: execution.environment(),
             cancel_requested,
         },
+        _priority: lease.priority,
         rule_guard: lease.rule_guard,
         roots_guard: lease.roots_guard,
         task_guards: lease.task_guards,
@@ -447,4 +451,9 @@ async fn run(
         vane_organizer::ExecutionServiceError::Storage(error) => ExecutionError::Database(error),
         vane_organizer::ExecutionServiceError::Domain(error) => ExecutionError::Domain(error),
     })
+}
+
+#[cfg(feature = "test-hooks")]
+pub fn hold_priority_for_test(app: &App, account: AccountId) -> impl Drop + use<> {
+    app.organizing.enter(account.as_uuid())
 }
