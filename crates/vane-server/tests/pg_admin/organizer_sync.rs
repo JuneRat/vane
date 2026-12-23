@@ -834,3 +834,165 @@ async fn organizer_notice_retries_without_replaying_archive_or_sync() {
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn manual_selection_mixes_files_and_folders_and_hands_off_only_selected_media() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        suspend_periodic_for_test(&fx.app).await;
+        chains(&fx);
+        let account = create_account(&fx.app, "manual-policy").await;
+        sqlx::query("UPDATE accounts SET quota_config=quota_config || $2 WHERE id=$1")
+            .bind(account.as_uuid())
+            .bind(json!({"list_qps":100.0,"qpm":1000,"qph":10000}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        archive_task(&fx, account).await;
+        let folder = |id, name: &str| SimpleEntry {
+            id,
+            name: name.into(),
+            is_dir: true,
+            size: 0,
+            pc: None,
+            sha1: None,
+        };
+        set_dir(
+            &fx.storage,
+            "10",
+            vec![
+                hashed("100", "ABP-123-ch.mp4"),
+                folder("50", "collection"),
+                hashed("101", "unselected.mkv"),
+                folder("51", "private"),
+            ],
+        );
+        set_dir(&fx.storage, "50", vec![hashed("102", "MUKD-586.mp4")]);
+        set_dir(&fx.storage, "51", vec![hashed("103", "unrelated.mkv")]);
+        let (status, listing) = admin_call(
+            fx.app.clone(),
+            "GET",
+            &format!("/api/v1/accounts/{account}/directories?parent_id=10&include_files=true"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{listing}");
+        assert_eq!(listing["files"].as_array().unwrap().len(), 2);
+        assert!(!listing.to_string().contains("pickcode-never-expose"));
+        let body = json!({"name":"manual","manual":true,"account_id":account.to_string(),
+            "target_dir_id":"20","target_dir_path":"/Archive","config":{"cleanup_mode":"KEEP"}});
+        let (code, rule) = admin_call(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/organizer/rules",
+            Some(TOKEN),
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(code, 201, "{rule}");
+        assert_eq!(rule["manual"], true);
+        let id = rule["id"].as_str().unwrap();
+        let uri = format!("/api/v1/organizer/rules/{id}");
+        let mut body = body;
+        body["name"] = json!("another");
+        body["config"]["check_minutes"] = json!(10);
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/organizer/rules",
+                Some(TOKEN),
+                Some(body)
+            )
+            .await
+            .0,
+            400
+        );
+        assert_ne!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                &format!("{uri}/plan"),
+                Some(TOKEN),
+                None
+            )
+            .await
+            .0,
+            200
+        );
+        let selection = json!({"account_id":account.to_string(),"rule_hash":rule["rule_hash"],
+            "parent_id":"10","parent_path":"/Inbox","ids":["100","50"]});
+        for (field, value) in [
+            ("ids", json!(["100", "100"])),
+            ("ids", json!(["102"])),
+            ("ids", json!([])),
+            ("rule_hash", json!("stale")),
+            ("account_id", json!(Uuid::now_v7())),
+            ("parent_path", json!("/Changed")),
+            ("parent_id", json!("20")),
+        ] {
+            let mut invalid = selection.clone();
+            invalid[field] = value;
+            assert_ne!(
+                admin_call(
+                    fx.app.clone(),
+                    "POST",
+                    &format!("{uri}/selection"),
+                    Some(TOKEN),
+                    Some(invalid)
+                )
+                .await
+                .0,
+                200
+            );
+        }
+        let (code, plan) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("{uri}/selection"),
+            Some(TOKEN),
+            Some(selection),
+        )
+        .await;
+        assert_eq!(code, 200, "{plan}");
+        assert_eq!(plan["source_path"], "/Inbox");
+        assert_eq!(plan["items"].as_array().unwrap().len(), 2);
+        assert!(!plan.to_string().contains("unselected"));
+        let selected: Vec<_> = plan["execution_supported_item_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(selected.len(), 2, "{plan}");
+        let _provider = provider(
+            &fx,
+            &wire,
+            Fault::None,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        enable_live(&fx, true).await;
+        let execution = start_live(
+            &fx,
+            Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap(),
+            plan["plan_hash"].as_str().unwrap(),
+            selected,
+        )
+        .await;
+        let done = wait_execution(&fx, execution).await;
+        assert_eq!(done.journal.snapshot().status, Status::Completed);
+        assert_eq!(sync_request_ids(&pool, execution).await.len(), 2);
+        {
+            let dirs = fx.storage.dirs.lock().unwrap();
+            assert!(dirs["10"].iter().any(|r| r.id == "101"));
+            assert!(dirs["51"].iter().any(|r| r.id == "103"));
+        }
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

@@ -5,6 +5,7 @@ import {
   DownloadCloud,
   Cloud,
   FolderSync,
+  FolderOpen,
   LayoutDashboard,
   Settings,
 } from "lucide-react";
@@ -31,6 +32,7 @@ export const navGroups = [
     items: [
       { id: "overview", label: "首页", icon: LayoutDashboard },
       { id: "tasks", label: "同步目录", icon: FolderSync },
+      { id: "storage/files", label: "网盘管理", icon: FolderOpen },
       { id: "storage/downloads", label: "云下载", icon: DownloadCloud },
       { id: "storage/organizer", label: "整理归档", icon: Inbox },
     ],
@@ -54,7 +56,7 @@ export const navGroups = [
 export type Destination = (typeof navGroups)[number]["items"][number]["id"];
 
 export function currentDestination(route: ResolvedRoute) {
-  const id = route.nav === "storage" && ["organizer", "downloads"].includes(route.sub)
+  const id = route.nav === "storage" && ["organizer", "downloads", "files"].includes(route.sub)
     ? `storage/${route.sub}`
     : route.nav === "media"
       ? route.sub === "servers" ? "storage" : "media/diagnostics"
@@ -79,7 +81,7 @@ export function resolveRoute(route: {
       };
     case "storage": {
       const sub =
-        route.id === "downloads" || route.id === "drivers" || route.id === "organizer"
+        route.id === "files" || route.id === "downloads" || route.id === "drivers" || route.id === "organizer"
           ? route.id
           : "sources";
       if (sub === "sources") {

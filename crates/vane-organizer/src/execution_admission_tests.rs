@@ -49,6 +49,7 @@ fn fixture(id: Uuid, preview: Uuid) -> (OrganizerPlan, ExecutionJournal) {
             entries,
             vec![],
             Some(crate::PlanBinding {
+                manual_source_path: None,
                 rule_id: Uuid::now_v7().to_string(),
                 rule_hash: "a".repeat(64),
                 account_id: Uuid::now_v7().to_string(),

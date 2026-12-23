@@ -88,6 +88,7 @@ export type OrganizerDraft = {
   auto_trigger_sync: boolean;
 };
 export type OrganizerRule = OrganizerDraft & {
+  manual?: boolean;
   enabled?: boolean;
   retired_at?: string | null;
   id: string;
@@ -115,6 +116,7 @@ export type OrganizerItem = {
   remove_source_dir: boolean;
 };
 export type OrganizerPlan = {
+  source_path?: string | null;
   rule_hash?: string | null;
   superseded_by?: string | null;
   naming_groups?: {source_id: string; source_name: string; status: string; videos: OrganizerEntry[]}[];

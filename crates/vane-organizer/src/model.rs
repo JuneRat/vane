@@ -60,7 +60,23 @@ impl OrganizerRule {
                 "name must be 1..128 bytes without controls",
             ));
         }
-        for id in [&params.source_dir_id, &params.target_dir_id] {
+        let manual = params.source_dir_id.is_empty() && params.source_dir_path.is_empty();
+        if manual
+            && (params.config.check_minutes.is_some()
+                || params.config.auto_execute
+                || params.config.cleanup_mode != CleanupMode::Keep
+                || params.trash_dir_id.is_some()
+                || !params.config.isolated_sources.is_empty()
+                || params.config.isolation_revision.is_some())
+        {
+            return Err(OrganizerError::InvalidRule(
+                "手动策略仅支持保留杂项，不能定时执行或隔离来源",
+            ));
+        }
+        for id in [&params.source_dir_id, &params.target_dir_id]
+            .into_iter()
+            .skip(usize::from(manual))
+        {
             if !canonical_id(id) || id == "0" {
                 return Err(OrganizerError::InvalidRule(
                     "directories must be canonical non-root IDs",
@@ -71,7 +87,10 @@ impl OrganizerRule {
             return Err(OrganizerError::InvalidRule("source and target must differ"));
         }
         params.config = OrganizerEngine::new(params.config)?.config().clone();
-        for path in [&mut params.source_dir_path, &mut params.target_dir_path] {
+        for path in [&mut params.source_dir_path, &mut params.target_dir_path]
+            .into_iter()
+            .skip(usize::from(manual))
+        {
             *path = valid_path(path)?;
         }
         if let Some(folder) = params.config.append_folder.as_deref()
@@ -120,8 +139,53 @@ impl OrganizerRule {
         digest(&self.params)
     }
 
+    pub fn manual(&self) -> bool {
+        self.params.source_dir_id.is_empty()
+    }
+
+    /// Resolve only a manual policy against the actual parent directory.
+    /// The immutable binding retains the fingerprint of the stored policy.
+    pub fn with_source(&self, id: &str, path: &str) -> Result<Self, OrganizerError> {
+        if !self.manual() || id.is_empty() || path.is_empty() {
+            return Err(OrganizerError::InvalidRule(
+                "请选择手动策略和有效的来源目录",
+            ));
+        }
+        let mut params = self.params.clone();
+        params.source_dir_id = id.to_owned();
+        params.source_dir_path = path.to_owned();
+        Self::restore_lifecycle(params, self.enabled, self.retired_at)
+    }
+
+    pub fn manual_binding(&self, id: &str, path: &str) -> Result<PlanBinding, OrganizerError> {
+        let source = self.with_source(id, path)?;
+        let mut binding = source.binding()?;
+        binding.rule_hash = self.fingerprint()?;
+        binding.manual_source_path = Some(source.params.source_dir_path);
+        Ok(binding)
+    }
+
+    pub fn matches_plan(&self, plan: &OrganizerPlan) -> Result<bool, OrganizerError> {
+        let Some(binding) = &plan.snapshot().binding else {
+            return Ok(false);
+        };
+        let expected = match (self.manual(), binding.manual_source_path.as_deref()) {
+            (true, Some(path)) => self.manual_binding(&binding.source_dir_id, path)?,
+            (false, None) => self.binding()?,
+            _ => return Ok(false),
+        };
+        Ok(
+            expected == *binding
+                && (!self.manual() || self.params.config == plan.snapshot().config),
+        )
+    }
+
     pub fn binding(&self) -> Result<PlanBinding, OrganizerError> {
+        if self.manual() {
+            return Err(OrganizerError::InvalidRule("请从网盘管理选择来源后预演"));
+        }
         Ok(PlanBinding {
+            manual_source_path: None,
             rule_id: self.params.id.clone(),
             rule_hash: self.fingerprint()?,
             account_id: self.params.account_id.clone(),
@@ -144,6 +208,8 @@ fn valid_path(path: &str) -> Result<String, OrganizerError> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlanBinding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_source_path: Option<String>,
     pub rule_id: String,
     pub rule_hash: String,
     pub account_id: String,
@@ -218,6 +284,18 @@ impl PlanSnapshot {
                 }))
         {
             return Err(OrganizerError::InvalidSnapshot("invalid plan binding"));
+        }
+        if let Some(path) = self
+            .binding
+            .as_ref()
+            .and_then(|b| b.manual_source_path.as_ref())
+            && (valid_path(path)? != *path
+                || self.config.cleanup_mode != CleanupMode::Keep
+                || self.config.auto_execute
+                || self.config.check_minutes.is_some()
+                || self.entries.is_empty())
+        {
+            return Err(OrganizerError::InvalidSnapshot("invalid manual selection"));
         }
         let mut ids = HashSet::new();
         let mut paths = BTreeMap::new();

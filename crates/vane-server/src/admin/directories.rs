@@ -13,6 +13,8 @@ pub(super) struct BrowseQuery {
     #[serde(default = "root_id")]
     parent_id: String,
     #[serde(default)]
+    include_files: bool,
+    #[serde(default)]
     offset: u64,
     #[serde(default = "page_limit")]
     limit: u64,
@@ -25,7 +27,16 @@ fn page_limit() -> u64 {
 }
 
 #[derive(Serialize)]
+struct BrowserFile {
+    id: String,
+    name: String,
+    size_bytes: String,
+}
+
+#[derive(Serialize)]
 pub(super) struct Page {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<BrowserFile>>,
     current: Directory,
     breadcrumbs: Vec<Directory>,
     directories: Vec<Directory>,
@@ -132,15 +143,28 @@ pub(super) async fn browse(
     {
         return Err(upstream());
     }
+    let mut files = Vec::new();
     let mut directories = Vec::new();
     let mut seen = HashSet::new();
-    for entry in page.entries.into_iter().filter(|entry| entry.is_dir) {
+    for entry in page
+        .entries
+        .into_iter()
+        .filter(|entry| entry.is_dir || q.include_files)
+    {
         if &entry.parent_id != parent
             || &entry.file_id == parent
             || !segment(&entry.name)
             || !seen.insert(entry.file_id.clone())
         {
             return Err(upstream());
+        }
+        if !entry.is_dir {
+            files.push(BrowserFile {
+                id: entry.file_id.as_str().into(),
+                name: entry.name,
+                size_bytes: entry.size_bytes.to_string(),
+            });
+            continue;
         }
         directories.push(Directory {
             id: entry.file_id.as_str().into(),
@@ -149,6 +173,7 @@ pub(super) async fn browse(
         });
     }
     Ok(Json(Page {
+        files: q.include_files.then_some(files),
         current: Directory {
             id: current.id.clone(),
             name: current.name.clone(),

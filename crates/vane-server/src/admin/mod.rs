@@ -388,6 +388,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             axum::routing::put(organizer::set_write),
         )
         .route("/api/v1/organizer/rules/{id}/plan", post(organizer::plan))
+        .route(
+            "/api/v1/organizer/rules/{id}/selection",
+            post(organizer::selection).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
         .route("/api/v1/organizer/runs/{id}", get(organizer::run))
         .route(
             "/api/v1/organizer/runs/{id}/naming",

@@ -51,7 +51,7 @@ impl ExecutionCompletion {
         if journal.snapshot().status != OrganizerExecutionStatus::Completed
             || rule.params() != &snapshot.rule
             || snapshot.execution_id != journal.snapshot().execution_id
-            || plan.snapshot().binding.as_ref() != Some(&rule.binding()?)
+            || !rule.matches_plan(plan)?
         {
             return Err(OrganizerError::InvalidExecution(
                 "completion binding or status mismatch",

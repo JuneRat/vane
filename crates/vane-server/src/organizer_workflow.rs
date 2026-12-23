@@ -161,6 +161,23 @@ impl IsolationCheck {
 
     pub(crate) fn rule(&self, rule: &OrganizerRule) -> WorkflowResult<()> {
         let p = rule.params();
+        if rule.manual() {
+            if self
+                .roots
+                .get(&p.target_dir_id)
+                .is_none_or(|root| root.path != p.target_dir_path)
+            {
+                return Err(WorkflowError::PathChanged);
+            }
+            for record in &self.records {
+                if record.kind == "organizer"
+                    && self.overlap(&p.target_dir_id, &record.source_id)?
+                {
+                    return Err(WorkflowError::Overlap);
+                }
+            }
+            return Ok(());
+        }
         let mut own = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
         own.extend(p.trash_dir_id.as_deref());
         for (i, a) in own.iter().enumerate() {
@@ -184,10 +201,10 @@ impl IsolationCheck {
             return Err(WorkflowError::Overlap);
         }
         for record in &self.records {
-            if record.kind == "organizer" && record.id.to_string() == p.id {
+            if record.kind != "task" && record.id.to_string() == p.id {
                 continue;
             }
-            if record.kind == "task" {
+            if record.kind == "task" || record.kind == "policy" {
                 if self.overlap(&p.source_dir_id, &record.source_id)? {
                     return Err(WorkflowError::Overlap);
                 }
@@ -271,8 +288,33 @@ pub(crate) async fn scan_plan<E: From<WorkflowError>>(
     enhance: impl AsyncFnOnce(OrganizerPlan) -> Result<OrganizerPlan, E>,
 ) -> Result<OrganizerPlan, E> {
     let rule = row.rule().map_err(WorkflowError::from)?;
-    let (plan, roots) = observe(app, row.account_id, &rule).await?;
+    if rule.manual() {
+        return Err(WorkflowError::Invalid("请从网盘管理选择文件后预演").into());
+    }
+    let (plan, roots) = observe(
+        app,
+        row.account_id,
+        &rule,
+        rule.binding().map_err(WorkflowError::from)?,
+        None,
+    )
+    .await?;
     let plan = enhance(plan).await?;
+    roots.recheck(app, &rule).await?;
+    Ok(plan)
+}
+
+pub(crate) async fn selected_plan(
+    app: &App,
+    row: &repo::RuleRow,
+    parent: &str,
+    path: &str,
+    ids: &[String],
+) -> WorkflowResult<OrganizerPlan> {
+    let policy = row.rule()?;
+    let rule = policy.with_source(parent, path)?;
+    let binding = policy.manual_binding(parent, path)?;
+    let (plan, roots) = observe(app, row.account_id, &rule, binding, Some(ids)).await?;
     roots.recheck(app, &rule).await?;
     Ok(plan)
 }
@@ -281,6 +323,8 @@ async fn observe(
     app: &App,
     account: Uuid,
     rule: &OrganizerRule,
+    binding: vane_organizer::PlanBinding,
+    selected: Option<&[String]>,
 ) -> WorkflowResult<(OrganizerPlan, IsolationCheck)> {
     if !rule.runnable() {
         return Err(WorkflowError::Inactive);
@@ -323,11 +367,18 @@ async fn observe(
         .map(|e| e.as_str().to_owned())
         .collect::<Vec<_>>();
     let engine = OrganizerEngine::with_video_extensions(p.config.clone(), &exts)?;
-    let (entries, names, trash_names) =
-        organizer::scan(app, &info, &source, &target, trash.as_ref(), &engine)
-            .await
-            .map_err(WorkflowError::Scan)?;
-    let plan = engine.plan_with_trash(entries, names, trash_names, Some(rule.binding()?))?;
+    let (entries, names, trash_names) = organizer::scan(
+        app,
+        &info,
+        &source,
+        &target,
+        trash.as_ref(),
+        &engine,
+        selected,
+    )
+    .await
+    .map_err(WorkflowError::Scan)?;
+    let plan = engine.plan_with_trash(entries, names, trash_names, Some(binding))?;
     Ok((plan, check))
 }
 

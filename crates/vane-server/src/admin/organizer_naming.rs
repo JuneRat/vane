@@ -283,16 +283,9 @@ pub(super) async fn edit(
             .ok_or_else(|| ApiError::not_found("rule"))?
             .rule()?;
         if !rule.runnable()
-            || rule
-                .binding()
+            || !rule
+                .matches_plan(&plan)
                 .map_err(|_| ApiError::internal("整理规则无法验证"))?
-                .rule_hash
-                != plan
-                    .snapshot()
-                    .binding
-                    .as_ref()
-                    .ok_or_else(|| ApiError::internal("预演绑定缺失"))?
-                    .rule_hash
         {
             return Err(ApiError::conflict("整理规则已变化，请重新扫描预演"));
         }

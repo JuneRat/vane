@@ -116,7 +116,11 @@ impl From<WorkflowError> for ApiError {
 pub(super) struct Draft {
     name: String,
     account_id: Uuid,
+    #[serde(default)]
+    manual: bool,
+    #[serde(default)]
     source_dir_id: String,
+    #[serde(default)]
     source_dir_path: String,
     target_dir_id: String,
     target_dir_path: String,
@@ -164,6 +168,11 @@ fn nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Stri
 
 impl Draft {
     fn rule(self, id: Uuid) -> ApiResult<OrganizerRule> {
+        if self.manual != (self.source_dir_id.is_empty() && self.source_dir_path.is_empty()) {
+            return Err(ApiError::bad_request(
+                "手动策略不绑定收件箱，普通规则必须指定收件箱",
+            ));
+        }
         OrganizerRule::new(OrganizerRuleParams {
             id: id.to_string(),
             name: self.name,
@@ -195,6 +204,7 @@ fn view(row: &repo::RuleRow, recent: Option<&repo::RunSummary>) -> ApiResult<Val
             .format(&time::format_description::well_known::Rfc3339)
             .map_err(|_| ApiError::internal("时间编码失败"))?
     );
+    v["manual"] = json!(rule.manual());
     v["enabled"] = json!(row.enabled);
     v["retired_at"] = json!(
         row.retired_at
@@ -252,6 +262,7 @@ async fn save(app: &App, rule: OrganizerRule, create: bool) -> ApiResult<Value> 
         return Err(ApiError::bad_request("整理规则仅支持 115 账号"));
     }
     let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
+    extra.retain(|id| !id.is_empty());
     extra.extend(p.trash_dir_id.as_deref());
     let check = IsolationCheck::resolve(app, account, &extra, false).await?;
     check.rule(&rule)?;
@@ -440,6 +451,9 @@ pub(super) async fn patch(
             p.config = v;
         }
         let prior = row.rule()?;
+        if prior.manual() != p.source_dir_id.is_empty() {
+            return Err(ApiError::bad_request("不能更改整理策略的来源类型"));
+        }
         if !p.config.isolated_sources.is_empty()
             && (p.account_id != prior.params().account_id
                 || p.source_dir_id != prior.params().source_dir_id)
@@ -528,8 +542,59 @@ pub(super) fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPla
             }
         }
     }
-    json!({"run_id":id,"rule_id":rule,"rule_hash":plan.snapshot().binding.as_ref().map(|b| &b.rule_hash),"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
+    json!({"source_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_source_path.as_deref()),"run_id":id,"rule_id":rule,"rule_hash":plan.snapshot().binding.as_ref().map(|b| &b.rule_hash),"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
         "naming_groups":plan.naming_groups(),"naming_candidates":plan.snapshot().naming_candidates,"naming_issues":plan.snapshot().naming_issues,"ai_fallback_enabled":plan.snapshot().config.ai_fallback_enabled,"superseded_by":null,"execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":enabled})
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Selection {
+    account_id: Uuid,
+    rule_hash: String,
+    parent_id: String,
+    parent_path: String,
+    ids: Vec<String>,
+}
+
+pub(super) async fn selection(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Selection>,
+) -> ApiResult<Json<Value>> {
+    if !(1..=200).contains(&body.ids.len()) {
+        return Err(ApiError::bad_request("每次请选择 1 至 200 项"));
+    }
+    let _permit = organizer_admission(&state.app).await?;
+    locked(&state.app, id, async {
+        let row = repo::get(&state.app.pool, id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("rule"))?;
+        let rule = row.rule()?;
+        if !rule.manual()
+            || row.account_id != body.account_id
+            || !rule.runnable()
+            || rule.fingerprint().map_err(WorkflowError::from)? != body.rule_hash
+        {
+            return Err(ApiError::conflict("整理策略或账号已变化，请刷新后重试"));
+        }
+        let plan = workflow::selected_plan(
+            &state.app,
+            &row,
+            &body.parent_id,
+            &body.parent_path,
+            &body.ids,
+        )
+        .await?;
+        let plan = super::organizer_naming::enhance(&state.app, &plan).await?;
+        let run = repo::save_plan(&state.app.pool, id, &plan).await?;
+        Ok(Json(plan_view(
+            write_enabled(&state.app).await?,
+            run,
+            id,
+            &plan,
+        )))
+    })
+    .await
 }
 
 pub(super) async fn plan(

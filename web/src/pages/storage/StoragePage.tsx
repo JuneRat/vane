@@ -12,6 +12,7 @@ export function StoragePage() {
   const sub = resolved.sub;
 
   if (sub === "downloads") return <DownloadsPage />;
+  if (sub === "files") return <OrganizerPage key="files" browser />;
   if (sub === "organizer") return <OrganizerPage />;
   if (sub === "sources" && resolved.itemId) {
     return <AccountsPage />;

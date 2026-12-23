@@ -55,6 +55,7 @@ export function CommandPalette({
       { id: "nav-tasks", group: "页面导航", label: "同步目录", hint: "入库、事件与 MediaInfo 预热", keywords: "媒体库 同步任务 tasks sync prewarm strm", icon: FolderSync, run: go("tasks") },
       { id: "nav-tasks-new", group: "快捷操作", label: "新建同步目录", hint: "选择网盘目录和本地输出位置", keywords: "new task create", icon: FolderSync, run: go("tasks/new") },
       { id: "nav-accounts", group: "页面导航", label: "网盘账号", hint: "添加账号、更新授权与调整限流", keywords: "storage accounts 115 driver 存储源", icon: Cloud, run: go("storage/sources") },
+      { id: "nav-files", group: "页面导航", label: "网盘管理", hint: "选择文件和文件夹应用整理策略", keywords: "网盘 文件 归档 files", icon: FolderSync, run: go("storage/files") },
       { id: "nav-organizer", group: "页面导航", label: "整理归档", hint: "试跑规则、预演归档、设置 AI 命名", keywords: "整理 归档 规则 AI 命名 organizer", icon: FolderSync, run: go("storage/organizer") },
       { id: "nav-downloads", group: "快捷操作", label: "云下载", hint: "提交下载链接，查看下载进度", keywords: "storage downloads offline magnet 115", icon: DownloadCloud, run: go("storage/downloads") },
       { id: "nav-drivers", group: "快捷操作", label: "配置存储驱动（115 App ID）", hint: "管理驱动级全局凭据与能力", keywords: "storage drivers 115 app id", icon: HardDrive, run: go("storage/drivers") },

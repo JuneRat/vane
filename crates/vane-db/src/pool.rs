@@ -112,6 +112,11 @@ async fn assert_dedicated_target(pool: &PgPool) -> Result<()> {
 }
 
 async fn assert_dedicated_target_conn(conn: &mut sqlx::PgConnection) -> Result<()> {
+    // Only the intact immediately preceding baseline may take this additive upgrade.
+    // A missing final ledger row on an already upgraded DB must still fail closed.
+    if migration_history_matches(conn, true).await? {
+        return Ok(());
+    }
     // Only empty databases may acquire a new migration history.
     let dedicated: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)
@@ -131,6 +136,10 @@ async fn migrations_current(pool: &PgPool) -> Result<bool> {
 }
 
 async fn migrations_current_conn(conn: &mut sqlx::PgConnection) -> Result<bool> {
+    migration_history_matches(conn, false).await
+}
+
+async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool) -> Result<bool> {
     let exists: bool = sqlx::query_scalar(
         "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL
             AND to_regclass('public.recovery_admission') IS NOT NULL
@@ -150,6 +159,24 @@ async fn migrations_current_conn(conn: &mut sqlx::PgConnection) -> Result<bool> 
         .iter()
         .filter(|m| !m.migration_type.is_down_migration())
         .collect();
+    let expected = if previous {
+        if expected.len() != 2
+            || expected[0].version != 2026122302
+            || expected[1].version != 2026122303
+        {
+            return Ok(false);
+        }
+        let original: bool = sqlx::query_scalar(
+            "SELECT count(*)=2 FROM pg_attribute WHERE attrelid=to_regclass('public.organizer_rules')
+             AND attname IN ('source_dir_id','source_dir_path') AND attnotnull AND NOT attisdropped"
+        ).fetch_one(&mut *conn).await?;
+        if !original {
+            return Ok(false);
+        }
+        &expected[..1]
+    } else {
+        &expected[..]
+    };
     Ok(applied.len() == expected.len()
         && expected.iter().all(|m| {
             applied.iter().any(|(v, success, checksum)| {

@@ -61,6 +61,7 @@ fn plan(names: &[&str], steps: Vec<RenameStep>) -> OrganizerPlan {
         entries,
         vec![],
         Some(PlanBinding {
+            manual_source_path: None,
             rule_id: uuid::Uuid::now_v7().to_string(),
             rule_hash: "a".repeat(64),
             account_id: uuid::Uuid::now_v7().to_string(),

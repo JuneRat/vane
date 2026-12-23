@@ -49,6 +49,7 @@ pub struct CompleteScan<R> {
     pages: usize,
     entries: usize,
     ids: HashSet<String>,
+    selection: Option<BTreeSet<String>>,
 }
 
 impl<R: DirectoryReader> CompleteScan<R> {
@@ -58,8 +59,26 @@ impl<R: DirectoryReader> CompleteScan<R> {
             pages: 0,
             entries: 0,
             ids: HashSet::new(),
+            selection: None,
         }
     }
+    /// Restrict recursion to explicitly selected direct children. A missing ID
+    /// invalidates the entire preview instead of silently reducing its scope.
+    pub fn select(&mut self, ids: &[String]) -> Result<(), ObservationError<R::Error>> {
+        let selected: BTreeSet<_> = ids.iter().cloned().collect();
+        if ids.is_empty()
+            || ids.len() > 200
+            || selected.len() != ids.len()
+            || ids
+                .iter()
+                .any(|s| !crate::config::canonical_id(s) || s == "0")
+        {
+            return Err(ObservationError::Incomplete);
+        }
+        self.selection = Some(selected);
+        Ok(())
+    }
+
     pub async fn list(
         &mut self,
         id: &FileId,
@@ -195,8 +214,16 @@ impl<R: DirectoryReader> CompleteScan<R> {
     ) -> Result<Vec<InputEntry>, ObservationError<R::Error>> {
         let mut queue = VecDeque::from([(source.clone(), String::new(), 0usize)]);
         let mut inputs = Vec::new();
+        let mut remaining = self.selection.take();
         while let Some((id, path, depth)) = queue.pop_front() {
             for entry in self.list(&id).await? {
+                if depth == 0
+                    && remaining
+                        .as_mut()
+                        .is_some_and(|s| !s.remove(entry.file_id.as_str()))
+                {
+                    continue;
+                }
                 if entry.file_id == *source
                     || entry.file_id == *target
                     || trash.is_some_and(|t| entry.file_id == *t)
@@ -229,6 +256,9 @@ impl<R: DirectoryReader> CompleteScan<R> {
                         .map_err(|_| ObservationError::Incomplete)?,
                 });
             }
+        }
+        if remaining.is_some_and(|s| !s.is_empty()) {
+            return Err(ObservationError::Incomplete);
         }
         Ok(inputs)
     }
@@ -307,6 +337,14 @@ impl<R: DirectoryReader> CompleteScan<R> {
                 .map(|e| (e.file_id.clone(), ExecutionFact::from_input(e)))
                 .collect(),
         };
+        let selected = b.manual_source_path.as_ref().map(|_| {
+            plan.snapshot()
+                .entries
+                .iter()
+                .filter(|e| e.parent_id == b.source_dir_id)
+                .map(|e| e.file_id.as_str())
+                .collect::<BTreeSet<_>>()
+        });
         let inbox_dirs: BTreeSet<_> = plan
             .snapshot()
             .entries
@@ -354,6 +392,13 @@ impl<R: DirectoryReader> CompleteScan<R> {
             let id = FileId::new(&parent).map_err(|_| ObservationWorldError::BindingChanged)?;
             let rows = self.list(&id).await?;
             for entry in rows {
+                if parent == b.source_dir_id
+                    && selected
+                        .as_ref()
+                        .is_some_and(|s| !s.contains(entry.file_id.as_str()))
+                {
+                    continue;
+                }
                 let (id, f) = observed_execution_fact(entry)?;
                 if id == b.source_dir_id || id == b.target_dir_id || trash_root == Some(id.as_str())
                 {
@@ -492,6 +537,54 @@ mod tests {
         ))
     }
 
+    #[tokio::test]
+    async fn manual_selection_requires_all_direct_children_and_skips_unrelated_subtrees() {
+        let source = FileId::new("10").unwrap();
+        let target = FileId::new("20").unwrap();
+        let make = || {
+            CompleteScan::new(reader(vec![
+                (
+                    "10",
+                    0,
+                    page(
+                        vec![
+                            entry("30", "10", "selected", true),
+                            entry("31", "10", "private", true),
+                        ],
+                        3,
+                        Some(2),
+                    ),
+                ),
+                (
+                    "10",
+                    2,
+                    page(vec![entry("32", "10", "film.mp4", false)], 3, None),
+                ),
+                (
+                    "30",
+                    0,
+                    page(vec![entry("40", "30", "episode.mkv", false)], 1, None),
+                ),
+                ("20", 0, page(vec![], 0, None)),
+            ]))
+        };
+        let mut scan = make();
+        assert!(scan.select(&[]).is_err());
+        assert!(scan.select(&["30".into(), "30".into()]).is_err());
+        scan.select(&["30".into(), "32".into()]).unwrap();
+        let (items, _) = scan.preview(&source, &target).await.unwrap();
+        assert_eq!(
+            items.iter().map(|e| e.file_id.as_str()).collect::<Vec<_>>(),
+            ["30", "32", "40"]
+        );
+        let mut scan = make();
+        scan.select(&["30".into(), "40".into()]).unwrap();
+        assert!(matches!(
+            scan.preview(&source, &target).await,
+            Err(ObservationError::Incomplete)
+        ));
+    }
+
     fn world_plan(nested: bool) -> OrganizerPlan {
         let parent = if nested { "30" } else { "10" };
         let mut inputs = Vec::new();
@@ -527,6 +620,7 @@ mod tests {
                 inputs,
                 vec!["Existing".into()],
                 Some(crate::PlanBinding {
+                    manual_source_path: None,
                     rule_id: uuid::Uuid::now_v7().to_string(),
                     rule_hash: "a".repeat(64),
                     account_id: uuid::Uuid::now_v7().to_string(),
@@ -927,6 +1021,7 @@ mod tests {
                 vec!["Existing".into()],
                 vec!["OldTrash".into()],
                 Some(crate::PlanBinding {
+                    manual_source_path: None,
                     rule_id: uuid::Uuid::now_v7().to_string(),
                     rule_hash: "a".repeat(64),
                     account_id: uuid::Uuid::now_v7().to_string(),
@@ -1094,6 +1189,7 @@ mod tests {
                 inputs,
                 target_names,
                 Some(crate::PlanBinding {
+                    manual_source_path: None,
                     rule_id: uuid::Uuid::now_v7().to_string(),
                     rule_hash: "a".repeat(64),
                     account_id: uuid::Uuid::now_v7().to_string(),
@@ -1193,6 +1289,7 @@ mod tests {
                 inputs,
                 target_names,
                 Some(crate::PlanBinding {
+                    manual_source_path: None,
                     rule_id: uuid::Uuid::now_v7().to_string(),
                     rule_hash: "a".repeat(64),
                     account_id: uuid::Uuid::now_v7().to_string(),

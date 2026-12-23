@@ -495,7 +495,7 @@ test("Daily navigation, account tabs, current routes and Cmd+K palette work clea
   const page = await consolePage(t);
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
   assert.deepEqual(navButtons.map(s => s.replace(/[0-9!]+$/, "")), [
-    "首页", "同步目录", "云下载", "整理归档", "连接管理", "播放与诊断", "文件与记录", "系统设置",
+    "首页", "同步目录", "网盘管理", "云下载", "整理归档", "连接管理", "播放与诊断", "文件与记录", "系统设置",
   ]);
   const nav = page.getByRole("navigation", { name: "主导航" });
   for (const [name, heading] of [["整理归档", "整理归档规则"], ["云下载", "下载账号"]]) {
@@ -4510,4 +4510,65 @@ test("download deletion returns to the previous page when the last record is rem
   await page.getByText("第 1 / 1 页").waitFor();
   assert.equal(deleted,true);
   assert.deepEqual(reads,[1,2,1]);
+});
+
+test("drive browser creates a manual strategy, selects mixed entries across pages and only previews", async t => {
+  const root = {id:"0",name:"",path:"/"};
+  const inbox = {id:"10",name:"下载目录",path:"/下载目录"};
+  const archive = {id:"20",name:"归档目录",path:"/归档目录"};
+  const policy = {...organizerRule,manual:true,name:"电影策略",source_dir_id:"",source_dir_path:"",
+    target_dir_path:archive.path,config:organizerConfig,rule_hash:"b".repeat(64)};
+  let created, selected;
+  const writes=[];
+  const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
+    const url=new URL(req.url());
+    if(url.pathname.endsWith("/organizer/rules")){
+      if(req.method()==="POST"){created=req.postDataJSON();return {status:201,json:policy};}
+      return {json:{rules:created?[policy]:[],write_enabled:false}};
+    }
+    if(url.pathname.endsWith("/directories")){
+      const parent=url.searchParams.get("parent_id");
+      const more=url.searchParams.get("offset")==="100";
+      if(parent==="20")return {json:{current:archive,breadcrumbs:[root,archive],directories:[],next_offset:null}};
+      if(parent==="10")return {json:{current:inbox,breadcrumbs:[root,inbox],
+        directories:more?[]:[{id:"90",name:"影片目录",path:"/下载目录/影片目录"}],
+        files:more?[{id:"9007199254740995",name:"独立电影.mkv",size_bytes:"9999999999"}]:
+          [{id:"102",name:"跳过我.mp4",size_bytes:"100000000"}],next_offset:more?null:"100"}};
+      return {json:{current:root,breadcrumbs:[root],directories:[inbox,archive],files:[],next_offset:null}};
+    }
+    if(url.pathname.endsWith("/selection")){
+      selected=req.postDataJSON();
+      return {json:{...organizerPlan,source_path:inbox.path,rule_hash:policy.rule_hash,cleanup_mode:"KEEP",execution_supported_item_ids:["ready"]}};
+    }
+    if(url.pathname.endsWith("/execute"))writes.push(req.postDataJSON());
+  }});
+  await go(page,"storage/files");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  await button("下载目录").click();
+  await page.getByLabel("选择 影片目录").check();
+  await button("加载更多").click();
+  await page.getByLabel("搜索当前目录").fill("独立");
+  await page.getByLabel("选择 独立电影.mkv").check();
+  await page.getByText("已选 2 / 200 项").waitFor();
+  await button("新增策略").click();
+  const editor=page.getByRole("dialog",{name:"新增整理策略"});
+  assert.equal(await editor.getByText("收件箱目录",{exact:true}).count(),0);
+  assert.equal(await editor.getByRole("switch",{name:/定时检查/}).count(),0);
+  await editor.getByLabel("策略名称").fill("电影策略");
+  await editor.getByLabel("选择归档目标目录").click();
+  await editor.getByRole("button",{name:/归档目录/}).filter({hasText:"归档目录"}).click();
+  await editor.getByRole("button",{name:"选择当前目录"}).click();
+  await button("保存策略").click();
+  await editor.waitFor({state:"hidden"});
+  assert.equal(created.manual,true);
+  assert.equal(created.target_dir_id,"20");
+  assert.equal(created.source_dir_id,"");
+  await page.getByLabel("整理策略",{exact:true}).selectOption("org1");
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await button("应用策略并预演").click();
+  await page.getByRole("region",{name:"预演结果"}).waitFor();
+  assert.deepEqual(selected,{account_id:"acct",rule_hash:policy.rule_hash,parent_id:"10",parent_path:inbox.path,ids:["90","9007199254740995"]});
+  assert.deepEqual(writes,[]);
+  await button("返回网盘选择").click();
+  await page.getByText("已选 2 / 200 项").waitFor();
 });

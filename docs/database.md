@@ -1,10 +1,10 @@
 # 数据库与数据模型
 
-PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[单一基线](#迁移与版本边界)。SQL 默认值与触发器采用内置 `gen_random_uuid()`，应用层有序主键与代次标识使用 Rust `Uuid::now_v7()` 生成。
+PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[嵌入迁移](#迁移与版本边界)。SQL 默认值与触发器采用内置 `gen_random_uuid()`，应用层有序主键与代次标识使用 Rust `Uuid::now_v7()` 生成。
 
 ## 部署与数据库身份
 
-两种 [NAS 模板](deployment.md#单文件-compose) 共用 PostgreSQL 15+、单一基线嵌入迁移及非空异构库保护（`PG_TARGET`：首次初始化要求专用空库，后续检查迁移历史与关键对象）。默认容器入口按 `PUID`/`PGID`（默认 `1000`）降权，并在启动业务前自动执行 `vane migrate`（检查数据库版本 ≥ 15 并应用待执行迁移）；直接运行 `verify-restore`、`prepare-recovery`、`reset-password` 等维护命令不触发自动迁移。外部 PG 的备份与还原由 [pgtools 客户端](deployment.md#停服备份) 通过同一 `VANE_DATABASE_URL` 完成。
+两种 [NAS 模板](deployment.md#单文件-compose) 共用 PostgreSQL 15+、嵌入迁移及非空异构库保护（`PG_TARGET`：首次初始化要求专用空库，后续检查迁移历史与关键对象）。默认容器入口按 `PUID`/`PGID`（默认 `1000`）降权，并在启动业务前自动执行 `vane migrate`（检查数据库版本 ≥ 15 并应用待执行迁移）；直接运行 `verify-restore`、`prepare-recovery`、`reset-password` 等维护命令不触发自动迁移。外部 PG 的备份与还原由 [pgtools 客户端](deployment.md#停服备份) 通过同一 `VANE_DATABASE_URL` 完成。
 
 需要最小权限双角色隔离的加固部署可使用根目录 [docker-compose.yml](../docker-compose.yml)（或手动执行一次 `vane migrate` 配合 `VANE_PG_RUNTIME_PASSWORD` / `VANE_PG_EXISTING_ROLE`，并在业务容器设置 `VANE_SKIP_MIGRATE=1`）：维护身份负责建表与授权，常驻运行角色仅获授 `public` 业务表读写、序列和函数权限，且被撤回 `_sqlx_migrations` 写权限与 `master_key_check` 改删权限。运行角色可新增身份，已有身份行只允许更新授权会话和时间戳。
 
@@ -65,11 +65,13 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 ## 迁移与版本边界
 
-开发版仅使用 [2026122302_current.sql](../crates/vane-db/migrations/2026122302_current.sql)，已合入输出补偿及恢复模式。初始化在会话锁内复查目标。移除任务退役、逐实例解析和节点授权表。全局来源随 application_settings.nas_address 版本一起更新。
+开发版基线使用 [2026122302_current.sql](../crates/vane-db/migrations/2026122302_current.sql)，已合入输出补偿及恢复模式。初始化在会话锁内复查目标。移除任务退役、逐实例解析和节点授权表。全局来源随 application_settings.nas_address 版本一起更新。
 
 `account_115_identities` 以账号为主键，`user_id` 唯一并保留 1–32 位 ASCII 数字原文。扫码先在事务外核验身份，再原子保存凭据和 UID。并发新建按 UID 串行，更新检查原身份和凭据版本，重复提交同一授权会话不重复写入。
 
-2026-12-12 用户明确允许旧 Vane 开发数据不保留。新安装/开发切换使用新空库，旧 schema 自动升级不受支持，迁移器和只读 verify-restore 必须核对嵌入迁移的版本、成功标记和 checksum。不能修改历史期限或状态制造通过，也不能把不完整当前表解释为空库存。
+[2026122303_manual_organizer.sql](../crates/vane-db/migrations/2026122303_manual_organizer.sql) 允许 `organizer_rules.source_dir_id` 和 `source_dir_path` 同时为空，表示手动策略，原有收件箱记录保持不变。预演的 `binding.manual_source_path` 与实际来源 ID 和所选条目共同进入计划摘要，规则摘要仍基于未绑定来源的策略。仅迁移入口可从历史校验匹配且来源双列仍为非空约束的 2026122302 基线执行此升级。升级后的库需要新版本，回退须恢复升级前备份。只读校验仍要求完整当前历史。
+
+2026-12-12 用户明确允许旧 Vane 开发数据不保留。新安装/开发切换使用新空库，更早的 schema 自动升级不受支持，迁移器和只读 verify-restore 必须核对嵌入迁移的版本、成功标记和 checksum。不能修改历史期限或状态制造通过，也不能把不完整当前表解释为空库存。
 
 常驻进程使用受限运行身份，维护身份一次性初始化并授予业务表权限。旧开发实例的具体切换与配置范围见[交付方案](history/prototype-delivery-2026-12-12.md#当前开发基线切换2026-12-12)。该授权不包含网盘源文件、NAS Emby 或非受管文件。
 

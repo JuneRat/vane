@@ -81,7 +81,7 @@ export function OfflineTasks({
     call, active ? "/api/v1/organizer/rules" : null, 0, account.id,
   );
   const destinations = inboxes.data?.rules.filter(rule =>
-    rule.account_id === account.id && rule.enabled !== false && !rule.retired_at
+    !rule.manual && rule.account_id === account.id && rule.enabled !== false && !rule.retired_at
   );
   const polling = active && auto && !!seconds;
   const feed = useDownloadFeed(account, call, polling && !busy);

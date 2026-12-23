@@ -105,7 +105,7 @@ async fn checked_binding(
         .await?
         .ok_or(ExecutionError::BindingChanged)?
         .rule()?;
-    if (require_runnable && !rule.runnable()) || rule.binding()? != *b {
+    if (require_runnable && !rule.runnable()) || !rule.matches_plan(plan)? {
         return Err(ExecutionError::BindingChanged);
     }
     let account = AccountId::from_uuid(
@@ -118,6 +118,10 @@ async fn checked_binding(
     if info.status() != AccountStatus::Active || info.driver_kind() != DriverKind::Open115 {
         return Err(ExecutionError::BindingChanged);
     }
+    let rule = match b.manual_source_path.as_deref() {
+        Some(path) => rule.with_source(&b.source_dir_id, path)?,
+        None => rule,
+    };
     crate::organizer_workflow::check_execution_roots(app, &rule)
         .await
         .map_err(|_| ExecutionError::BindingChanged)?;

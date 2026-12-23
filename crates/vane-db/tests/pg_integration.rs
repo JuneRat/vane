@@ -2278,6 +2278,35 @@ where
 
 #[tokio::test]
 #[ignore]
+async fn manual_policy_upgrade_preserves_previous_baseline_and_rejects_missing_history() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        let baseline = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Borrowed(&vane_db::MIGRATOR.migrations[..1]),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        baseline.run(&pool).await.unwrap();
+        let existing = account(&pool, &key()).await;
+        let id = existing.id();
+        let before = accounts::get(&pool, id).await.unwrap().unwrap();
+        migrate(&pool).await.unwrap();
+        vane_db::verify_schema(&pool).await.unwrap();
+        let after = accounts::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(before.credentials_enc, after.credentials_enc);
+        assert_eq!(before.token_version, after.token_version);
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=2026122303")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(migrate(&pool).await, Err(DbError::NotDedicated)));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn current_baseline_and_schema_rejection_preserve_current_rows() {
     if database_url().is_none() {
         return;

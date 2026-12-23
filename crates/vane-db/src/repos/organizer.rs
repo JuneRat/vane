@@ -10,7 +10,7 @@ use vane_organizer::{enums::OrganizerRunMode, enums::OrganizerRunStatus};
 
 use crate::{DbError, error::Result};
 
-const RULE_COLUMNS: &str = "id, name, account_id, source_dir_id, source_dir_path, target_dir_id, target_dir_path, trash_dir_id, trash_dir_path, config_json, auto_trigger_sync, enabled, retired_at, created_at, updated_at";
+const RULE_COLUMNS: &str = "id, name, account_id, COALESCE(source_dir_id,'') AS source_dir_id, COALESCE(source_dir_path,'') AS source_dir_path, target_dir_id, target_dir_path, trash_dir_id, trash_dir_path, config_json, auto_trigger_sync, enabled, retired_at, created_at, updated_at";
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct RuleRow {
@@ -119,8 +119,8 @@ pub async fn save(conn: &mut PgConnection, rule: &OrganizerRule, create: bool) -
         .bind(id)
         .bind(&p.name)
         .bind(account)
-        .bind(&p.source_dir_id)
-        .bind(&p.source_dir_path)
+        .bind((!rule.manual()).then_some(&p.source_dir_id))
+        .bind((!rule.manual()).then_some(&p.source_dir_path))
         .bind(&p.target_dir_id)
         .bind(&p.target_dir_path)
         .bind(&p.trash_dir_id)
@@ -156,7 +156,7 @@ pub struct RootRecord {
 
 /// Identical registry read before HTTP and under the short root-registry transaction.
 pub async fn roots(conn: &mut PgConnection, account: Uuid) -> Result<Vec<RootRecord>> {
-    let rows=sqlx::query_as::<_,RootRecord>("SELECT 'task' AS kind,id,remote_root_id AS source_id,NULL::text AS target_id,NULL::text AS trash_id FROM sync_tasks WHERE account_id=$1 UNION ALL SELECT 'organizer',id,source_dir_id,target_dir_id,trash_dir_id FROM organizer_rules WHERE account_id=$1 ORDER BY kind,id LIMIT 1025")
+    let rows=sqlx::query_as::<_,RootRecord>("SELECT 'task' AS kind,id,remote_root_id AS source_id,NULL::text AS target_id,NULL::text AS trash_id FROM sync_tasks WHERE account_id=$1 UNION ALL SELECT CASE WHEN source_dir_id IS NULL THEN 'policy' ELSE 'organizer' END,id,COALESCE(source_dir_id,target_dir_id),target_dir_id,trash_dir_id FROM organizer_rules WHERE account_id=$1 ORDER BY kind,id LIMIT 1025")
         .bind(account).fetch_all(conn).await?;
     if rows.len() > 1024 {
         return Err(DbError::invariant("directory registry exceeds work limit"));
@@ -226,14 +226,7 @@ async fn save_plan_inner(
     {
         return Err(DbError::invariant("organizer plan rule mismatch"));
     }
-    if current.binding()?.rule_hash
-        != plan
-            .snapshot()
-            .binding
-            .as_ref()
-            .ok_or_else(|| DbError::invariant("plan binding missing"))?
-            .rule_hash
-    {
+    if !current.matches_plan(plan)? {
         return Err(DbError::invariant("organizer rule changed"));
     }
     if let Some(parent) = parent {

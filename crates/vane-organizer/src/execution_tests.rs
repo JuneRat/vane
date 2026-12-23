@@ -77,6 +77,7 @@ fn fixture_with_auto(
             inputs.clone(),
             vec![],
             Some(PlanBinding {
+                manual_source_path: None,
                 rule_id: uuid::Uuid::now_v7().to_string(),
                 rule_hash: "a".repeat(64),
                 account_id: uuid::Uuid::now_v7().to_string(),
@@ -349,6 +350,7 @@ fn rename_dependencies_vacate_names_first_and_cycles_or_duplicate_transient_name
                 inputs.clone(),
                 vec![],
                 Some(PlanBinding {
+                    manual_source_path: None,
                     rule_id: uuid::Uuid::now_v7().to_string(),
                     rule_hash: "a".repeat(64),
                     account_id: uuid::Uuid::now_v7().to_string(),

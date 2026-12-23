@@ -1,0 +1,143 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronRight, File, Folder, RefreshCw } from "lucide-react";
+import type { Account, DirectoryPage } from "../../api";
+import { Button, ButtonLink } from "../../components/ui/Button";
+import { Card } from "../../components/ui/Card";
+import { Input, Select } from "../../components/ui/FormControls";
+import { confirmAction } from "../../components/ui/ConfirmDialog";
+import { useConsole } from "../../lib/console";
+import { bytes, formatError } from "../../lib/format";
+import { useRoute } from "../../lib/router";
+import type { OrganizerRule } from "./organizer";
+
+type Listing = DirectoryPage & { files: { id: string; name: string; size_bytes: string }[] };
+type Props = {
+  accounts: Account[];
+  rules: OrganizerRule[];
+  busy: boolean;
+  create: (account: string) => void;
+  preview: (rule: OrganizerRule, page: Listing, ids: string[]) => void;
+};
+
+export function DriveBrowser(props: Props) {
+  const route = useRoute();
+  const accounts = props.accounts.filter(a => a.status === "ACTIVE" && (!a.driver_kind || a.driver_kind === "115"));
+  const [choice, choose] = useState(route.query.get("account_id"));
+  const account = accounts.find(a => a.id === choice) ?? accounts[0];
+  return <Card title="网盘管理" flush description="在同一目录勾选文件和文件夹，按策略预演改名与移动。"
+    actions={account && <Select aria-label="管理网盘账号" value={account.id} disabled={props.busy}
+      onChange={e => choose(e.target.value)}>
+      {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+    </Select>}>
+    {account ? <DirectoryContents {...props} account={account} key={account.id + ":" + account.token_version} />
+      : <div className="p-4"><ButtonLink href="#/storage/sources">连接可用的 115 账号</ButtonLink></div>}
+  </Card>;
+}
+
+function DirectoryContents({account, rules, busy, create, preview}: Props & {account: Account}) {
+  const {call} = useConsole();
+  const route = useRoute();
+  const [parent, setParent] = useState("0");
+  const [revision, refresh] = useState(0);
+  const [page, setPage] = useState<Listing>();
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [search, setSearch] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [policy, setPolicy] = useState(route.query.get("policy") ?? "");
+  const choices = rules.filter(r => r.manual && r.account_id === account.id && r.enabled !== false && !r.retired_at);
+  const rule = choices.find(r => r.id === policy);
+  const live = useRef<AbortController | null>(null);
+  const read = useCallback(async (offset: string, before?: Listing) => {
+    live.current?.abort();
+    const controller = live.current = new AbortController();
+    setLoading(true);
+    setError("");
+    try {
+      const query = new URLSearchParams({parent_id:parent, limit:"100", offset, include_files:"true"});
+      const data = await call<Listing>("/api/v1/accounts/" + account.id + "/directories?" + query, "GET", undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      if (data.current.id !== parent || (before && data.current.path !== before.current.path))
+        throw new Error("目录位置已变化，请刷新");
+      const directories = [...(before?.directories ?? []), ...data.directories];
+      const files = [...(before?.files ?? []), ...data.files];
+      if (new Set([...directories, ...files].map(row => row.id)).size !== directories.length + files.length)
+        throw new Error("目录内容已变化，请刷新后重新选择");
+      setPage({...data, directories, files});
+    } catch (e) {
+      if (!controller.signal.aborted) setError(formatError(e));
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [call, account.id, parent]);
+  useEffect(() => {
+    void read("0");
+    return () => live.current?.abort();
+  }, [read, revision]);
+  async function open(id: string) {
+    if (picked.length && !await confirmAction("切换或刷新目录会清空已选项目，是否继续？")) return;
+    setPicked([]); setSearch(""); setPage(undefined);
+    setParent(id); refresh(v => v+1);
+  }
+  const rows = [...(page?.directories ?? []).map(d => ({...d, size_bytes:null})), ...(page?.files ?? [])]
+    .filter(row => row.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const selected = new Set(picked);
+  const all = rows.length > 0 && rows.every(row => selected.has(row.id));
+  const atRoot = parent === "0";
+  function toggle(ids: string[], add: boolean) {
+    const next = new Set(picked);
+    for (const id of ids) { if (add) next.add(id); else next.delete(id); }
+    setPicked([...next]);
+  }
+  return <div className="text-sm">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line p-4">
+      <nav aria-label="网盘路径" className="flex min-w-0 flex-wrap items-center gap-1">
+        {(page?.breadcrumbs ?? []).map((d,i) => <span key={d.id} className="flex min-w-0 items-center gap-1">
+          {i > 0 && <ChevronRight size={14} className="shrink-0 text-muted" />}
+          <button className="py-1 text-accent wrap-anywhere disabled:text-ink" disabled={busy || d.id === parent}
+            onClick={() => void open(d.id)}>{d.id === "0" ? "根目录" : d.name}</button>
+        </span>)}
+        {!page && !atRoot && <Button variant="ghost" size="sm" onClick={() => void open("0")}>返回根目录</Button>}
+      </nav>
+      <div className="flex min-w-0 items-center gap-2">
+        <Input type="search" aria-label="搜索当前目录" placeholder="搜索已加载的文件和文件夹" value={search} onChange={e => setSearch(e.target.value)} />
+        <Button size="icon" variant="secondary" aria-label="刷新网盘目录" disabled={busy || loading} onClick={() => void open(parent)}><RefreshCw size={15}/></Button>
+      </div>
+    </div>
+    <div className="space-y-2 border-b border-line bg-subtle/25 p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-secondary">已选 {picked.length} / 200 项</span>
+        <Button variant="ghost" size="sm" disabled={busy || !picked.length} onClick={() => setPicked([])}>清空选择</Button>
+        <div className="min-w-0 grow">
+          <Select aria-label="整理策略" value={rule?.id ?? ""} disabled={busy} onChange={e => setPolicy(e.target.value)}>
+            <option value="">选择整理策略</option>
+            {choices.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </Select>
+        </div>
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => create(account.id)}>新增策略</Button>
+        <Button size="sm" loading={busy} disabled={!page || loading || !!error || !rule || !picked.length || atRoot}
+          onClick={() => page && rule && preview(rule, page, picked)}>应用策略并预演</Button>
+      </div>
+      {rule && <p className="text-xs text-secondary wrap-anywhere">归档至 {rule.target_dir_path} · {rule.auto_trigger_sync ? "整理后触发入库" : "不触发入库"}</p>}
+      <p className="text-xs text-muted">{atRoot ? "请先进入独立的下载目录。根目录仅供浏览。" : "文件夹会递归整理。单选视频时请同时勾选需要的同级字幕。搜索不会取消已有勾选。"}</p>
+    </div>
+    {error && <p role="alert" className="p-4 text-danger">{error}</p>}
+    {page && !atRoot && <label className="flex items-center gap-3 border-b border-line px-4 py-2 text-xs text-secondary">
+      <Input type="checkbox" checked={all} disabled={busy || !rows.length || (!all && selected.size + rows.filter(r => !selected.has(r.id)).length > 200)}
+        onChange={e => toggle(rows.map(r => r.id), e.target.checked)} />
+      全选当前结果（{rows.length}）
+    </label>}
+    {rows.map(row => <div key={row.id} className="flex min-w-0 items-center gap-3 border-b border-line px-4 py-3 hover:bg-subtle">
+      {!atRoot && <Input type="checkbox" aria-label={"选择 " + row.name} checked={selected.has(row.id)}
+        disabled={busy || (!selected.has(row.id) && picked.length >= 200)} onChange={e => toggle([row.id], e.target.checked)}/>}
+      {row.size_bytes === null
+        ? <><Folder size={17} className="shrink-0 text-accent"/><button className="min-w-0 text-left font-medium text-accent wrap-anywhere" disabled={busy} onClick={() => void open(row.id)}>{row.name}</button></>
+        : <><File size={17} className="shrink-0 text-muted"/><span className="min-w-0 grow wrap-anywhere">{row.name}</span><span className="shrink-0 text-xs text-muted">{bytes(row.size_bytes)}</span></>}
+    </div>)}
+    {loading && <p role="status" className="p-4 text-center text-muted">正在读取目录…</p>}
+    {!loading && !error && !rows.length && <p className="p-4 text-center text-muted">{search ? "已加载内容中没有匹配项" : "目录为空"}</p>}
+    {page?.next_offset && <div className="p-3 text-center">
+      <Button variant="secondary" size="sm" disabled={loading || busy} onClick={() => void read(page.next_offset!, page)}>加载更多</Button>
+    </div>}
+  </div>;
+}

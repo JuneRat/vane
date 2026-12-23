@@ -28,7 +28,7 @@ const sizeChoices = [0, 50, 100, 500, 1024].map((mib) => ({
   bytes: mib * 1024 * 1024, label: mib ? `${mib} MiB` : "不限大小",
 }));
 
-export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
+export function OrganizerEditor({ manual = false, rule, accounts, call, save, onClose }: { manual?: boolean; rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
   const initial: OrganizerDraft = rule ? {
     name: rule.name, account_id: rule.account_id, source_dir_id: rule.source_dir_id, source_dir_path: rule.source_dir_path,
     target_dir_id: rule.target_dir_id, target_dir_path: rule.target_dir_path, trash_dir_id: rule.trash_dir_id, trash_dir_path: rule.trash_dir_path,
@@ -73,11 +73,11 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
     return { ...d, config };
   });
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
-  return <Drawer title={rule ? "编辑收件箱规则" : "新增收件箱规则"} size="lg" onClose={() => void close()}>
+  return <Drawer title={manual ? (rule ? "编辑整理策略" : "新增整理策略") : rule ? "编辑收件箱规则" : "新增收件箱规则"} size="lg" onClose={() => void close()}>
     <form className="space-y-4" onSubmit={async (event) => {
       event.preventDefault(); if (busy || directoryIssue) return; setBusy(true); setError("");
       try {
-        if (!draft.source_dir_id || !draft.source_dir_path) throw new Error("请选择收件箱目录");
+        if (!manual && (!draft.source_dir_id || !draft.source_dir_path)) throw new Error("请选择收件箱目录");
         if (!draft.target_dir_id || !draft.target_dir_path) throw new Error("请选择归档目标目录");
         if (draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" && (!draft.trash_dir_id || !draft.trash_dir_path))
           throw new Error("请选择杂项回收目录");
@@ -90,12 +90,13 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       } catch (e) { setError(e instanceof Error ? e.message : "保存失败"); }
       finally { setBusy(false); }
     }}>
-      <h3 className="text-sm font-semibold text-ink">1 · 选择来源和归档位置</h3>
+      <h3 className="text-sm font-semibold text-ink">1 · {manual ? "选择归档位置" : "选择来源和归档位置"}</h3>
+      {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。保留原目录和杂项，不会定时执行。</p>}
       <FieldGrid>
-        <Field><span>规则名称</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
+        <Field><span>{manual ? "策略名称" : "规则名称"}</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
         <Field><span>115 账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, config: { ...draft.config, append_folder: undefined }, name: named ? draft.name : "", account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
       </FieldGrid>
-      {(["source", "target", ...(draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" ? ["trash"] : [])] as const).map((kind) => {
+      {([...(manual ? [] : ["source"]), "target", ...(draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" ? ["trash"] : [])] as const).map((kind) => {
         const prefix = kind as "source" | "target" | "trash";
         const title = prefix === "source" ? "收件箱目录" : prefix === "target" ? "归档目标目录" : "杂项回收目录";
         return <div key={kind} className="space-y-2">
@@ -124,7 +125,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
               <option value="custom">自定义大小</option>
             </Select>
           </Field>
-          <Field><span>杂项清理方式</span><Select aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}>{Object.entries(cleanupLabels).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}</Select></Field>
+          <Field><span>杂项清理方式</span><Select disabled={manual} aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}>{Object.entries(cleanupLabels).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}</Select></Field>
         </FieldGrid>
         {customSize && <Field><span>最小主视频体积（字节）</span>
           <Input required type="number" onInvalid={event => event.currentTarget.closest("details")?.setAttribute("open", "")} min={0} max={1099511627776} value={draft.config.min_video_bytes}
@@ -191,7 +192,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         </summary>
         {draft.config.layout !== "PRESERVE" && <OrganizerNamingProfile call={call} config={draft.config} onChange={changeConfig} />}
       </details>
-      <Switch label="定时检查收件箱" description="仅使用本地规则，不调用 AI。没有变化时沿用最近计划。" checked={!!draft.config.check_minutes} onChange={v => changeConfig({ check_minutes: v ? 30 : undefined })} />
+      {!manual && <Switch label="定时检查收件箱" description="仅使用本地规则，不调用 AI。没有变化时沿用最近计划。" checked={!!draft.config.check_minutes} onChange={v => changeConfig({ check_minutes: v ? 30 : undefined })} />}
       {draft.config.check_minutes !== undefined && <>
         <Field><span>检查间隔（分钟）</span><Input type="number" required min={5} max={1440} value={draft.config.check_minutes || ""} onChange={e => changeConfig({ check_minutes: Number(e.target.value) })} /></Field>
         {(draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && !draft.config.ai_fallback_enabled
@@ -208,8 +209,8 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       </details>
       {error && <p role="alert" className="text-xs text-danger wrap-anywhere">{error}</p>}
       <div className="sticky bottom-0 space-y-2 rounded-lg border border-line bg-surface p-3">
-      <p className="text-xs text-secondary wrap-anywhere">{draft.source_dir_path || "未选收件箱"} → {draft.target_dir_path || "未选归档目录"} · {draft.config.auto_execute ? "自动归档" : "手动确认"}</p>
-      <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" disabled={!!directoryIssue} loading={busy}>保存规则</Button></div></div>
+      <p className="text-xs text-secondary wrap-anywhere">{manual ? "手动选择" : draft.source_dir_path || "未选收件箱"} → {draft.target_dir_path || "未选归档目录"} · {draft.config.auto_execute ? "自动归档" : "手动确认"}</p>
+      <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" disabled={!!directoryIssue} loading={busy}>{manual ? "保存策略" : "保存规则"}</Button></div></div>
     </form>
   </Drawer>;
 }

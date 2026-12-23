@@ -55,15 +55,18 @@ pub(crate) async fn scan(
     target: &FileId,
     trash: Option<&FileId>,
     engine: &vane_organizer::OrganizerEngine,
+    selected: Option<&[String]>,
 ) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ScanError> {
     if info.status() != AccountStatus::Active {
         return Err(ScanError::Upstream(OrchestrationError::AccountUnavailable(
             info.id(),
         )));
     }
-    vane_organizer::CompleteScan::new(reader(app, info)?)
-        .preview_for_engine(source, target, trash, engine)
-        .await
+    let mut scan = vane_organizer::CompleteScan::new(reader(app, info)?);
+    if let Some(ids) = selected {
+        scan.select(ids)?;
+    }
+    scan.preview_for_engine(source, target, trash, engine).await
 }
 
 pub(crate) struct CompleteScan<'a>(vane_organizer::CompleteScan<P1Reader<'a>>);
