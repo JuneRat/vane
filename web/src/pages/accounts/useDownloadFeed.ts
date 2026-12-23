@@ -19,9 +19,9 @@ export const downloading = (t: OfflineTask) => t.status === "DOWNLOADING" || t.s
 const minute = 60_000;
 
 // Keep a single timer per open workbench. An automatic list tick reads one
-// page, even when the operator has loaded many pages for local search.
+// page, always the one currently displayed.
 function watchDownloads(call: Call, base: string, publish: (state: Feed) => void) {
-  const pages = new Map<number, OfflineTaskPage>();
+  let currentPage = 1;
   const pending = new Set<string>();
   function remember(hash: string) {
     pending.delete(hash);
@@ -29,7 +29,7 @@ function watchDownloads(call: Call, base: string, publish: (state: Feed) => void
     pending.add(hash);
   }
   let state = empty(), enabled = false, disposed = false;
-  let timer: number | undefined, cursor = 0;
+  let timer: number | undefined;
   let listAt = 0, quotaAt = 0, refreshAt = Infinity;
   let list: AbortController | undefined, quota: AbortController | undefined;
   const visible = () => !disposed && document.visibilityState === "visible";
@@ -50,11 +50,7 @@ function watchDownloads(call: Call, base: string, publish: (state: Feed) => void
     timer = window.setTimeout(() => {
       if (!visible()) return;
       const now = Date.now();
-      if (listDue <= now) {
-        const active = [...pages.values()].filter(p => p.tasks.some(downloading));
-        const page = active.length ? active[cursor++ % active.length].page : 1;
-        void readList(page);
-      }
+      if (listDue <= now) void readList();
       if (quotaDue <= now) void readQuota(refreshAt <= now);
       schedule();
     }, Math.max(0, next - Date.now()));
@@ -83,40 +79,34 @@ function watchDownloads(call: Call, base: string, publish: (state: Feed) => void
       }
     }
   }
-  async function readList(page = 1, reset = false) {
+  async function readList(page = currentPage, replace = false) {
     if (!visible()) return;
-    if (list && !reset) return;
+    if (list && !replace) return;
     list?.abort();
     const controller = list = new AbortController();
     update({ list: { ...state.list, loading: true, error: "" } });
     try {
-      const data = await call<OfflineTaskPage>(base + "/offline-tasks?page=" + page, "GET", undefined, controller.signal);
+      const fetchPage = (index: number) =>
+        call<OfflineTaskPage>(base + "/offline-tasks?page=" + index, "GET", undefined, controller.signal);
+      let data = await fetchPage(page);
       if (controller.signal.aborted) return;
+      // A deletion can shrink the list while its last page is open.
+      const last = Math.max(1, Number(data.page_count));
+      if (!data.error && data.page_count !== null && page > last) {
+        data = await fetchPage(last);
+        if (controller.signal.aborted) return;
+      }
       if (data.error) {
         update({ list: { data: state.list.data ?? data, loading: false, error: data.error } });
         return;
       }
-      if (reset) pages.clear();
-      // Inserts at the top can move a row between pages. Prefer the newest observation.
-      const fresh = new Set(data.tasks.map(t => t.info_hash));
-      for (const [index, previous] of pages) {
-        if (index !== page) pages.set(index, { ...previous, tasks: previous.tasks.filter(t => !fresh.has(t.info_hash)) });
-      }
-      pages.set(page, data);
+      currentPage = data.page;
       for (const task of data.tasks) {
         if (downloading(task)) remember(task.info_hash);
         else if (task.status !== "UNKNOWN" && pending.delete(task.info_hash) && task.status === "COMPLETED")
           requestQuotaSoon();
       }
-      if (!data.next_page) for (const key of pages.keys()) if (key > page) pages.delete(key);
-      const rows = new Map<string, OfflineTask>();
-      for (const snapshot of pages.values())
-        for (const task of snapshot.tasks) if (!rows.has(task.info_hash)) rows.set(task.info_hash, task);
-      const tasks = [...rows.values()];
-      const last = [...pages.values()].at(-1)!;
-      update({ downloading: tasks.some(downloading), list: {
-        loading: false, error: "", data: { ...data, tasks, next_page: last.next_page },
-      } });
+      update({ downloading: data.tasks.some(downloading), list: { loading: false, error: "", data } });
     } catch (e) {
       if (!controller.signal.aborted) update({ list: { ...state.list, loading: false, error: formatError(e) } });
     } finally {
@@ -129,7 +119,7 @@ function watchDownloads(call: Call, base: string, publish: (state: Feed) => void
   }
   function refresh() {
     if (!visible()) return;
-    void readList(1, true);
+    void readList(currentPage, true);
     void readQuota(false);
   }
   function visibility() {
@@ -146,11 +136,14 @@ function watchDownloads(call: Call, base: string, publish: (state: Feed) => void
   document.addEventListener("visibilitychange", visibility);
   return {
     enable(auto: boolean) { enabled = auto; schedule(); },
-    reload() {
-      if (!visible()) listAt = 0;
-      return readList(1, true);
+    reload(page = currentPage) {
+      if (!visible()) {
+        currentPage = page;
+        listAt = 0;
+        return;
+      }
+      return readList(page, true);
     },
-    more: () => state.list.data?.next_page && readList(Number(state.list.data.next_page)),
     refreshQuota: () => readQuota(true),
     submitted(results: OfflineAddResult[]) {
       if (results.some(r => r.success)) {
@@ -186,8 +179,7 @@ export function useDownloadFeed(account: Account, call: Call, auto: boolean) {
   useEffect(() => { watcher.current?.enable(auto); }, [active, account.id, call, version, auto]);
   return {
     ...state,
-    reload: () => watcher.current?.reload(),
-    more: () => watcher.current?.more(),
+    reload: (page?: number) => watcher.current?.reload(page),
     refreshQuota: () => watcher.current?.refreshQuota(),
     submitted: (results: OfflineAddResult[]) => watcher.current?.submitted(results),
   };

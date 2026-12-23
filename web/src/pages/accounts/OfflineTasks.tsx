@@ -88,6 +88,26 @@ export function OfflineTasks({
   const query = feed.list;
   const snapshot = query.data;
   const loaded = snapshot?.tasks ?? [];
+  const page = snapshot?.page ?? 1;
+  const pageCount = Math.max(1, Number(snapshot?.page_count ?? 1));
+  const lastPage = Math.min(pageCount, 1_000_000);
+  const pagingDisabled = !active || busy || query.loading;
+  const toolbar = useRef<HTMLDivElement>(null);
+  function goToPage(target: number) {
+    if (pagingDisabled || !Number.isInteger(target) || target < 1 || target > lastPage || target === page) return;
+    setSelected([]);
+    void feed.reload(target);
+    toolbar.current?.scrollIntoView({ block: "nearest" });
+  }
+  const navigation = (
+    <div className="flex items-center gap-2">
+      <Button type="button" variant="secondary" size="sm" disabled={pagingDisabled || page <= 1}
+        onClick={() => goToPage(page - 1)}>上一页</Button>
+      <span className="text-xs tabular-nums text-ink" aria-live="polite">第 {page} / {pageCount} 页</span>
+      <Button type="button" variant="secondary" size="sm" disabled={pagingDisabled || page >= lastPage}
+        onClick={() => goToPage(page + 1)}>下一页</Button>
+    </div>
+  );
   const known = new Map(paths);
   for (const task of syncTasks) known.set(task.remote_root_id, task.remote_root_path);
   for (const rule of destinations ?? []) known.set(rule.source_dir_id, rule.source_dir_path);
@@ -128,7 +148,7 @@ export function OfflineTasks({
     tasks.some((t) => t.info_hash === id),
   );
   const stale = !!(query.error || snapshot?.error),
-    canManage = active && !busy && !stale && !!snapshot?.updated_at;
+    canManage = active && !busy && !query.loading && !stale && !!snapshot?.updated_at;
   const urls = lines(draft),
     fingerprint = JSON.stringify([urls, directory.id]);
   const failed = batch?.results.filter((r) => !r.success) || [];
@@ -177,7 +197,7 @@ export function OfflineTasks({
         setAddOpen(false);
       }
       setSelected([]);
-      await feed.reload();
+      await feed.reload(accepted ? 1 : undefined);
     } catch (e) {
       if (
         e instanceof ApiError &&
@@ -220,7 +240,8 @@ export function OfflineTasks({
         `已删除 ${hashes.length - rejected.length} 项任务记录${rejected.length ? `，${rejected.length} 项未确认删除` : ""}；网盘文件已保留`,
       );
       if (firstError) setError(firstError);
-      await feed.reload();
+      const emptiedLastPage = page === pageCount && page > 1 && hashes.length === loaded.length && !rejected.length;
+      await feed.reload(emptiedLastPage ? page - 1 : page);
     } finally {
       finish();
     }
@@ -238,7 +259,7 @@ export function OfflineTasks({
       await call(`${path}/clear`, "POST", { scope });
       setSelected([]);
       setNotice(`已清理${label}任务记录；网盘文件已保留`);
-      await feed.reload();
+      await feed.reload(1);
     } catch (e) {
       setError(formatError(e));
     } finally {
@@ -312,7 +333,7 @@ export function OfflineTasks({
           </>
         }
       >
-        <div className="space-y-2 border-b border-line px-4 py-3">
+        <div ref={toolbar} className="space-y-2 border-b border-line px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div role="group" aria-label="下载状态" className="flex flex-wrap gap-1">
               {["全部", "下载中", "已完成", "失败"].map(label => (
@@ -327,9 +348,26 @@ export function OfflineTasks({
             </div>
           </div>
           <p className="text-xs text-muted">
-            已加载 {loaded.length} 项 · 匹配 {tasks.length} 项 · 仅筛选已加载记录
+            本页 {loaded.length} 项 · 匹配 {tasks.length} 项 · 分类和搜索仅限本页
             {polling ? ` · 每 ${feed.downloading && !stale ? "30 秒" : "5 分钟"}刷新一页` : " · 自动刷新已暂停"}
           </p>
+          {snapshot?.updated_at && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {navigation}
+              {lastPage > 1 && (
+                <form key={page} className="flex items-center gap-2" onSubmit={event => {
+                  event.preventDefault();
+                  goToPage(Number(new FormData(event.currentTarget).get("page")));
+                }}>
+                  <div className="w-24">
+                    <Input type="number" name="page" inputMode="numeric" aria-label="云下载页码"
+                      min={1} max={lastPage} step={1} required placeholder="页码" disabled={pagingDisabled} />
+                  </div>
+                  <Button type="submit" variant="secondary" size="sm" disabled={pagingDisabled}>跳转</Button>
+                </form>
+              )}
+            </div>
+          )}
         </div>
         {(error || query.error || snapshot?.error) && (
           <p
@@ -361,8 +399,8 @@ export function OfflineTasks({
         ) : !tasks.length ? (
           <EmptyState
             icon={DownloadCloud}
-            title={loaded.length ? "没有匹配的云下载任务" : "当前页没有云下载任务"}
-            description={loaded.length ? "调整分类或搜索条件，也可以继续加载历史任务。" : "点击右上角「添加云下载」提交磁力或 ed2k 链接。"}
+            title={loaded.length ? "本页没有匹配的云下载任务" : "当前页没有云下载任务"}
+            description={loaded.length ? "请切换页码，或调整分类和搜索条件。" : "点击右上角「添加云下载」提交磁力或 ed2k 链接。"}
           />
         ) : (
           <>
@@ -500,13 +538,8 @@ export function OfflineTasks({
             </div>
           </>
         )}
-        {snapshot?.next_page && (
-          <div className="flex justify-center border-t border-line px-4 py-3">
-            <Button variant="secondary" size="sm" disabled={busy || query.loading}
-              onClick={() => { setSelected([]); void feed.more(); }}>
-              加载更多
-            </Button>
-          </div>
+        {tasks.length > 10 && lastPage > 1 && (
+          <div className="flex justify-center border-t border-line px-4 py-3">{navigation}</div>
         )}
       </Card>
 

@@ -4268,7 +4268,7 @@ test("activity logs filter and group playback, search titles and reveal technica
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
 });
 
-test("download filters include loaded pages, resolve a directory once and limit selection to matches", async t => {
+test("download filters persist across pages, resolve a directory once and limit selection to matches", async t => {
   const reads = [], lookups = [];
   const a = offlineTask(1, "电影甲", {status:"PENDING", wp_path_id:"1234567890123456789"});
   const b = offlineTask(2, "电影乙", {status:"COMPLETED", wp_path_id:"0"});
@@ -4295,8 +4295,8 @@ test("download filters include loaded pages, resolve a directory once and limit 
   await filter("已完成");
   assert.equal(await page.getByText("电影甲",{exact:true}).count(),0);
   await filter("失败");
-  await page.getByText("没有匹配的云下载任务").waitFor();
-  await page.getByRole("button",{name:"加载更多"}).click();
+  await page.getByText("本页没有匹配的云下载任务").waitFor();
+  await page.getByRole("button",{name:"下一页"}).click();
   await page.getByText("电影丙",{exact:true}).waitFor();
   assert.deepEqual(lookups,[]);
   await page.getByRole("button",{name:"查询路径"}).click();
@@ -4306,7 +4306,7 @@ test("download filters include loaded pages, resolve a directory once and limit 
   await page.getByLabel("全选本页云下载").check();
   await page.getByText("已选 1 项").waitFor();
   await page.getByLabel("搜索云下载任务").fill("电影");
-  await page.getByText(/已加载 3 项 · 匹配 3 项/).waitFor();
+  await page.getByText(/本页 2 项 · 匹配 2 项/).waitFor();
   assert.equal(await page.getByRole("button",{name:"删除选中记录"}).count(),0);
   assert.deepEqual(reads,[1,2]);
   assert.deepEqual(lookups,["9007199254740997"]);
@@ -4428,4 +4428,86 @@ test("download polling refreshes idle quota at ten minutes and merges accepted s
   await page.getByRole("heading",{name:"近期同步运行",exact:true}).waitFor();
   await page.clock.fastForward(700000);
   assert.equal(requests.length,3);
+});
+
+test("download pagination jumps directly, polls the visible page and recovers from a smaller page count", async t => {
+  const reads = [];
+  let last = 25;
+  let fail = false;
+  const page = await consolePage(t, {clock:true, handle(req) {
+    const url = new URL(req.url());
+    if (!url.pathname.endsWith("/offline-tasks")) return;
+    const n = Number(url.searchParams.get("page"));
+    reads.push(n);
+    if (fail) return {json:offlinePage([],n,{error:"读取测试失败",updated_at:null})};
+    return {json:offlinePage(n > last ? [] : [offlineTask(n, "任务页"+n)], n, {
+      page_count:String(last), count:last===25?"733":"720", next_page:n<last?String(n+1):null,
+    })};
+  }});
+  await page.clock.pauseAt(new Date("2026-12-06T04:00:10Z"));
+  await go(page,"storage/downloads");
+  const button = name => page.getByRole("button",{name,exact:true});
+  const at = n => page.getByText("任务页"+n,{exact:true}).waitFor();
+  await at(1);
+  await page.getByText(/共 733 项/).waitFor();
+  assert.equal(await button("上一页").isDisabled(),true);
+  await page.getByLabel("全选本页云下载").check();
+  const input = page.getByLabel("云下载页码");
+  for (const invalid of ["0","26","1.5"]) {
+    await input.fill(invalid);
+    await button("跳转").click();
+    assert.deepEqual(reads,[1]);
+  }
+  await input.fill("25");
+  await input.press("Enter");
+  await at(25);
+  await page.getByText("第 25 / 25 页").waitFor();
+  assert.equal(await button("下一页").isDisabled(),true);
+  assert.equal(await page.getByLabel("全选本页云下载").isChecked(),false);
+  const polled = page.waitForResponse(r=>r.url().endsWith("/offline-tasks?page=25"));
+  await page.clock.fastForward(31000);
+  await polled;
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(reads,[1,25,25]);
+  last=24;
+  await button("刷新云下载列表").click();
+  await at(24);
+  await page.getByText("第 24 / 24 页").waitFor();
+  await button("上一页").click();
+  await at(23);
+  fail=true;
+  await button("下一页").click();
+  await page.getByText("读取测试失败").waitFor();
+  await at(23);
+  fail=false;
+  await input.fill("2");
+  await button("跳转").click();
+  await at(2);
+  assert.deepEqual(reads,[1,25,25,25,24,23,24,2]);
+});
+
+test("download deletion returns to the previous page when the last record is removed", async t => {
+  const reads = [];
+  let deleted = false;
+  const page = await consolePage(t, {handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname.endsWith("/offline-tasks/"+offlineTask(2).info_hash) && req.method()==="DELETE") {
+      deleted = true;
+      return {status:204};
+    }
+    if (!url.pathname.endsWith("/offline-tasks")) return;
+    const n = Number(url.searchParams.get("page"));
+    reads.push(n);
+    return {json:offlinePage([offlineTask(n,"记录"+n)], n,
+      deleted ? {page_count:"1", count:"30", next_page:null} : {})};
+  }});
+  await go(page,"storage/downloads");
+  await page.getByRole("button",{name:"下一页"}).click();
+  await page.getByText("记录2",{exact:true}).waitFor();
+  await page.getByLabel("全选本页云下载").check();
+  await page.getByRole("button",{name:"删除选中记录"}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByText("第 1 / 1 页").waitFor();
+  assert.equal(deleted,true);
+  assert.deepEqual(reads,[1,2,1]);
 });
