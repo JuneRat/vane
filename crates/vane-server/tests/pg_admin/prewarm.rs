@@ -1336,3 +1336,120 @@ async fn prewarm_backfill_visits_all_batches_once_without_enabling_schedule() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_activity_search_joins_inventory_without_persisting_titles() {
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::prelude::*;
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = app.logs.start_archive(dir.path(), pool.clone()).await;
+        let (task, uri) = setup(&fx)
+            .with_subscriber(tracing_subscriber::registry().with(app.logs.layer()))
+            .await;
+        let up = MockServer::start().await;
+        bind(app, task, &up, "JELLYFIN").await;
+        fake_server(&up, fx.root(), "", Duration::ZERO).await;
+        settings(app, &uri, 5).await;
+        for _ in 0..3 {
+            due(&pool, task).await;
+            worker::step(app, task)
+                .with_subscriber(tracing_subscriber::registry().with(app.logs.layer()))
+                .await
+                .unwrap();
+        }
+        let (code, view) = admin_call(
+            app.clone(),
+            "GET",
+            "/api/v1/logs?category=prewarm&q=A",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert!(
+            view["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["title"] == "A" && row["message"] == "prewarm confirmed"),
+            "{view}"
+        );
+        let (code, view) = admin_call(
+            app.clone(),
+            "GET",
+            "/api/v1/logs?category=library",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert!(
+            view["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["title"] == "A" && row["message"] == "managed video ready"),
+            "{view}"
+        );
+        use tower::ServiceExt;
+        fx.storage.default_download(
+            "https://cdn.example/movie.mkv?signature=link-secret",
+            Some(7200),
+        );
+        let link = std::fs::read_to_string(format!("{}/lib/A.strm", fx.root())).unwrap();
+        let uri = link.trim().parse::<http::Uri>().unwrap();
+        for _ in 0..2 {
+            let req = http::Request::builder()
+                .uri(uri.path())
+                .header("user-agent", "VidHub/private")
+                .extension(axum::extract::ConnectInfo(
+                    "127.0.0.1:12345".parse::<std::net::SocketAddr>().unwrap(),
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let res = app
+                .proxy
+                .p_router()
+                .oneshot(req)
+                .with_subscriber(tracing_subscriber::registry().with(app.logs.layer()))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 302);
+        }
+        assert!(
+            until(
+                || async {
+                    let (_, view) = admin_call(
+                        app.clone(),
+                        "GET",
+                        "/api/v1/logs?category=playback",
+                        Some(TOKEN),
+                        None,
+                    )
+                    .await;
+                    view["items"].as_array().unwrap().iter().any(|r| {
+                        r["title"] == "A"
+                            && r["fields"]["player"] == "VidHub"
+                            && r["fields"]["cache"] == "link_hit"
+                    })
+                },
+                Duration::from_secs(3)
+            )
+            .await
+        );
+        journal.finish().await;
+        let disk = std::fs::read_to_string(dir.path().join("vane-activity-v1.json")).unwrap();
+        assert!(
+            !disk.contains("link-secret")
+                && !disk.contains("private")
+                && !disk.contains("A.mkv")
+                && !disk.contains("pca")
+                && !disk.contains("\"title\"")
+        );
+    })
+    .await;
+}

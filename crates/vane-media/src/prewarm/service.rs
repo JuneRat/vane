@@ -78,11 +78,58 @@ impl From<EnvironmentError> for PrewarmError {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Outcome {
     End,
     Skipped,
     Warmed { more: bool },
     Wait,
+}
+
+// Only inventory UUIDs and fixed labels. Never log paths, media IDs or upstream bodies.
+#[derive(Default)]
+struct Inspection {
+    file: Option<vane_core::ids::MediaFileId>,
+}
+impl Inspection {
+    fn report(
+        &self,
+        task: TaskId,
+        binding: &BoundLibrary,
+        result: Result<Outcome, &PrewarmError>,
+        retry: bool,
+    ) {
+        let server = binding.server().id();
+        let file = self.file.map(|id| id.to_string());
+        match result {
+            Ok(Outcome::Warmed { .. }) => tracing::info!(%task,%server,file,"prewarm confirmed"),
+            Ok(Outcome::Skipped) if file.is_some() => {
+                tracing::info!(%task,%server,file,"prewarm skipped")
+            }
+            Ok(Outcome::Wait) => tracing::info!(%task,%server,file,"prewarm waiting"),
+            Ok(Outcome::End | Outcome::Skipped) => (),
+            Err(error) => {
+                let cause = match error {
+                    PrewarmError::Incomplete => "incomplete",
+                    PrewarmError::Http(_) => "http",
+                    PrewarmError::Protocol => "protocol",
+                    PrewarmError::Storage => "storage",
+                    PrewarmError::Transport => "transport",
+                    PrewarmError::Schedule => "schedule",
+                };
+                let status = if let PrewarmError::Http(code) = error {
+                    Some(*code)
+                } else {
+                    None
+                };
+                if retry {
+                    tracing::warn!(%task,%server,file,cause,status,"prewarm retry");
+                } else {
+                    tracing::warn!(%task,%server,file,cause,status,"prewarm failed");
+                }
+            }
+        }
+    }
 }
 
 pub struct PrewarmService<'a> {
@@ -183,9 +230,11 @@ impl<'a> PrewarmService<'a> {
             return Ok(());
         };
         progress.select_server(binding.server().id().as_uuid())?;
+        let mut inspection = Inspection::default();
         let result = self
-            .inspect_item(&task, &binding, &run, &mut progress)
+            .inspect_item(&task, &binding, &run, &mut progress, &mut inspection)
             .await;
+        let result = result.as_ref().copied();
         let attempt = match result {
             Ok(Outcome::End) => Attempt::End {
                 next_server: self
@@ -199,7 +248,9 @@ impl<'a> PrewarmService<'a> {
             Err(error) => Attempt::Failed(error.failure()),
         };
         let next = progress.advance(policy, attempt, OffsetDateTime::now_utc())?;
-        self.store.save(&run, next, &progress).await?;
+        if self.store.save(&run, next, &progress).await? {
+            inspection.report(task_id, &binding, result, progress.retries() > 0);
+        }
         Ok(())
     }
 
@@ -249,13 +300,18 @@ impl<'a> PrewarmService<'a> {
         if !binding.server().enabled() {
             return Ok(());
         }
+        let mut inspection = Inspection {
+            file: Some(target.file()),
+        };
         match self.environment.resources(task.account_id(), None).await? {
             ResourceState::Inactive => return Ok(()),
             ResourceState::Wait(delay) => {
                 let next = OffsetDateTime::now_utc()
                     .checked_add(time::Duration::seconds(delay.as_secs().clamp(5, 300) as i64))
                     .ok_or(PrewarmError::Protocol)?;
-                self.store.pace(&run, next, WorkMode::Automatic).await?;
+                if self.store.pace(&run, next, WorkMode::Automatic).await? {
+                    inspection.report(task_id, &binding, Ok(Outcome::Wait), false);
+                }
                 return Ok(());
             }
             ResourceState::Ready => {}
@@ -309,6 +365,7 @@ impl<'a> PrewarmService<'a> {
                         item,
                         WorkMode::Automatic,
                         Some(&expected_video),
+                        &mut inspection,
                     )
                     .await
                     .map(Some);
@@ -324,7 +381,14 @@ impl<'a> PrewarmService<'a> {
                     failed: false,
                 }
             };
-            self.store.settle(&run, &target, disposition).await?;
+            let exhausted = matches!(disposition, TargetDisposition::Failed);
+            if self.store.settle(&run, &target, disposition).await? && count < usize::from(limit) {
+                if exhausted {
+                    tracing::warn!(task=%task_id,server=%target.server(),file=%target.file(),"prewarm not found");
+                } else {
+                    tracing::info!(task=%task_id,server=%target.server(),file=%target.file(),"prewarm discovery pending");
+                }
+            }
             Ok(None)
         }
         .await;
@@ -337,10 +401,13 @@ impl<'a> PrewarmService<'a> {
                 } else {
                     TargetDisposition::Finish
                 };
-                self.store.settle(&run, &target, disposition).await?;
+                if self.store.settle(&run, &target, disposition).await? {
+                    inspection.report(task_id, &binding, Ok(outcome), false);
+                }
             }
-            Ok(Some(Outcome::Warmed { more: true } | Outcome::Wait)) => {
-                self.store
+            Ok(Some(outcome @ (Outcome::Warmed { more: true } | Outcome::Wait))) => {
+                if self
+                    .store
                     .settle(
                         &run,
                         &target,
@@ -349,11 +416,18 @@ impl<'a> PrewarmService<'a> {
                             failed: false,
                         },
                     )
-                    .await?;
+                    .await?
+                {
+                    inspection.report(task_id, &binding, Ok(outcome), false);
+                }
             }
             Ok(None) => {}
             Err(error) => {
-                self.store.settle(&run, &target, target.failed()).await?;
+                let disposition = target.failed();
+                let retry = !matches!(disposition, TargetDisposition::Failed);
+                if self.store.settle(&run, &target, disposition).await? {
+                    inspection.report(task_id, &binding, Err(&error), retry);
+                }
                 return Err(error);
             }
         }
@@ -428,6 +502,7 @@ impl<'a> PrewarmService<'a> {
         binding: &BoundLibrary,
         run: &RunSnapshot,
         progress: &mut Progress,
+        inspection: &mut Inspection,
     ) -> Result<Outcome, PrewarmError> {
         let query = VideoQuery::new(binding.library(), progress.offset(), 1)?;
         let permit = self.control.admit(binding.server().id()).await?;
@@ -456,6 +531,7 @@ impl<'a> PrewarmService<'a> {
             item,
             WorkMode::Scheduled,
             None,
+            inspection,
         )
         .await
     }
@@ -470,6 +546,7 @@ impl<'a> PrewarmService<'a> {
         item: Item,
         mode: WorkMode,
         expected: Option<&ManagedVideo>,
+        inspection: &mut Inspection,
     ) -> Result<Outcome, PrewarmError> {
         if !crate::control::valid_library_id(item.id()) {
             return Err(PrewarmError::Protocol);
@@ -511,6 +588,7 @@ impl<'a> PrewarmService<'a> {
             }
             None => ownership,
         };
+        inspection.file = ownership.unique_item();
         let mut candidates = Vec::new();
         for (source, reference) in item.sources().iter().zip(&references) {
             if source.complete() {
@@ -552,6 +630,7 @@ impl<'a> PrewarmService<'a> {
         if mode == WorkMode::Scheduled && !self.store.save(run, deadline, progress).await? {
             return Ok(Outcome::Wait);
         }
+        tracing::info!(task=%task.id(),server=%binding.server().id(),file=inspection.file.map(|id|id.to_string()),"prewarm probing");
         self.control
             .probe(&permit, binding.server(), item.id(), source_id)
             .await?;

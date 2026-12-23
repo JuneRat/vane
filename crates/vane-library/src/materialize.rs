@@ -1599,6 +1599,9 @@ async fn create_new<P: Ports>(
     if reused && aligned {
         commit_remote_meta(ctx, row.id(), None, item).await?;
     }
+    if category == FileCategory::Video && aligned {
+        tracing::info!(task=%ctx.task.id(),file=%row.id(),"managed video ready");
+    }
     Ok(())
 }
 

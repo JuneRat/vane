@@ -90,6 +90,12 @@ pub struct Ownership {
     sources: Vec<Vec<ManagedVideo>>,
 }
 impl Ownership {
+    pub(super) fn unique_item(&self) -> Option<MediaFileId> {
+        match self.item.as_slice() {
+            [video] => Some(video.id()),
+            _ => None,
+        }
+    }
     /// Automatic work must still refer to the exact queued file, including its
     /// version before discovery, rather than any replacement at the same path.
     pub fn require_item(mut self, expected: &ManagedVideo) -> Option<Self> {

@@ -319,6 +319,10 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         }
     };
     let cfg = app.cfg();
+    let journal = app
+        .logs
+        .start_archive(&cfg.data_dir, app.pool.clone())
+        .await;
     tracing::info!(
         proxy = %cfg.proxy_listen,
         resolver = %if cfg.resolver_enabled {
@@ -428,6 +432,7 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
     }
     let aborted = app.shutdown_until(deadline).await;
     tracing::info!(aborted_runs = aborted, "shutdown complete");
+    journal.finish().await;
     ExitCode::SUCCESS
 }
 

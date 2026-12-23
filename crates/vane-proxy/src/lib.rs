@@ -344,20 +344,26 @@ async fn record_response(
         proxy::access_kind(&req)
     };
     let method = access::method_label(req.method());
-    let res = state.diagnostics.observe(listener, kind, req, next).await;
-    let status = match res.status().as_u16() {
-        302 => "302",
-        401 => "401",
-        403 => "403",
-        404 => "404",
-        503 => "503",
-        _ => "other",
-    };
-    vane_core::metrics::proxy(listener, status);
-    if let Some(kind) = kind {
-        access::record(&res, listener, kind, method, started.elapsed());
-    }
-    res
+    let mut activity = diagnostics::Activity::default();
+    activity.player = kind.map(|_| diagnostics::player(req.headers()));
+    diagnostics::ACTIVITY
+        .scope(std::cell::RefCell::new(activity), async move {
+            let res = state.diagnostics.observe(listener, kind, req, next).await;
+            let status = match res.status().as_u16() {
+                302 => "302",
+                401 => "401",
+                403 => "403",
+                404 => "404",
+                503 => "503",
+                _ => "other",
+            };
+            vane_core::metrics::proxy(listener, status);
+            if let Some(kind) = kind {
+                access::record(&res, listener, kind, method, started.elapsed());
+            }
+            res
+        })
+        .await
 }
 
 /// Convenience alias.

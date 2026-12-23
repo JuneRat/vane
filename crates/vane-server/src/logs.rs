@@ -16,6 +16,9 @@ use tracing_subscriber::{Layer, layer::Context};
 use uuid::Uuid;
 use vane_core::node::NodeId;
 
+mod activity;
+mod archive;
+pub use activity::Category;
 mod messages;
 mod playback;
 
@@ -65,8 +68,7 @@ impl Entry {
                 }
                 Kind::Service => {
                     self.target != "vane_proxy::access"
-                        && (self.message == OMITTED
-                            || messages::MESSAGES.contains(&self.message.as_str()))
+                        && (self.message == OMITTED || messages::describe(&self.message).is_some())
                 }
             }
     }
@@ -74,6 +76,10 @@ impl Entry {
 
 #[derive(Serialize)]
 pub struct Item {
+    pub category: Category,
+    pub summary: String,
+    pub title: Option<String>,
+    pub repeats: u32,
     pub node_id: NodeId,
     #[serde(flatten)]
     pub entry: Entry,
@@ -94,6 +100,9 @@ pub struct Source {
 pub struct Query {
     pub level: Option<Level>,
     pub kind: Option<Kind>,
+    pub category: Option<Category>,
+    #[serde(default)]
+    pub grouped: bool,
     pub node_id: Option<NodeId>,
     pub q: Option<String>,
     pub before: Option<Uuid>,
@@ -120,6 +129,9 @@ pub struct Page {
 pub struct LogStore {
     node: NodeId,
     local: Mutex<VecDeque<Entry>>,
+    inventory: std::sync::OnceLock<sqlx::PgPool>,
+    lookup: std::sync::OnceLock<tokio::sync::mpsc::Sender<(Uuid, vane_core::strm::PlayRef)>>,
+    persisted: std::sync::atomic::AtomicBool,
 }
 
 impl LogStore {
@@ -127,6 +139,9 @@ impl LogStore {
         Arc::new(Self {
             node,
             local: Mutex::new(VecDeque::new()),
+            inventory: Default::default(),
+            lookup: Default::default(),
+            persisted: Default::default(),
         })
     }
 
@@ -143,13 +158,31 @@ impl LogStore {
     }
 
     pub fn page(&self, query: &Query) -> Page {
+        self.describe_page(query, &Default::default())
+    }
+
+    fn describe_page(
+        &self,
+        query: &Query,
+        names: &std::collections::HashMap<Uuid, String>,
+    ) -> Page {
         let needle = query.q.as_deref().unwrap_or("").to_lowercase();
+        let cutoff = OffsetDateTime::now_utc() - time::Duration::days(7);
         let matches = |node: &NodeId, entry: &Entry| {
-            query.node_id.as_ref().is_none_or(|n| n == node)
+            entry.at >= cutoff
+                && query.node_id.as_ref().is_none_or(|n| n == node)
                 && query.level.is_none_or(|v| entry.level >= v)
                 && query.kind.is_none_or(|v| entry.kind == v)
-                && query.before.is_none_or(|v| entry.id < v)
+        };
+        let matches_text = |item: &Item| {
+            let entry = &item.entry;
+            query.category.is_none_or(|cat| item.category == cat)
                 && (needle.is_empty()
+                    || item.summary.to_lowercase().contains(&needle)
+                    || item
+                        .title
+                        .as_ref()
+                        .is_some_and(|t| t.to_lowercase().contains(&needle))
                     || entry.message.to_lowercase().contains(&needle)
                     || entry.target.to_lowercase().contains(&needle)
                     || entry
@@ -157,16 +190,18 @@ impl LogStore {
                         .iter()
                         .any(|(k, v)| format!("{k}={v}").to_lowercase().contains(&needle)))
         };
-        let mut items: Vec<_> = self
+        let entries: Vec<_> = self
             .local
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|e| matches(&self.node, e))
-            .map(|e| Item {
-                node_id: self.node.clone(),
-                entry: e.clone(),
-            })
+            .cloned()
+            .collect();
+        let mut items: Vec<_> = entries
+            .into_iter()
+            .map(|entry| Item::describe(self.node.clone(), entry, names))
+            .filter(matches_text)
             .collect();
         let sources = vec![Source {
             node_id: self.node.clone(),
@@ -176,6 +211,10 @@ impl LogStore {
             last_report_at: None,
         }];
         items.sort_unstable_by_key(|item| std::cmp::Reverse(item.entry.id));
+        if query.grouped {
+            activity::group(&mut items);
+        }
+        items.retain(|item| query.before.is_none_or(|v| item.entry.id < v));
         let limit = query.limit.unwrap_or(100).clamp(1, 200);
         let more = items.len() > limit;
         items.truncate(limit);
@@ -187,7 +226,7 @@ impl LogStore {
             },
             items,
             sources,
-            scope: "recent_memory",
+            scope: self.scope(),
         }
     }
 }
@@ -246,7 +285,7 @@ pub fn router_with_authorization(
         if !query.valid() {
             return invalid();
         }
-        Json(state.store.page(&query)).into_response()
+        Json(state.store.inventory_page(&query).await).into_response()
     }
     async fn failures(
         State(state): State<StateData>,
@@ -305,8 +344,13 @@ impl<S: Subscriber> Layer<S> for Capture {
             tracing::Level::DEBUG => Level::Debug,
             tracing::Level::TRACE => Level::Trace,
         };
+        let level = match visitor.fields.get("status").map(String::as_str) {
+            Some("ABORTED_ERROR" | "DELETE_FROZEN" | "FAILED" | "Failed") => level.max(Level::Warn),
+            _ => level,
+        };
+        let id = Uuid::now_v7();
         self.0.push(Entry {
-            id: Uuid::now_v7(),
+            id,
             at: OffsetDateTime::now_utc(),
             level,
             kind: if playback {
@@ -319,6 +363,12 @@ impl<S: Subscriber> Layer<S> for Capture {
             fields: visitor.fields,
             omitted_fields: visitor.omitted,
         });
+        if playback
+            && let Some(sender) = self.0.lookup.get()
+            && let Some(reference) = vane_proxy::diagnostics::activity_reference()
+        {
+            let _ = sender.try_send((id, reference));
+        }
     }
 }
 
@@ -332,6 +382,8 @@ fn valid_target(target: &str) -> bool {
                     | "vane_db"
                     | "vane_drivers"
                     | "vane_proxy"
+                    | "vane_library"
+                    | "vane_media"
                     | "vane_library_adapter"
                     | "vane_server"
             )
@@ -348,6 +400,9 @@ fn known_field(key: &str) -> bool {
             | "server_id"
             | "task"
             | "task_id"
+            | "player"
+            | "cache"
+            | "cause"
             | "trace_id"
             | "account"
             | "run"
@@ -388,6 +443,26 @@ fn safe_field(key: &str, value: &str) -> bool {
         return false;
     }
     match key {
+        "player" => matches!(
+            value,
+            "VidHub"
+                | "Infuse"
+                | "SenPlayer"
+                | "Fileball"
+                | "Jellyfin"
+                | "Emby"
+                | "Lavf"
+                | "VLC"
+                | "unknown"
+        ),
+        "cache" => matches!(
+            value,
+            "link_hit" | "link_recheck_hit" | "link_shared" | "link_miss" | "link_fetch"
+        ),
+        "cause" => matches!(
+            value,
+            "incomplete" | "http" | "protocol" | "storage" | "transport" | "schedule"
+        ),
         "trace_id" => Uuid::parse_str(value).is_ok(),
         "server" | "server_id" | "task" | "task_id" | "account" | "run" | "file" | "entity" => {
             value == "unknown" || Uuid::parse_str(value).is_ok()
@@ -407,6 +482,8 @@ fn safe_field(key: &str, value: &str) -> bool {
                         | "COMPLETED"
                         | "PARTIAL"
                         | "FAILED"
+                        | "ABORTED_ERROR"
+                        | "DELETE_FROZEN"
                         | "CANCELLED"
                         | "PAUSED_COOLDOWN"
                         | "Completed"
@@ -486,7 +563,7 @@ struct SafeVisitor {
 }
 impl SafeVisitor {
     fn value(&mut self, key: &str, value: &str) {
-        if key == "message" && (value == "playback_access" || messages::MESSAGES.contains(&value)) {
+        if key == "message" && (value == "playback_access" || messages::describe(value).is_some()) {
             self.message = Some(value.into());
         } else if safe_field(key, value) && self.fields.len() < 24 {
             self.fields.insert(key.into(), value.into());

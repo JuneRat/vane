@@ -126,6 +126,7 @@ pub(crate) fn record(
         .extensions()
         .get::<crate::diagnostics::TraceId>()
         .map(|id| id.0.as_str());
+    let (player, cache) = crate::diagnostics::activity_labels();
     macro_rules! emit {
         ($level:expr) => {
             tracing::event!(
@@ -137,6 +138,7 @@ pub(crate) fn record(
                 server_id = %server_id,
                 task_id = %task_id,
                 trace_id,
+                player, cache,
                 action = details.action.as_str(),
                 reason = details.reason,
                 status,

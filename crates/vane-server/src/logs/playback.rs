@@ -219,7 +219,7 @@ impl LogStore {
             items: rows,
             summary,
             sources,
-            scope: "recent_memory",
+            scope: self.scope(),
             as_of,
             window_start,
         }

@@ -188,3 +188,61 @@ async fn log_api_requires_live_admin_token_rejects_filters_and_prevents_caching(
         .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[test]
+fn activity_filters_titles_and_groups_only_identical_successes_before_paging() {
+    let logs = store("all");
+    let file = Uuid::now_v7();
+    let names = std::collections::HashMap::from([(file, "星际穿越".to_owned())]);
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(logs.layer()), || {
+        tracing::info!(target:"vane_library::materialize",%file,"managed video ready");
+        tracing::warn!(target:"vane_media::prewarm::service",file=Some(file.to_string()),cause="incomplete","prewarm retry");
+        for elapsed_ms in [100, 150] {
+            tracing::info!(target:"vane_proxy::access",%file,status=302,elapsed_ms,action="redirect",cache="link_hit",player="VidHub","playback_access");
+        }
+        for _ in 0..2 {
+            tracing::warn!(target:"vane_proxy::access",%file,status=500,action="origin",reason="playback_policy","playback_access");
+        }
+    });
+    let mut query = Query {
+        q: Some("星际".into()),
+        grouped: true,
+        ..Query::default()
+    };
+    let page = logs.describe_page(&query, &names);
+    assert_eq!(page.items.len(), 5);
+    assert_eq!(page.items[0].repeats, 1);
+    assert!(
+        page.items[0]
+            .summary
+            .contains("命中播放策略 · 回源失败 · HTTP 500")
+    );
+    assert_eq!(page.items[2].repeats, 2);
+    assert!(page.items[2].summary.contains("直链缓存命中 · 150 ms"));
+    query.category = Some(Category::Prewarm);
+    query.level = Some(Level::Warn);
+    let page = logs.describe_page(&query, &names);
+    assert_eq!(page.items.len(), 1);
+    assert!(page.items[0].summary.contains("仍不完整"));
+    query = Query {
+        grouped: true,
+        limit: Some(3),
+        ..Query::default()
+    };
+    query.before = logs.page(&query).next_before;
+    assert_eq!(logs.page(&query).items.len(), 2);
+    assert_eq!(logs.page(&Query::default()).items.len(), 6);
+    assert!(!safe_field("player", "private"));
+    assert!(!safe_field("cache", "secret"));
+    assert!(!safe_field("cause", "private"));
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(logs.layer()), || {
+        tracing::info!(target:"vane_library_adapter::pipeline",status="ABORTED_ERROR","sync run finished");
+    });
+    let failures = logs.page(&Query {
+        category: Some(Category::Library),
+        level: Some(Level::Warn),
+        ..Query::default()
+    });
+    assert_eq!(failures.items.len(), 1);
+    assert!(failures.items[0].summary.contains("错误中止"));
+}

@@ -155,6 +155,9 @@ async fn redirect_download_head_and_range_emit_one_safe_event_with_actual_scope(
         ),
     ] {
         let mut request = req(method.clone(), uri);
+        request
+            .headers_mut()
+            .insert(header::USER_AGENT, "VidHub/1.0 private-ua".parse().unwrap());
         request.headers_mut().insert(
             header::AUTHORIZATION,
             "Bearer private-authorization".parse().unwrap(),
@@ -177,6 +180,7 @@ async fn redirect_download_head_and_range_emit_one_safe_event_with_actual_scope(
                 &format!("method=\"{method}\""),
                 "action=\"redirect\"",
                 "reason=\"direct_play\"",
+                "player=\"VidHub\"",
                 "status=302",
                 "failure=\"none\"",
                 &format!("server_id={server_id}"),

@@ -93,7 +93,7 @@ export function PlaybackFailuresPage() {
         title={
           <span className="inline-flex items-center gap-1.5">
             近期播放失败诊断
-            <HelpTip text="仅统计内存缓存内的 HTTP 4xx/5xx 请求（服务日志与播放日志共用最近 2000 条）。302 跳转后的 CDN 拒绝或解码失败需客户端日志确认。" />
+            <HelpTip text="仅统计本机保留的 HTTP 4xx/5xx 请求（服务日志与播放日志共用最近 2000 条）。302 跳转后的 CDN 拒绝或解码失败需客户端日志确认。" />
           </span>
         }
         description={

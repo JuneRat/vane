@@ -399,7 +399,7 @@ export type PlaybackFailurePage = {
   items: PlaybackFailure[];
   next_before: string | null;
   sources: LogSource[];
-  scope: "recent_memory";
+  scope: "recent_memory" | "local_archive";
   as_of: string;
   window_start: string;
   summary: {

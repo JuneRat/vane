@@ -2205,7 +2205,7 @@ test("run details link to task conflicts, approvals and global service warnings"
       },
       progress: { total_files: null, issues: [{ code: "MOVE_CONFLICT", path: "Movie.strm", at }], dropped_issues: 0 } }],
     extra: { "/api/v1/logs": { items: [{ id: "1", kind: "service", level: "WARN", at, target: "sync",
-      node_id: "core", message: "同步任务中止", fields: { stage: "scan" }, omitted_fields: 0 }],
+      node_id: "core", summary: "同步任务中止", message: "sync run finished", fields: { stage: "scan" }, omitted_fields: 0 }],
       sources: [], next_before: null, scope: "recent_memory" } },
   });
   await page.getByRole("button", { name: "电影", exact: true }).click();
@@ -3337,7 +3337,7 @@ test("touch and keyboard reveal and dismiss log constraints", async t => {
   const page = await consolePage(t, { hasTouch: true, viewport: { width: 390, height: 844 } });
   await go(page, "activity/logs");
   const help = page.getByRole("button", { name: "说明", exact: true });
-  const tip = page.getByRole("tooltip").filter({ hasText: "内存有界脱敏日志" });
+  const tip = page.getByRole("tooltip").filter({ hasText: "本机最多保留 7 天" });
   await help.tap();
   await tip.waitFor();
   await help.tap();
@@ -4240,4 +4240,30 @@ test("automatic prewarm counters and retry stay separate from manual scans", asy
   await page.getByRole("button",{name:"补齐存量"}).click();
   await page.getByText("存量补热 · 累计已检查 101").waitFor();
   await page.getByText("已补齐 11").waitFor();
+});
+
+test("activity logs filter and group playback, search titles and reveal technical details on mobile", async t => {
+  const page = await consolePage(t, {viewport:{width:390,height:844},handle(req) {
+    const {pathname,searchParams:p}=new URL(req.url());
+    if (pathname !== "/api/v1/logs") return;
+    const row = {id:"1",node_id:"all",at:"2026-12-08T01:00:00Z",kind:"playback",category:"playback",level:"INFO",
+      title:"星际穿越",summary:"VidHub · 直链跳转 · HTTP 302 · 直链缓存命中",repeats:p.get("grouped")==="true"?3:1,
+      target:"vane_proxy::access",message:"playback_access",fields:{status:"302"},omitted_fields:0};
+    if(p.get("category")==="prewarm" && p.get("q")==="星际穿越" && p.get("level")==="WARN"){
+      Object.assign(row,{kind:"service",category:"prewarm",level:"WARN",summary:"探测失败，5 分钟后重试"});
+    }
+    return {json:{items:[row],scope:"local_archive",next_before:null,sources:[]}};
+  }});
+  await go(page,"activity/logs");
+  await page.getByText("× 3").waitFor();
+  await page.getByText("星际穿越").click();
+  await page.getByText("status=302").waitFor();
+  await page.getByLabel("合并重复请求").uncheck();
+  await page.getByText("× 3").waitFor({state:"detached"});
+  await page.getByLabel("日志类型").selectOption("prewarm");
+  await page.getByLabel("仅异常").check();
+  await page.getByLabel("关键词",{exact:true}).fill("星际穿越");
+  await page.getByRole("button",{name:"搜索日志"}).click();
+  await page.getByText(/探测失败，5 分钟后重试/).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
 });

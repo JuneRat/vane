@@ -226,7 +226,34 @@ fn extra_kind(req: &Request, listener: &str) -> Option<&'static str> {
     .find_map(|(p, k)| path.eq_ignore_ascii_case(p).then_some(k))
 }
 
-fn player(headers: &HeaderMap) -> &'static str {
+// Request-local correlation for the admin log. The reference never goes
+// through tracing, serialization or the diagnostic export.
+#[derive(Default)]
+pub(crate) struct Activity {
+    pub player: Option<&'static str>,
+    reference: Option<vane_core::strm::PlayRef>,
+    cache: Option<&'static str>,
+}
+tokio::task_local! {
+    pub(crate) static ACTIVITY: std::cell::RefCell<Activity>;
+}
+pub(crate) fn associate(reference: vane_core::strm::PlayRef) {
+    let _ = ACTIVITY.try_with(|a| a.borrow_mut().reference = Some(reference));
+}
+/// Only used synchronously by the access subscriber for background inventory lookup.
+pub fn activity_reference() -> Option<vane_core::strm::PlayRef> {
+    ACTIVITY
+        .try_with(|a| a.borrow().reference.clone())
+        .ok()
+        .flatten()
+}
+pub(crate) fn activity_labels() -> (Option<&'static str>, Option<&'static str>) {
+    ACTIVITY
+        .try_with(|a| (a.borrow().player, a.borrow().cache))
+        .unwrap_or_default()
+}
+
+pub(crate) fn player(headers: &HeaderMap) -> &'static str {
     let ua = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
@@ -430,13 +457,15 @@ pub enum CacheEvent {
     Fetch,
 }
 pub fn record_cache(event: CacheEvent) {
-    mark(match event {
+    let label = match event {
         CacheEvent::Hit => "link_hit",
         CacheEvent::Miss => "link_miss",
         CacheEvent::Shared => "link_shared",
         CacheEvent::RecheckHit => "link_recheck_hit",
         CacheEvent::Fetch => "link_fetch",
-    });
+    };
+    let _ = ACTIVITY.try_with(|a| a.borrow_mut().cache = Some(label));
+    mark(label);
 }
 
 #[cfg(test)]

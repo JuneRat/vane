@@ -612,6 +612,12 @@ async fn intercept(
         );
     };
     crate::diagnostics::resource(&m.user_id, &m.play_key);
+    crate::diagnostics::associate(vane_core::strm::PlayRef {
+        driver: m.driver,
+        user_id: m.user_id.clone(),
+        play_key: m.play_key.clone(),
+        ext: m.ext.clone(),
+    });
     crate::diagnostics::mark("managed");
     let ua = parts
         .headers

@@ -381,8 +381,21 @@ impl<'a> DurableRefresh<'a> {
         };
         // A storage error leaves the committed sending marker. Recovery settles
         // it as unknown; it cannot turn a possibly accepted POST into a retry.
-        if self.store.settle(&work, outcome).await?
-            && let RefreshOutcome::Accepted(before) = outcome
+        if !self.store.settle(&work, outcome).await? {
+            return Ok(());
+        }
+        match outcome {
+            RefreshOutcome::Accepted(_) => {
+                tracing::info!(task=%work.task(),server=%server.id(),"library refresh requested")
+            }
+            RefreshOutcome::Retry => {
+                tracing::warn!(task=%work.task(),server=%server.id(),"library refresh failed")
+            }
+            RefreshOutcome::Rejected => {
+                tracing::warn!(task=%work.task(),server=%server.id(),"library refresh refused")
+            }
+        }
+        if let RefreshOutcome::Accepted(before) = outcome
             && self
                 .registry
                 .refreshed(work.task(), server.id(), before)

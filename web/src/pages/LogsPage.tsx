@@ -16,6 +16,10 @@ type LogEntry = {
   at: string;
   level: "TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR";
   kind: "service" | "playback";
+  category?: keyof typeof categories;
+  title?: string | null;
+  summary?: string;
+  repeats?: number;
   target: string;
   message: string;
   fields: Record<string, string>;
@@ -25,7 +29,7 @@ type LogEntry = {
 type LogPage = {
   items: LogEntry[];
   next_before: string | null;
-  scope: "recent_memory";
+  scope: "recent_memory" | "local_archive";
   sources: {
     node_id: string;
     local: boolean;
@@ -43,13 +47,13 @@ const tones: Record<LogEntry["level"], Tone> = {
   ERROR: "danger",
 };
 
-const actions: Record<string, string> = {
-  redirect: "302 直链",
-  origin: "普通回源",
-  transcode: "转码回源",
-  resolve: "取链失败",
-  reject: "请求拒绝",
-};
+const categories = {
+  playback: "播放",
+  prewarm: "预热",
+  library: "入库",
+  cloud: "网盘",
+  system: "系统",
+} as const;
 
 export function LogsPage() {
   const { call, seconds } = useConsole();
@@ -68,12 +72,20 @@ export function LogsPage() {
       q: (q.get("q") || "").slice(0, 128),
     };
   });
+  const [grouped, setGrouped] = useState(true);
   const [draft, setDraft] = useState(filters.q);
   const [paused, setPaused] = useState(false);
   const [cursors, setCursors] = useState<string[]>([""]);
   const before = cursors.at(-1) || "";
   const params = new URLSearchParams(
-    Object.entries({ ...filters, before, limit: "100" }).filter(([, v]) => v),
+    Object.entries({
+      ...filters,
+      kind: filters.kind === "service" ? "service" : "",
+      category: filters.kind === "service" ? "" : filters.kind,
+      grouped: String(grouped),
+      before,
+      limit: "100",
+    }).filter(([, v]) => v),
   );
   const query = usePollingQuery<LogPage>(
     call,
@@ -92,13 +104,13 @@ export function LogsPage() {
       title={
         <span className="inline-flex items-center gap-1.5">
           实时服务与播放日志
-          <HelpTip text="内存有界脱敏日志（本机最近 2000 条），重启重置；绝不包含凭据与完整直链。" />
+          <HelpTip text="本机最多保留 7 天、最近 2000 条。片名来自当前托管文件名。相同影片和请求条件下，30 秒内的重复成功请求可合并，显示最近一次耗时。302 仅表示已返回跳转。" />
         </span>
       }
       description={
         query.at
-          ? `最新在前 · 读取于 ${date(query.at)} · 每页最多 100 条`
-          : "查看服务事件、302 直链与回源访问记录"
+          ? `最新在前 · 读取于 ${date(query.at)} · ${query.data?.scope === "local_archive" ? "本地保存 · 最长 7 天" : "当前使用内存"}`
+          : "查看入库、预热、播放和异常记录"
       }
       actions={
         <Button
@@ -113,7 +125,7 @@ export function LogsPage() {
     >
       <div className="space-y-3 border-b border-line px-4 py-3.5">
         <form
-          className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_1.5fr_auto]"
+          className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_2fr_auto]"
           onSubmit={(e) => {
             e.preventDefault();
             change("q", draft.trim());
@@ -126,8 +138,10 @@ export function LogsPage() {
               onChange={(e) => change("kind", e.target.value)}
             >
               <option value="">全部类型</option>
-              <option value="playback">播放访问</option>
-              <option value="service">服务日志</option>
+              {Object.entries(categories).map(([key, label]) => (
+                <option key={key} value={key}>{label}</option>
+              ))}
+              <option value="service">全部服务日志</option>
             </Select>
           </Field>
           <Field>
@@ -149,10 +163,9 @@ export function LogsPage() {
               aria-label="关键词"
               type="search"
               maxLength={128}
-              className="font-mono"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder="如 direct_play、status=302"
+              placeholder="搜索片名、动作或 status=302"
             />
             <Button variant="secondary" size="icon" type="submit" aria-label="搜索日志">
               <Search size={14} />
@@ -165,6 +178,7 @@ export function LogsPage() {
             onClick={() => {
               setFilters({ kind: "", level: "", q: "" });
               setDraft("");
+              setGrouped(true);
               setCursors([""]);
             }}
           >
@@ -172,7 +186,20 @@ export function LogsPage() {
             重置
           </Button>
         </form>
-
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-secondary">
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={["WARN", "ERROR"].includes(filters.level)}
+              onChange={(e) => change("level", e.target.checked ? "WARN" : "")} />
+            仅异常
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input type="checkbox" checked={grouped} onChange={(e) => {
+              setGrouped(e.target.checked);
+              setCursors([""]);
+            }} />
+            合并重复请求
+          </label>
+        </div>
       </div>
 
       {query.error && (
@@ -194,41 +221,41 @@ export function LogsPage() {
       ) : (
         <ol
           aria-label="日志列表"
-          className="divide-y divide-line font-mono text-xs"
+          className="divide-y divide-line text-xs"
         >
           {query.data?.items.map((entry) => (
             <li
               key={entry.node_id + ":" + entry.id}
               className="space-y-1 px-4 py-2.5 transition-colors hover:bg-subtle/45"
             >
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                <time dateTime={entry.at} className="tabular-nums">
-                  {date(entry.at)}
-                </time>
-                <Badge tone={tones[entry.level]}>{entry.level}</Badge>
-                <Badge tone="neutral">
-                  {entry.kind === "playback" ? "播放" : "服务"}
-                </Badge>
-                {entry.fields.action && (
-                  <Badge
-                    tone={entry.fields.action === "redirect" ? "good" : "neutral"}
-                  >
-                    {actions[entry.fields.action] ?? entry.fields.action}
+              <details className="group wrap-anywhere">
+                <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1.5">
+                  <time dateTime={entry.at} className="text-[11px] tabular-nums text-muted">
+                    {date(entry.at)}
+                  </time>
+                  <Badge tone={tones[entry.level]} dot>
+                    {categories[entry.category ?? (entry.kind === "playback" ? "playback" : "system")]}
                   </Badge>
-                )}
-              </div>
-              <p className="font-sans text-[13px] text-ink wrap-anywhere">
-                {entry.message === "service event (unreviewed message omitted)"
-                  ? "服务事件（动态消息已省略）"
-                  : entry.message}
-              </p>
-              <details className="text-[11px] leading-relaxed text-muted wrap-anywhere">
-                <summary className="cursor-pointer py-1 font-sans">日志详情</summary>
+                  {["WARN", "ERROR"].includes(entry.level) && (
+                    <Badge tone={tones[entry.level]}>{entry.level === "ERROR" ? "错误" : "警告"}</Badge>
+                  )}
+                  <span className="min-w-0 basis-full text-[13px] leading-5 text-secondary sm:flex-1">
+                    {(entry.title || entry.kind === "playback") && (
+                      <strong className="mr-2 font-medium text-ink">{entry.title || "未知影片"}</strong>
+                    )}
+                    {entry.summary || entry.message}
+                  </span>
+                  {(entry.repeats ?? 1) > 1 && <Badge tone="neutral">× {entry.repeats}</Badge>}
+                  <span className="ml-auto text-[11px] text-muted group-open:text-ink">日志详情</span>
+                </summary>
+                <div className="mt-2 rounded-lg bg-subtle/50 px-3 py-2 font-mono text-[11px] leading-relaxed text-muted">
+                <p>{entry.level} · {entry.message}</p>
                 <p>{entry.node_id} · {entry.target}</p>
                 {Object.entries(entry.fields).map(([key, value]) => (
                   <p key={key}>{key}={value}</p>
                 ))}
                 {entry.omitted_fields > 0 && <p>另有 {entry.omitted_fields} 个字段已省略</p>}
+                </div>
               </details>
             </li>
           ))}

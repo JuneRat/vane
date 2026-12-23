@@ -129,6 +129,7 @@ async fn handle_p(State(state): State<SharedState>, req: Request) -> Response {
     } else {
         QuotaClass::Background
     };
+    crate::diagnostics::associate(pref.clone());
     crate::diagnostics::mark("resolve");
     let result = state
         .resolver

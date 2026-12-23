@@ -64,7 +64,13 @@
 
 ### 日志与监控
 
-管理端 `GET /api/v1/logs` 可按 `kind=service` 或 `kind=playback`、最低级别筛选。每页默认 100，最多 200，使用 `before` 翻页。日志仅保留近期内存记录。`/metrics` 默认要求管理 Bearer。可按账号核对事件缺口 `vane_event_source_coverage_gap`，按任务核对积压 `vane_event_queue` 和预热状态 `vane_prewarm_state`。
+「实时日志」按播放、预热、入库（含刷库）、网盘、系统分类。可搜索片名、中文动作或 `status=302`，勾选「仅异常」查看警告和错误。点击一行展开技术字段。默认合并 30 秒内同一托管文件、播放器类别、路由与处理结果等字段相同的成功访问，次数按请求统计，耗时取最近一次。取消「合并重复请求」可逐条核对。错误、带诊断追踪 ID 的请求和无法确定托管文件的请求逐条显示。
+
+片名从当前托管视频文件名读取，不是刮削标题。播放的文件匹配在后台进行，暂未匹配、多条记录、文件已清理或名称不宜展示时可能显示「未知影片」。预热确认表示服务器已返回完整的时长和音视频轨。302 仅表示已发出重定向。日志采集受进程日志级别影响，日常查看请保留 INFO。
+
+本机服务和播放日志合计最多 2000 条、最长 7 天，先达到的限制生效。每分钟有变化时及正常退出时写入数据目录的 `vane-activity-v1.json`，异常退出可能丢失最近一分钟。文件只存经过筛选的事件和内部标识，不保存片名、完整路径、凭据、直链或详细诊断。存档不可用时降级到内存，不覆盖无法识别的文件。播放失败页使用同一批记录。
+
+管理端 `GET /api/v1/logs` 支持原有 `kind=service|playback`、`level`、`node_id` 和 `before`，新增 `category=playback|prewarm|library|cloud|system`、`grouped=true`（接口默认逐条）。`q` 同时检索片名、摘要和技术字段。返回行增加 `category`、`summary`、`title` 和 `repeats`。每页默认 100，最多 200。`/metrics` 默认要求管理 Bearer。可按账号核对事件缺口 `vane_event_source_coverage_gap`，按任务核对积压 `vane_event_queue` 和预热状态 `vane_prewarm_state`。
 
 #### 播放诊断与链路追踪
 
