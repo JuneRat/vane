@@ -768,6 +768,70 @@ async fn playback_info_passes_through_and_seeds_the_mapping_cache() {
 }
 
 #[tokio::test]
+async fn emby_and_jellyfin_share_one_strm_by_host_or_by_port() {
+    let emby = MockServer::start().await;
+    let jellyfin = MockServer::start().await;
+    mount_common(&emby).await;
+    mount_policy(&jellyfin).await;
+    let item = oracle_json("/media/movies/Movie.strm", MANAGED);
+    Mock::given(path("/Items/42"))
+        .and(header(
+            "Authorization",
+            format!("MediaBrowser Token=\"{GOOD}\""),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&item["Items"][0]))
+        .mount(&jellyfin)
+        .await;
+    Mock::given(path("/Videos/42/master.m3u8"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("#EXTM3U\n#Jellyfin\n"))
+        .mount(&jellyfin)
+        .await;
+
+    for by_port in [false, true] {
+        let (_, _, mut servers) = two_servers(&emby.uri(), &jellyfin.uri());
+        servers[1].kind = vane_media::ServerKind::Jellyfin;
+        for (server, port) in servers.iter_mut().zip([8097, 8098]) {
+            if by_port {
+                server.route_host = None;
+                server.listen_port = Some(port);
+            }
+        }
+        let resolver = Arc::new(RecordingResolver::new());
+        resolver.link("key1", "https://cdn.example/key1.mkv");
+        let state = state(config(), servers, resolver.clone());
+        for (host, port, prefix, playlist) in [
+            ("a.media", 8097, "/emby", "#EXTM3U\n"),
+            ("b.media", 8098, "", "#EXTM3U\n#Jellyfin\n"),
+        ] {
+            let app = state.proxy_router(if by_port { port } else { 8097 });
+            let request = |suffix: &str| {
+                let mut req = stream(&format!("{prefix}/Videos/42/{suffix}"), Some(GOOD), "UA");
+                let host = if by_port { "127.0.0.1" } else { host };
+                req.headers_mut()
+                    .insert(header::HOST, host.parse().unwrap());
+                req
+            };
+            let play = app
+                .clone()
+                .oneshot(request("stream?Static=true"))
+                .await
+                .unwrap();
+            assert_eq!(play.status(), StatusCode::FOUND);
+            assert_eq!(
+                play.headers()[header::LOCATION],
+                "https://cdn.example/key1.mkv"
+            );
+            let hls = app.oneshot(request("master.m3u8")).await.unwrap();
+            assert_eq!(hls.status(), StatusCode::OK);
+            assert_eq!(body(hls).await, playlist);
+        }
+        assert_eq!(resolver.calls().await.len(), 2);
+    }
+    assert_eq!(hits(&emby, "/emby/Items").await, 2);
+    assert_eq!(hits(&jellyfin, "/Items/42").await, 2);
+}
+
+#[tokio::test]
 async fn multi_instance_isolation_same_item_id_resolves_per_server() {
     let up_a = MockServer::start().await;
     let up_b = MockServer::start().await;

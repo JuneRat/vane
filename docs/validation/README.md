@@ -5,7 +5,7 @@
 | 范围 | 证据 |
 | --- | --- |
 | 部署 | [Beta 7 预发布](nas-postgres.md#beta-7-预发布) · [Beta 5 预发布](nas-postgres.md#beta-5-预发布) · [Beta 4 与 511237a](nas-postgres.md) · [通知与发布](release-notification-2026-12-17.md) · [ba808dd](nas-candidate-ba808dd.md) · [旧单镜像](nas-single-image.md) · [Beta 1](#nas-beta-1) |
-| 版本与迁移 | [2026-12-23 UID 基线](#uid-基线与受管-strm) · [2026-12-12 新基线](current-architecture-migration-2026-12-12.md) · [本地镜像切换](local-image-switch-2026-12-11.md) · [固定候选](mainline-candidate-2026-12-11.md)（[数据](mainline-candidate-2026-12-11.json)） · [真实入库与播放](mainline-e2e-2026-12-11.md) · [早期交付](redesign-delivery.md) |
+| 版本与迁移 | [家庭版隔离回归](#家庭版隔离回归) · [2026-12-23 UID 基线](#uid-基线与受管-strm) · [2026-12-12 新基线](current-architecture-migration-2026-12-12.md) · [本地镜像切换](local-image-switch-2026-12-11.md) · [固定候选](mainline-candidate-2026-12-11.md)（[数据](mainline-candidate-2026-12-11.json)） · [真实入库与播放](mainline-e2e-2026-12-11.md) · [早期交付](redesign-delivery.md) |
 | 真实环境 | [人工反馈](manual-acceptance.md) · [客户端记录与模板](client-acceptance.md) · [媒体发现](media-discovery-prewarm-2026-12-12.md) · [节点隔离与重启](proxy-node-restart-2026-12-12.md) |
 | 115 | [接口事实](../api/115.md) · [事件](../api/115-events.md) · [受控缺失样本](open115-missing-controlled-2026-12-10.json) · [接续证明](open115-missing-controlled-2026-12-10-proof.json) |
 | 媒体协议 | [Emby 与双端预热](../api/emby.md) · [Jellyfin](../api/jellyfin.md) |
@@ -53,6 +53,22 @@ Docker Hub 获取构建组件及基础镜像元数据超时。隔离演练使用
 - [控制台测试](../../web/tests/console.test.mjs) 覆盖扫码授权后返回首页、无媒体服务器的四步向导、目录自检、来源网段提示、显式发起扫描、附属文件预设、结果计数与重试。类型检查、静态检查、构建和全量 126 项测试通过，补充计数断言后定向复验通过。核对了 390 像素宽度的首页和运行详情。
 - [真实后端浏览器测试](../../web/tests/real-backend.e2e.mjs) 在已有模拟媒体实例的情况下，先验证任务无绑定并完成扫描，再绑定、试播和解绑。网盘、Emby 与 CDN 使用本地模拟。内置代理 80 项测试通过，覆盖 Emby 与 Jellyfin 协议、权限和取源校验。
 - 未接触目标 NAS 或实际网盘。真实扫码、双端实际收录、直连及 Caddy 反代下的拖动、字幕、转码与权限拒绝仍待按[客户端验收模板](client-acceptance.md#完整验收模板)核验。
+
+## 家庭版隔离回归
+
+2026-12-23，基于 `c0081ee`，macOS arm64、OrbStack、隔离 PostgreSQL 18.7、Playwright Chromium。网盘、媒体服务器和 CDN 均使用本地模拟。
+
+| 检查 | 复测结果 |
+| --- | --- |
+| [停用、删除与空库重装](../../crates/vane-server/tests/browser_e2e.rs) | 不填路径映射。停用、删除任务后原 STRM 内容和修改时间不变。保留媒体目录和解析地址，换用空库与全新数据目录，模拟同 UID 再次扫码并重配 Emby，未重建同步任务。三个阶段分别更换请求 UA，内部解析和代理均返回直达模拟 CDN 的 302 |
+| [双端路由](../../crates/vane-proxy/tests/proxy.rs) | 同一代理同时接入 Emby 和 Jellyfin，分别使用双域名单端口、无域名双端口。两端直放同一 STRM，HLS 播放列表来自各自上游。另测条目不可见、用户禁用、播放与下载权限独立判定 |
+| [可信来源](../../crates/vane-proxy/tests/p_route.rs)与[账号撤权](../../crates/vane-server/tests/resolver.rs) | 两个内部解析入口按直连来源重新校验，转发头不能代替可信来源。账号停用后迟到的取链结果不能交给客户端 |
+| [旧接口](../../crates/vane-server/tests/pg_admin/sessions.rs)与[同目录重建](../../crates/vane-server/tests/pg_admin/library.rs) | 管理员会话访问节点授权和旧代理快照、取链、日志、用量接口均为 404。删除后新任务接管同一目录，原 STRM 内容与修改时间不变 |
+| [部署](../../deploy/tests/test_nas.py)与[文件密钥恢复](../../crates/vane-server/tests/backup_drill.rs) | 标准 Dockerfile 构建 Linux arm64 镜像并核对 revision。独立 Compose 项目验证内置库、外接库、受限角色与卷重建。使用自动生成的文件密钥恢复账号、全局设置和业务记录，核对清理证据与宽限期。另在隔离库运行[快照恢复](../../crates/vane-server/tests/pg_restore_snapshot.rs)和[角色演练](../../crates/vane-server/tests/pg_runtime_role.rs) |
+
+格式、Clippy、Rust 默认测试 681 项、Web 类型检查、静态检查、构建和 126 项前端测试通过，`web/dist` 无差异。部署测试 104 项通过，无跳过。数据库首轮与镜像编译并行，管理端 283/285 通过。超预算冻结和外来文件保护两项在 15 秒等待结束时仍为 `Running`，串行复测均通过。构建结束后用 6 个线程重跑管理端，285/285 通过。未调整测试时限或生产逻辑。工作区默认忽略的 431 项分批回归通过，角色、恢复和备份用例均提供了专用环境。
+
+未连接目标 NAS，未实际扫码、发布或验证真实客户端。直连和 Caddy 反代下的收录、拖动、字幕、转码与权限拒绝仍待[实机验收](client-acceptance.md#完整验收模板)。
 
 ## 恢复演练
 

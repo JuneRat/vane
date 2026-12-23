@@ -491,21 +491,30 @@ async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_se
             .0,
             404
         );
-        assert_eq!(
-            call(
-                &fx.app,
-                "GET",
-                "/internal/v1/proxy/snapshot",
-                Some(&cookie),
-                None,
-                None,
-                None,
-                None
-            )
-            .await
-            .0,
-            404
-        );
+        for (method, path) in [
+            ("GET", "/api/v1/proxy-grants"),
+            ("GET", "/internal/v1/proxy/snapshot"),
+            ("POST", "/internal/v1/proxy/resolve"),
+            ("POST", "/internal/v1/proxy/logs"),
+            ("POST", "/internal/v1/proxy/usage"),
+        ] {
+            assert_eq!(
+                call(
+                    &fx.app,
+                    method,
+                    path,
+                    Some(&cookie),
+                    Some(&csrf),
+                    Some(ORIGIN),
+                    None,
+                    None
+                )
+                .await
+                .0,
+                404,
+                "{method} {path}"
+            );
+        }
         assert!(fx._wire.received_requests().await.unwrap().is_empty());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

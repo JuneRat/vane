@@ -43,26 +43,44 @@ async fn browser_real_backend_flows() {
     vane_db::pool::assert_server_capabilities(&admin)
         .await
         .expect("browser E2E requires PostgreSQL 18");
-    let name = format!("vane_browser_{}", uuid::Uuid::now_v7().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
-        .execute(&admin)
+    // Keep the STRM and its listener address across two independent installations.
+    let media = tempfile::tempdir().unwrap();
+    std::fs::write(
+        media.path().join("UNMANAGED.txt"),
+        b"keep this foreign file",
+    )
+    .unwrap();
+    let resolver = TcpListener::bind("127.0.0.1:0")
         .await
-        .expect("browser E2E PostgreSQL role requires CREATEDB");
-    let mut isolated_url = admin.connect_options().to_url_lossy();
-    isolated_url.set_path(&format!("/{name}"));
-    let outcome = tokio::spawn(run_database(isolated_url.to_string())).await;
-    // The generated name is entirely test-owned; teardown also runs on panic.
-    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
-        .execute(&admin)
-        .await
-        .expect("cannot remove the owned browser E2E database");
-    admin.close().await;
-    if let Err(error) = outcome {
-        if error.is_panic() {
-            std::panic::resume_unwind(error.into_panic());
+        .unwrap()
+        .into_std()
+        .unwrap();
+    for reinstall in [false, true] {
+        let name = format!("vane_browser_{}", uuid::Uuid::now_v7().simple());
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&admin)
+            .await
+            .expect("browser E2E PostgreSQL role requires CREATEDB");
+        let mut isolated_url = admin.connect_options().to_url_lossy();
+        isolated_url.set_path(&format!("/{name}"));
+        let outcome = AssertUnwindSafe(run_database(
+            isolated_url.to_string(),
+            media.path(),
+            TcpListener::from_std(resolver.try_clone().unwrap()).unwrap(),
+            reinstall,
+        ))
+        .catch_unwind()
+        .await;
+        // The generated name is entirely test-owned; teardown also runs on panic.
+        sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+            .execute(&admin)
+            .await
+            .expect("cannot remove the owned browser E2E database");
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
         }
-        panic!("browser E2E task was cancelled");
     }
+    admin.close().await;
 }
 
 /// Abort on unwind, and explicitly join before closing App/database pools.
@@ -96,16 +114,17 @@ impl Drop for Listeners {
     }
 }
 
-async fn run_database(url: String) {
+async fn run_database(
+    url: String,
+    media_root: &Path,
+    resolver_listener: TcpListener,
+    reinstall: bool,
+) {
     let root = tempfile::tempdir().unwrap();
-    let media_root = root.path().join("media");
-    std::fs::create_dir(&media_root).unwrap();
-    std::fs::write(media_root.join("UNMANAGED.txt"), b"keep this foreign file").unwrap();
 
     // Bind before bootstrap: these endpoints are the startup fallback too.
     let admin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let resolver_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let admin_addr = admin_listener.local_addr().unwrap();
     let proxy_addr = proxy_listener.local_addr().unwrap();
     let resolver_addr = resolver_listener.local_addr().unwrap();
@@ -183,11 +202,18 @@ async fn run_database(url: String) {
                 "name": SERVER_NAME, "upstream_url": emby.uri(),
                 "server_kind": "EMBY", "api_key": "server-fixture-key",
                 "listen_port": proxy_addr.port(), "route_host": null,
-                "path_prefix_map": [{"container": "/media", "host": media_root}]
+                "path_prefix_map": []
             }),
             201,
         )
         .await;
+        let file = media_root.join("BrowserMovie.strm");
+        if reinstall {
+            let old = std::fs::read_to_string(&file).unwrap();
+            assert!(old == format!("{internal_base}/p/115/42/browserkey1.mkv"));
+            verify_playback(&client, proxy_addr, &old, &cdn_url, "reinstalled").await;
+            return;
+        }
         let result_path = root.path().join("result.json");
         let fixture_path = root.path().join("fixture.json");
         std::fs::write(
@@ -205,8 +231,30 @@ async fn run_database(url: String) {
         run_browser(&fixture_path).await;
         let result: BrowserResult =
             serde_json::from_slice(&std::fs::read(result_path).unwrap()).unwrap();
-        verify_persistence(&app, &result, &media_root, &internal_base).await;
+        verify_persistence(&app, &result, media_root, &internal_base).await;
         verify_external_calls(&storage, &emby, &cdn).await;
+        let task_url = format!("{admin_url}/api/v1/sync-tasks/{}", result.task_id);
+        let original = std::fs::read_to_string(&file).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        for (stage, mutation, expected) in [
+            (
+                "disabled",
+                client.patch(&task_url).json(&json!({"enabled":false})),
+                200,
+            ),
+            ("deleted", client.delete(&task_url), 204),
+        ] {
+            let status = mutation
+                .bearer_auth(ADMIN_TOKEN)
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(status.as_u16(), expected, "{stage}");
+            assert!(std::fs::read_to_string(&file).unwrap() == original);
+            assert_eq!(file.metadata().unwrap().modified().unwrap(), modified);
+            verify_playback(&client, proxy_addr, &original, &cdn_url, stage).await;
+        }
     })
     .catch_unwind()
     .await;
@@ -223,6 +271,37 @@ async fn run_database(url: String) {
     app.shutdown(Duration::from_secs(5)).await;
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
+    }
+}
+
+async fn verify_playback(
+    client: &Client,
+    proxy_addr: SocketAddr,
+    original: &str,
+    cdn_url: &str,
+    stage: &str,
+) {
+    let direct = client
+        .get(format!(
+            "http://{proxy_addr}/emby/Videos/browser-item/stream"
+        ))
+        .query(&[("Static", "true"), ("MediaSourceId", "source-browser")])
+        .header("X-Emby-Token", "allowed-client");
+    for (route, request) in [("internal", client.get(original)), ("proxy", direct)] {
+        // Separate each lookup from the browser's warm user-agent cache.
+        let response = request
+            .header("User-Agent", format!("fixture-{stage}-{route}"))
+            .send()
+            .await
+            .map_err(|err| err.without_url())
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 302, "{stage} {route}");
+        assert!(
+            response
+                .headers()
+                .get("location")
+                .is_some_and(|v| v == cdn_url)
+        );
     }
 }
 
