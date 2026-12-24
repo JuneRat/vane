@@ -21,6 +21,9 @@ pub trait Handler: Send + Sync + 'static {
         excluded: &[Self::Key],
     ) -> Result<Vec<Self::Key>, DispatchError>;
     async fn run(&self, key: Self::Key) -> Result<(), DispatchError>;
+    async fn next_delay(&self) -> Result<std::time::Duration, DispatchError> {
+        Ok(std::time::Duration::from_secs(60))
+    }
 }
 struct State<K> {
     closed: bool,
@@ -106,6 +109,12 @@ impl<H: Handler> Drop for BoundedDispatcher<H> {
 }
 #[async_trait]
 impl<H: Handler> WorkSource for BoundedDispatcher<H> {
+    async fn next_delay(&self) -> Result<std::time::Duration, DispatchError> {
+        if self.counts() != (0, 0) {
+            return Ok(std::time::Duration::from_secs(2));
+        }
+        self.handler.next_delay().await
+    }
     async fn tick(&self, limit: usize) -> Result<(), DispatchError> {
         if limit == 0 {
             return Ok(());
