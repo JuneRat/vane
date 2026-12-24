@@ -153,7 +153,10 @@ pub enum Admission<R> {
 #[async_trait::async_trait]
 pub trait RunExecutor: Materializer {
     type Reservation: Send;
-    async fn reserve(&self, request: &Request) -> Result<Admission<Self::Reservation>, Issue>;
+    async fn reserve(
+        &self,
+        request: &Request,
+    ) -> Result<Admission<Self::Reservation>, VerificationError>;
     async fn bind(&self, request: &Request) -> Result<(), Error>;
     async fn release(&self, reservation: Self::Reservation) -> Result<(), Error>;
     /// A stopping process returns ownership; library releases it before waiting.
@@ -170,7 +173,12 @@ pub async fn start_reserved<E: RunExecutor>(
     let id = request.id();
     let admission = match executor.reserve(request).await {
         Ok(admission) => admission,
-        Err(issue) => return store.update(id, State::Waiting, Some(issue)).await,
+        Err(VerificationError::Wait(issue)) => {
+            return store.update(id, State::Waiting, Some(issue)).await;
+        }
+        Err(VerificationError::Review(issue)) => {
+            return store.update(id, State::NeedsReview, Some(issue)).await;
+        }
     };
     let reservation = match admission {
         Admission::Settled => {

@@ -31,6 +31,23 @@ struct Cursor {
     next_due: Option<i64>,
 }
 
+/// Avoid taking admission and cursor locks for idle schedules. Poll still
+/// rechecks the live task, generation and cursor inside its transaction.
+/// The task trigger rotates generation on expression changes. Text equality
+/// would treat a five-field expression and its normalized cursor as different.
+pub async fn due_tasks(pool: &PgPool, now: i64) -> Result<Vec<Uuid>, DbError> {
+    Ok(sqlx::query_scalar(
+        "SELECT t.id FROM sync_tasks t LEFT JOIN library_cron_cursors c ON c.task_id=t.id
+        WHERE t.enabled AND t.incremental_cron_expr<>'' AND (
+            c.generation IS DISTINCT FROM t.incremental_schedule_generation
+            OR c.next_due <= $1)
+        ORDER BY c.next_due NULLS FIRST,t.id",
+    )
+    .bind(now)
+    .fetch_all(pool)
+    .await?)
+}
+
 #[async_trait::async_trait]
 impl Store for PgStore {
     async fn poll(

@@ -6,6 +6,56 @@ use vane_media::{MediaServer, ServerKind};
 
 #[tokio::test]
 #[ignore]
+async fn organizer_refresh_waits_for_siblings_only_within_the_merge_window() {
+    use vane_media::refresh::work::RefreshWorkStore;
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        vane_server::media::suspend_for_test(&fx.app).await;
+        let (task, _, ids) = completed_model(&fx).await;
+        assert_eq!(ids.len(), 2);
+        let endpoint = MockServer::start().await;
+        let server = MediaServer::register(
+            "merge",
+            ServerKind::Emby,
+            UpstreamUrl::new(&endpoint.uri()).unwrap(),
+            SecretString::new("fixture-key"),
+            Some("merge.test"),
+            None,
+            vec![],
+        )
+        .unwrap();
+        media_servers::insert(&pool, &server, &fx.app.key)
+            .await
+            .unwrap();
+        media_servers::set_task_bindings(&pool, task.id(), &[(server.id(), Some("42"))])
+            .await
+            .unwrap();
+        vane_db::repos::media_refresh::enqueue_on(
+            &mut pool.acquire().await.unwrap(),
+            task.id(),
+            ids[0],
+        )
+        .await
+        .unwrap();
+        let store = vane_db::PgRefreshStore::new(pool.clone(), fx.app.key.clone());
+        sqlx::query("UPDATE media_refresh_intents SET due_at=NOW()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(store.candidates(16, &[]).await.unwrap().is_empty());
+        sqlx::query(
+            "UPDATE media_refresh_intents SET first_pending_at=NOW()-interval '91 seconds'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(store.candidates(16, &[]).await.unwrap().len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn multi_video_subtitles_materialize_from_one_handoff_and_preserve_residue() {
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
@@ -61,11 +111,13 @@ async fn multi_video_subtitles_materialize_from_one_handoff_and_preserve_residue
             preview["plan_hash"].as_str().unwrap(), selected).await;
         let completed = wait_execution(&fx, execution).await;
         assert_eq!(completed.journal.snapshot().status, Status::Completed);
-        assert_eq!(provider.calls.load(SeqCst), 9);
+        assert_eq!(provider.calls.load(SeqCst), super::super::formats::WRITE_CALLS);
         enable_live(&fx, false).await;
         archive_chains(&fx, &completed);
         let requests = sync_request_ids(&pool, execution).await;
         assert_eq!(requests.len(), 1, "one archive directory yields one request, not one per video");
+        fx.storage.ancestor_calls.lock().unwrap().clear();
+        fx.storage.listing_calls.lock().unwrap().clear();
         dispatch_for_test(&fx.app, requests[0]).await.unwrap();
         wait_runs(&pool, task.id(), 1).await;
         assert!(until(|| async {
@@ -77,6 +129,10 @@ async fn multi_video_subtitles_materialize_from_one_handoff_and_preserve_residue
         assert_eq!(request.state(), vane_library::State::Succeeded);
         let run = sync_runs::get(&pool, vane_core::ids::SyncRunId::from_uuid(requests[0])).await.unwrap().unwrap();
         assert_eq!(run.status, "COMPLETED");
+        // No inline paths in this fixture: one fallback chain, no reread.
+        assert_eq!(fx.storage.ancestor_calls.lock().unwrap().len(), 1);
+        assert_eq!(fx.storage.listing_calls.lock().unwrap().len(), 1);
+        assert_eq!(run.stats["directory_requests"], 1);
         assert_eq!(run.stats["download_failures"], 0);
         assert_eq!(run.stats["materialization_incomplete"], false);
         let files: Vec<String> = sqlx::query_scalar("SELECT local_rel_path FROM media_files WHERE task_id=$1 AND status='ACTIVE' ORDER BY local_rel_path")
@@ -95,6 +151,8 @@ async fn multi_video_subtitles_materialize_from_one_handoff_and_preserve_residue
         let refresh: Vec<(Uuid, Uuid, String)> = sqlx::query_as("SELECT media_server_id,generation,last_result FROM media_refresh_intents WHERE task_id=$1 ORDER BY media_server_id")
             .bind(task.id().as_uuid()).fetch_all(&pool).await.unwrap();
         assert_eq!(refresh.len(), 2);
+        assert!(sqlx::query_scalar::<_,bool>("SELECT bool_and(due_at<=NOW()+interval '5 seconds') FROM media_refresh_intents WHERE task_id=$1")
+            .bind(task.id().as_uuid()).fetch_one(&pool).await.unwrap());
         assert!(refresh.iter().all(|(_, generation, result)| *generation == requests[0] && result == "pending"));
         for (_, endpoint) in &instances {
             assert!(endpoint.received_requests().await.unwrap().is_empty());
@@ -102,7 +160,7 @@ async fn multi_video_subtitles_materialize_from_one_handoff_and_preserve_residue
         dispatch_for_test(&fx.app, requests[0]).await.unwrap();
         assert_eq!(sync_request_ids(&pool, execution).await, requests);
         assert_eq!(run_count(&fx, task.id()).await, 1);
-        assert_eq!(provider.calls.load(SeqCst), 9);
+        assert_eq!(provider.calls.load(SeqCst), super::super::formats::WRITE_CALLS);
         for (path, expected) in files.iter().zip(bytes) {
             assert_eq!(std::fs::read(format!("{root}/{path}")).unwrap(), expected);
         }
@@ -193,7 +251,7 @@ async fn verified_organizer_handoff_survives_two_restarts_and_refreshes_both_ins
         let env = fx.env.clone();
         let open115 = fx.app.open115.clone();
         let storage = fx.storage.clone();
-        let events = fx.app.events.clone();
+        let events = fx.app.web115.clone();
         fx.app.shutdown(Duration::from_secs(1)).await;
         let Fixture { app: old, _dir, .. } = fx;
         drop(old);

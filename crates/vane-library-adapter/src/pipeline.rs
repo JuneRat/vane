@@ -45,8 +45,8 @@ use vane_drivers::{DriverError, ErrorKind, ListPage, PathNode, StorageDriver};
 use vane_library::{entity::SyncTask, enums::FileCategory};
 
 use crate::{
-    AcquireError, AdapterError, Channel, Domain, LibraryRuntime, RootDir, error::Result,
-    incremental, path_trigger,
+    AdapterError, Channel, Domain, LibraryRuntime, RootDir, error::Result, incremental,
+    path_trigger,
 };
 use vane_library::names;
 
@@ -320,6 +320,7 @@ pub(crate) struct RunCtx<'a> {
     pub path_target: Option<String>,
     /// Fixed requests reject a replacement directory at the same path.
     pub path_requested_id: Option<FileId>,
+    pub verified_root: Option<VerifiedRoot>,
     pub repair: Option<crate::repair::RepairRequest>,
     pub directory_request: Option<vane_library::Request>,
 }
@@ -433,27 +434,25 @@ impl RunCtx<'_> {
             .clone()
     }
 
-    /// Acquire a listing slot through the governor (P2 for a full scan, P1
-    /// for an incremental run). P2 waits while P0 is active; an open
-    /// `SyncBreaker` fails fast so the run pauses instead of hammering.
-    pub(crate) async fn acquire_list(
+    pub(crate) async fn acquire_cloud(
         &self,
-    ) -> std::result::Result<crate::quota::Admission, AcquireError> {
+        channel: Channel,
+    ) -> Result<(crate::quota::Admission, Credentials)> {
         let _activity = self.progress.activity(ActivityKind::Quota, None, None);
-        self.engine
-            .governor
-            .acquire_owned(self.account_id, Channel::List, self.class)
-            .await
-    }
-
-    /// Acquire a download-link slot for a metadata fetch (P1).
-    pub(crate) async fn acquire_downurl(
-        &self,
-    ) -> std::result::Result<crate::quota::Admission, AcquireError> {
-        let _activity = self.progress.activity(ActivityKind::Quota, None, None);
-        tokio::select! {
-        result = self.engine.governor.acquire_owned(self.account_id, Channel::Downurl, QuotaClass::Incremental) => result,
-        _ = self.wait_for_cancel() => Err(AcquireError::RateLimited)}
+        let class = if channel == Channel::List {
+            self.class
+        } else {
+            QuotaClass::Incremental
+        };
+        self.cancel_safe(self.engine.governor.acquire_checked(
+            self.account_id,
+            channel,
+            class,
+            None,
+            || self.current_creds(),
+            AdapterError::Quota,
+        ))
+        .await?
     }
 
     /// Persist the already recorded sync incident. Local admission refusal
@@ -494,17 +493,16 @@ impl RunCtx<'_> {
             if let Err(error) = self.check_cancelled().await {
                 return DriverOutcome::Aborted(error.to_string());
             }
-            let permit = match self.cancel_safe(self.acquire_list()).await {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(_)) => return DriverOutcome::Paused,
-                Err(error) => return DriverOutcome::Aborted(error.to_string()),
-            };
-            let creds = match self.current_creds().await {
-                Ok(creds) => creds,
+            let (mut permit, creds) = match self.acquire_cloud(Channel::List).await {
+                Ok(ready) => ready,
+                Err(AdapterError::Quota(_)) => return DriverOutcome::Paused,
                 Err(error) => return DriverOutcome::Aborted(error.to_string()),
             };
             let call = match self
-                .cancel_safe(tokio::time::timeout(cfg.page_timeout, f(creds.clone())))
+                .cancel_safe(tokio::time::timeout(
+                    cfg.page_timeout,
+                    permit.send(f(creds.clone())),
+                ))
                 .await
             {
                 Ok(result) => result,
@@ -612,6 +610,18 @@ impl RunCtx<'_> {
             .activity(ActivityKind::Listing, None, Some(dir_id.as_str()));
         let driver = Arc::clone(&self.driver);
         let dir = dir_id.clone();
+        if self.path_requested_id.as_ref() == Some(dir_id)
+            && let Some(root) = &self.verified_root
+            && !root.pages.is_empty()
+        {
+            return match root.pages.get(&offset) {
+                Some(page) => {
+                    self.stat(|s| s.directory_requests += 1);
+                    PageResult::Page(page.clone())
+                }
+                None => PageResult::Failed,
+            };
+        }
         let size = self.policy.config.page_size;
         self.call_driver(&format!("listing dir {dir_id}"), move |c| {
             let driver = Arc::clone(&driver);
@@ -1007,6 +1017,12 @@ enum Resume {
     Broken(String),
 }
 
+/// Live evidence for one fixed subtree reservation. Never persisted or reused on resume.
+pub struct VerifiedRoot {
+    pub chain: Vec<PathNode>,
+    pub pages: std::collections::BTreeMap<u64, ListPage>,
+}
+
 // Resolved while holding the task lock, before acknowledging a manual trigger.
 struct RunSetup {
     allow_cleanup: bool,
@@ -1020,6 +1036,7 @@ struct RunSetup {
     quota_revision: vane_cloud::quota::PolicyRevision,
     repair: Option<crate::repair::RepairRequest>,
     admitted: Option<SyncRunRow>,
+    verified_root: Option<VerifiedRoot>,
     directory_request: Option<vane_library::Request>,
 }
 
@@ -1110,6 +1127,19 @@ impl LibraryRuntime {
         self: &Arc<Self>,
         request: &vane_library::Request,
     ) -> Result<PathRequestAdmission> {
+        self.reserve_checked(request, async { Ok(None) }).await
+    }
+
+    pub async fn reserve_checked(
+        self: &Arc<Self>,
+        request: &vane_library::Request,
+        verify: impl Future<
+            Output = std::result::Result<
+                Option<VerifiedRoot>,
+                vane_library::dispatch::VerificationError,
+            >,
+        > + Send,
+    ) -> Result<PathRequestAdmission> {
         use vane_library::execution::{self, Recovery, Strategy};
         let target = request.target();
         let task = TaskId::from_uuid(target.binding.task_id);
@@ -1164,6 +1194,28 @@ impl LibraryRuntime {
             if strategy == Strategy::Events && !setup.driver.capabilities().ancestor_chain {
                 return Err(AdapterError::Unsupported(
                     "event sync requires ancestor chains".into(),
+                ));
+            }
+            // No SQL transaction is open here. Don't spend quota until we
+            // own capacity and the task, or allocate a run for a rejected target.
+            setup.verified_root = verify.await.map_err(AdapterError::Verification)?;
+            if (request.origin() == vane_library::Origin::Organizer)
+                != setup.verified_root.is_some()
+            {
+                return Err(AdapterError::Inconsistent(
+                    "unexpected subtree verification state".into(),
+                ));
+            }
+            if let Some(root) = &setup.verified_root
+                && (strategy != Strategy::Subtree
+                    || root
+                        .chain
+                        .last()
+                        .is_none_or(|n| n.cid != target.directory_id)
+                    || existing.is_some() != root.pages.is_empty())
+            {
+                return Err(AdapterError::Inconsistent(
+                    "invalid verified subtree".into(),
                 ));
             }
             if let Some(row) = existing {
@@ -1394,7 +1446,7 @@ impl LibraryRuntime {
         let mode = opts.mode;
         let caps = driver.capabilities();
         match mode {
-            SyncRunMode::Incremental if !caps.flat_recent_listing || !caps.ancestor_chain => {
+            SyncRunMode::Incremental if !caps.supports_incremental() => {
                 return Err(AdapterError::Unsupported(
                     "INCREMENTAL requires flat listing and ancestor chains".into(),
                 ));
@@ -1418,6 +1470,7 @@ impl LibraryRuntime {
             quota_revision: account.quota_revision()?,
             repair: None,
             admitted: None,
+            verified_root: None,
             directory_request: None,
         })
     }
@@ -1435,6 +1488,7 @@ impl LibraryRuntime {
             quota_revision,
             repair: _,
             admitted,
+            verified_root,
             directory_request,
         } = setup;
         let task_id = task.id();
@@ -1558,6 +1612,7 @@ impl LibraryRuntime {
                 }
             },
             path_requested_id,
+            verified_root,
             directory_request,
             repair: match &resume {
                 Resume::FileRepair(request) => request.clone(),
@@ -1745,7 +1800,11 @@ impl RunCtx<'_> {
         error: Option<&str>,
         watermark: Option<OffsetDateTime>,
     ) -> Result<SyncRunStatus> {
-        let stats = serde_json::to_value(self.stats_snapshot())?;
+        let mut stats = serde_json::to_value(self.stats_snapshot())?;
+        // A previous attempt may have written files before persisting its counters.
+        if self.resumed {
+            stats["resumed"] = serde_json::Value::Bool(true);
+        }
         Ok(sync_runs::finish(&self.pool, self.run_id, status, error, &stats, watermark).await?)
     }
 

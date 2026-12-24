@@ -225,7 +225,9 @@ pub async fn seed(pool: &PgPool, binding: &Binding) -> Result<(), DbError> {
         UNION SELECT $1,$3,$2,''
         ON CONFLICT(task_id,directory_id) DO UPDATE SET binding_generation=EXCLUDED.binding_generation,relative_path=EXCLUDED.relative_path,
         last_complete_at=CASE WHEN library_coverage.binding_generation=EXCLUDED.binding_generation AND library_coverage.relative_path=EXCLUDED.relative_path THEN library_coverage.last_complete_at END,
-        next_due=CASE WHEN library_coverage.binding_generation=EXCLUDED.binding_generation AND library_coverage.relative_path=EXCLUDED.relative_path THEN library_coverage.next_due ELSE now() END")
+        next_due=CASE WHEN library_coverage.binding_generation=EXCLUDED.binding_generation AND library_coverage.relative_path=EXCLUDED.relative_path THEN library_coverage.next_due ELSE now() END
+        WHERE library_coverage.binding_generation<>EXCLUDED.binding_generation
+            OR library_coverage.relative_path<>EXCLUDED.relative_path")
         .bind(binding.task_id).bind(binding.generation).bind(&binding.root_id).execute(pool).await?;
     Ok(())
 }
@@ -288,11 +290,15 @@ pub async fn rotation_tasks_except(
         .bind(limit as i64).bind(excluded).fetch_all(pool).await.map_err(Into::into)
 }
 /// Events only prioritize a known directory. They do not certify coverage.
-pub async fn prioritize(pool: &PgPool, task: Uuid, directory: &str) -> Result<(), DbError> {
+pub(super) async fn prioritize(
+    conn: &mut sqlx::PgConnection,
+    task: Uuid,
+    directory: &str,
+) -> Result<(), DbError> {
     sqlx::query("INSERT INTO library_coverage(task_id,directory_id,binding_generation,relative_path,event_hint)
         SELECT t.id,d.dir_id,t.library_generation,d.remote_rel_path,true FROM cloud_dirs d JOIN sync_tasks t ON t.id=d.task_id WHERE t.id=$1 AND d.dir_id=$2
         ON CONFLICT(task_id,directory_id) DO UPDATE SET next_due=LEAST(library_coverage.next_due,now()),event_hint=true")
-        .bind(task).bind(directory).execute(pool).await?;
+        .bind(task).bind(directory).execute(conn).await?;
     Ok(())
 }
 /// Bounded admission, preserving one fixed target and one active scheduled run per task.

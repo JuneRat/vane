@@ -90,6 +90,7 @@ pub(super) async fn pending_approve(
         .engine
         .approve_pending(task_id, selection(body.ids)?)
         .await?;
+    state.app.refresh_signal.notify_one();
     Ok(Json(report))
 }
 

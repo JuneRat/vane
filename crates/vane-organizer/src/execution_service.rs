@@ -83,6 +83,12 @@ pub enum ExecutionObservationError {
     #[error("organizer execution observation failed or is incomplete")]
     ReadFailed,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ObservationScope {
+    Before,
+    After,
+    Archive,
+}
 #[async_trait::async_trait]
 pub trait ExecutionObserver: Send + Sync {
     type Context: Send + Sync;
@@ -91,7 +97,7 @@ pub trait ExecutionObserver: Send + Sync {
     async fn observe(
         &self,
         execution: &ExecutionRun,
-        after: bool,
+        scope: ObservationScope,
     ) -> Result<(Self::Context, ExecutionWorld), ExecutionObservationError>;
 }
 
@@ -186,9 +192,9 @@ where
     async fn checked(
         &self,
         execution: &mut ExecutionRun,
-        after: bool,
+        scope: ObservationScope,
     ) -> Result<Option<(O::Context, ExecutionWorld)>, ExecutionServiceError<S::Error>> {
-        match self.observer.observe(execution, after).await {
+        match self.observer.observe(execution, scope).await {
             Ok(actual) => Ok(Some(actual)),
             Err(error) => {
                 self.review(
@@ -224,7 +230,7 @@ where
                 self.review(execution, "uncertain_write").await?;
                 return Ok(());
             }
-            let Some((_, actual)) = self.checked(execution, true).await? else {
+            let Some((_, actual)) = self.checked(execution, ObservationScope::After).await? else {
                 return Ok(());
             };
             if execution.journal.observe_after(&actual).is_err() {
@@ -236,7 +242,9 @@ where
                 return Ok(());
             }
         }
-        let Some((mut context, mut before)) = self.checked(execution, false).await? else {
+        let Some((mut context, mut before)) =
+            self.checked(execution, ObservationScope::Before).await?
+        else {
             return Ok(());
         };
         if execution.journal.start(&before).is_err() {
@@ -252,12 +260,14 @@ where
                 self.checkpoint(execution).await?;
                 return Ok(());
             }
-            if execution.journal.check_before(&before).is_err() {
+            if execution
+                .journal
+                .current()
+                .is_some_and(ExecutionCommand::cleanup)
+                && execution.journal.check_before(&before).is_err()
+            {
                 self.review(execution, "facts_changed").await?;
                 return Ok(());
-            }
-            if self.cancelled(execution, cancel).await? {
-                continue;
             }
             if !self.store.admitted(execution).await {
                 self.review(execution, "admission_denied").await?;
@@ -267,7 +277,9 @@ where
             self.checkpoint(execution).await?;
             match self.writer.write(&context, execution, cancel).await {
                 ExecutionWriteOutcome::NotSent => {
-                    let Some((_, actual)) = self.checked(execution, false).await? else {
+                    let Some((_, actual)) =
+                        self.checked(execution, ObservationScope::Before).await?
+                    else {
                         return Ok(());
                     };
                     let cancelled = self.cancelled(execution, cancel).await?;
@@ -283,12 +295,35 @@ where
                         self.review(execution, "uncertain_write").await?;
                         return Ok(());
                     }
+                    // Even if reading cancellation fails, persist the receipt
+                    // before returning. Recovery must not lose a created ID.
+                    let cancelled = self.cancelled(execution, cancel).await;
+                    let deferred =
+                        matches!(cancelled, Ok(false)) && execution.journal.defer_receipt();
                     self.checkpoint(execution).await?;
-                    let Some((observed_context, actual)) = self.checked(execution, true).await?
+                    cancelled?;
+                    if deferred {
+                        continue;
+                    }
+                    let journal = &execution.journal;
+                    let scope = if execution.plan.snapshot().config.cleanup_mode
+                        == crate::CleanupMode::Keep
+                        && journal.current_index().is_some_and(|i| {
+                            i + journal.in_flight().len() == journal.commands().len()
+                        }) {
+                        ObservationScope::Archive
+                    } else {
+                        ObservationScope::After
+                    };
+                    let Some((observed_context, actual)) = self.checked(execution, scope).await?
                     else {
                         return Ok(());
                     };
-                    if execution.journal.observe_after(&actual).is_err() {
+                    let verified = match scope {
+                        ObservationScope::Archive => execution.journal.observe_archive(&actual),
+                        _ => execution.journal.observe_after(&actual),
+                    };
+                    if verified.is_err() {
                         self.review(execution, "facts_changed").await?;
                         return Ok(());
                     }
@@ -300,7 +335,8 @@ where
                     // A directory recycle can affect new children: refresh its
                     // contents immediately before authorizing that operation.
                     if execution.journal.recycling_directory() {
-                        let Some(fresh) = self.checked(execution, false).await? else {
+                        let Some(fresh) = self.checked(execution, ObservationScope::Before).await?
+                        else {
                             return Ok(());
                         };
                         (context, before) = fresh;
@@ -312,7 +348,9 @@ where
                     return Ok(());
                 }
                 ExecutionWriteOutcome::Refused => {
-                    let Some((_, actual)) = self.checked(execution, false).await? else {
+                    let Some((_, actual)) =
+                        self.checked(execution, ObservationScope::Before).await?
+                    else {
                         return Ok(());
                     };
                     if execution.journal.refused(&actual, false).is_ok() {

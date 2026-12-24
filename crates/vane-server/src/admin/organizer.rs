@@ -258,8 +258,8 @@ async fn save(app: &App, rule: OrganizerRule, create: bool) -> ApiResult<Value> 
     let row = account_repo::get(&app.pool, AccountId::from_uuid(account))
         .await?
         .ok_or_else(|| ApiError::not_found("account"))?;
-    if row.driver_kind != DriverKind::Open115.as_str() {
-        return Err(ApiError::bad_request("整理规则仅支持 115 账号"));
+    if app.provider(&row.driver_kind).organizer.is_none() {
+        return Err(ApiError::bad_request("该驱动不支持整理"));
     }
     let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
     extra.retain(|id| !id.is_empty());

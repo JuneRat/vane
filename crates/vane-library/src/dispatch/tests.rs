@@ -129,7 +129,7 @@ impl Materializer for Fake {
 #[async_trait::async_trait]
 impl RunExecutor for Fake {
     type Reservation = ();
-    async fn reserve(&self, _: &Request) -> Result<Admission<()>, Issue> {
+    async fn reserve(&self, _: &Request) -> Result<Admission<()>, VerificationError> {
         *self.held.lock().unwrap() = true;
         self.event("reserve");
         if self.scenario == Scenario::Cancel {

@@ -22,8 +22,8 @@ pub(super) fn describe(message: &str) -> Option<(Category, &'static str)> {
             (Category::Cloud, "115 刷新授权时发现应用配置异常")
         }
         "115 authorization complete" => (Category::Cloud, "115 授权完成"),
-        "115 refresh token expires soon; re-authorize via POST /api/v1/accounts/115/device-code with target_account_id" => {
-            (Category::Cloud, "115 授权即将到期，请重新授权")
+        "cloud account refresh token expires soon" => {
+            (Category::Cloud, "网盘授权即将到期，请重新授权")
         }
         "40140117 with advanced token_version: replaying with the winner's tokens, no cooldown" => {
             (Category::Cloud, "凭据已更新，使用新凭据重试")

@@ -111,7 +111,7 @@ async fn refresh_status_preserves_partial_results_new_work_and_restart_deadlines
         let env = fx.env.clone();
         let open115 = fx.app.open115.clone();
         let storage = fx.storage.clone();
-        let events = fx.app.events.clone();
+        let events = fx.app.web115.clone();
         fx.app.shutdown(Duration::from_secs(1)).await;
         let Fixture { app: old, _dir, .. } = fx;
         drop(old);

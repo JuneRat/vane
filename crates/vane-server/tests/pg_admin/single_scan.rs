@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use vane_core::crypto::RowAad;
 use vane_db::repos::{account_auth, events};
-use vane_drivers::open115::Pkce;
+use vane_drivers::drive115::openapi::Pkce;
 use vane_library::enums::EventIssue;
 use wiremock::matchers::query_param;
 const START: &str = "/api/v1/accounts/115/combined-auth";
@@ -705,8 +705,8 @@ async fn single_scan_cookie_expiry_keeps_openapi_credentials_and_calls_independe
         let row=accounts::get(&pool,id).await.unwrap().unwrap();
         let source=events::source(&pool,id).await.unwrap().unwrap();
         Mock::given(path("/android/behavior/detail")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"state":false,"errno":99}))).mount(&wire).await;
-        let cookie=vane_drivers::open115::events::EventCookie::new("UID=42_A1; CID=bad; SEID=bad; KID=bad").unwrap();
-        assert_eq!(fx.app.events.client.page(&cookie,0).await.unwrap_err(),vane_drivers::open115::events::EventError::Auth);
+        let cookie=vane_drivers::drive115::web::WebCookie::new("UID=42_A1; CID=bad; SEID=bad; KID=bad").unwrap();
+        assert_eq!(fx.app.web115.page(&cookie,0).await.unwrap_err(),vane_drivers::drive115::web::WebError::Auth);
         events::poll_failed(&pool,id,source.generation,EventIssue::Auth).await.unwrap();
         assert!(!events::source(&pool,id).await.unwrap().unwrap().enabled);
         assert_eq!(accounts::get(&pool,id).await.unwrap().unwrap().credentials_enc,row.credentials_enc);
@@ -731,8 +731,6 @@ async fn single_scan_saving_is_not_cancelled_or_evicted_at_the_session_deadline(
     use tower::ServiceExt;
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = setup(&pool, Duration::from_secs(2)).await;
-        // Keep the deliberately short session deadline independent of wire pacing.
-        assert_eq!(admin_call(fx.app.clone(), "PUT", "/api/v1/settings/policies/resources", Some(TOKEN), Some(json!({"expected_version":null,"value":{"cloud_qps":100,"auth_qps":100,"read_qps":100,"event_qps":100}}))).await.0, 200);
         flow(&wire, "42", "42", true).await;
         let id = pinned(&fx, &pool).await;
         let uri = path_for(&start(&fx.app, "original", Some(id)).await);

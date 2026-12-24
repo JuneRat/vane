@@ -112,6 +112,8 @@ pub struct App {
             tokio::task::JoinHandle<()>,
         )>,
     >,
+    pub(crate) refresh_signal: Arc<tokio::sync::Notify>,
+    pub(crate) prewarm_signal: Arc<tokio::sync::Notify>,
     pub(crate) library_worker: Mutex<Option<vane_jobs::Worker>>,
     pub(crate) refresh_worker: Mutex<Option<crate::media::RefreshWorker>>,
     /// Sync engine.
@@ -136,6 +138,7 @@ pub struct App {
     pub sessions: Arc<AuthSessions>,
     pub combined_auth: crate::combined_auth::Sessions,
     pub events: Arc<crate::events::EventService>,
+    pub web115: Arc<vane_drivers::drive115::web::WebClient>,
     /// Background runs.
     pub runs: Arc<RunRegistry>,
     route_retry: Arc<RouteRetryState>,
@@ -163,6 +166,8 @@ pub enum BootError {
     Crypto(#[from] CryptoError),
     #[error("could not build operator alert HTTP client")]
     AlertClient,
+    #[error("could not build 115 web client")]
+    Web115Client,
     #[error("could not build administrator HTTP client")]
     AdminClient,
     /// Database.
@@ -196,7 +201,7 @@ pub struct BootstrapDeps {
     /// Registered after the 115 adapter, overriding it per driver kind.
     pub storage_overrides: Vec<Arc<dyn vane_drivers::StorageDriver>>,
     /// Optional protocol service injection before background workers start.
-    pub events: Option<Arc<crate::events::EventService>>,
+    pub web115: Option<Arc<vane_drivers::drive115::web::WebClient>>,
     pub combined_auth: Option<crate::combined_auth::Sessions>,
     pub browser_sessions: Option<Arc<crate::browser_sessions::BrowserSessions>>,
 }
@@ -223,7 +228,7 @@ impl App {
             BootstrapDeps {
                 open115: Arc::new(Open115Driver::new()?),
                 storage_overrides: Vec::new(),
-                events: None,
+                web115: None,
                 combined_auth: None,
                 browser_sessions: None,
             },
@@ -272,7 +277,7 @@ impl App {
         let BootstrapDeps {
             open115,
             storage_overrides,
-            events,
+            web115,
             combined_auth,
             browser_sessions,
         } = deps;
@@ -322,18 +327,25 @@ impl App {
 
         let background = crate::background::Background::new(cfg.resources);
         let traffic = vane_drivers::traffic::Traffic::new(cfg.resources);
+        governor.set_traffic(traffic.clone());
         open115.set_traffic(traffic.clone());
-        let events = match events {
-            Some(events) => events,
-            None => {
-                Arc::new(crate::events::EventService::new().map_err(|_| BootError::AlertClient)?)
-            }
+        let events = Arc::new(crate::events::EventService::default());
+        let web115 = match web115 {
+            Some(client) => client,
+            None => Arc::new(
+                vane_drivers::drive115::web::WebClient::new()
+                    .map_err(|_| BootError::Web115Client)?,
+            ),
         };
-        events.client.set_traffic(traffic.clone());
+        web115.set_traffic(traffic.clone());
         let media_control = Arc::new(vane_media::http::MediaClient::new()?);
+        let refresh_signal = Arc::new(tokio::sync::Notify::new());
         let notifier = Debouncer::new(
             Duration::from_secs(45),
-            Arc::new(crate::media::MediaLibraryNotifier::new(pool.clone())),
+            Arc::new(crate::media::MediaLibraryNotifier::new(
+                pool.clone(),
+                refresh_signal.clone(),
+            )),
         );
         // One refresh orchestrator serves both the sync engine and the resolver.
         let account_directory: Arc<dyn crate::AccountDirectory> =
@@ -413,6 +425,8 @@ impl App {
             upstream,
             quota_flush: Mutex::new(None),
             operator_reload: Mutex::new(None),
+            refresh_signal,
+            prewarm_signal: Arc::default(),
             library_worker: Mutex::new(None),
             refresh_worker: Mutex::new(None),
             engine,
@@ -423,6 +437,7 @@ impl App {
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
             combined_auth: combined_auth.unwrap_or_default(),
             events,
+            web115,
             runs: Arc::new(RunRegistry::default()),
             route_retry: Arc::new(RouteRetryState::default()),
             webhook_limiter: Arc::new(WebhookLimiter::default()),
@@ -474,6 +489,17 @@ impl App {
 
     /// Rebuild the routing table from `media_servers` / `task_media_servers` /
     /// Enqueue an optional daily summary after a sync run completes with changes.
+    pub(crate) fn wake_library(&self) {
+        if let Some(worker) = self
+            .library_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            worker.wake();
+        }
+    }
+
     pub(crate) fn notify_sync_completed(&self, notice: vane_alerts::SyncCompletedNotice) {
         self.alerts.notify_sync_completed(notice);
     }
@@ -522,6 +548,11 @@ impl App {
     }
 
     fn start_operator_reload(self: &Arc<Self>) {
+        // Local saves publish immediately. Split nodes retain fast convergence.
+        let interval = match self.cfg().role {
+            vane_core::node::NodeRole::All => Duration::from_secs(30),
+            _ => Duration::from_secs(5),
+        };
         let weak = Arc::downgrade(self);
         let (stop, mut changes) = tokio::sync::watch::channel(false);
         let handle = tokio::spawn(async move {
@@ -529,7 +560,7 @@ impl App {
                 tokio::select! {
                     biased;
                     changed = changes.changed() => if changed.is_err() || *changes.borrow() { break; },
-                    () = tokio::time::sleep(Duration::from_secs(5)) => {
+                    () = tokio::time::sleep(interval) => {
                         let Some(app) = weak.upgrade() else { break; };
                         let current: Result<i64, _> = sqlx::query_scalar("SELECT revision FROM route_config_state WHERE singleton = TRUE").fetch_one(&app.pool).await;
                         if current.is_ok_and(|revision| u64::try_from(revision).ok() != Some(app.proxy.snapshot().config_revision))

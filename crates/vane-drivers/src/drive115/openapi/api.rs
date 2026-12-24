@@ -270,10 +270,7 @@ fn expiry_from_url(url: &str) -> Option<OffsetDateTime> {
 
 /// Content-hash search under `root` (used by the delete re-validation).
 ///
-/// Wave 0: `/open/ufile/search` sporadically answers `200` with an **empty
-/// body**; one immediate retry recovers. An empty body is never treated as "no
-/// results" — the delete re-validation must fail closed, so a second empty
-/// body is a protocol error.
+/// Empty bodies are protocol errors. A retry needs a new quota admission.
 pub async fn search_by_sha1(
     http: &HttpClient,
     creds: &Credentials,
@@ -281,29 +278,22 @@ pub async fn search_by_sha1(
     root: &FileId,
     limit: u64,
 ) -> Result<SearchResult, DriverError> {
-    let request = || {
-        http.api_get(creds.access_token(), "/open/ufile/search")
-            .query(&[
-                ("search_value", sha1.as_str().to_owned()),
-                ("cid", root.as_str().to_owned()),
-                ("fc", "2".to_owned()),
-                ("limit", limit.to_string()),
-                ("offset", "0".to_owned()),
-            ])
-            .header("User-Agent", "vane-open115")
-    };
-    let (status, _, body) = http.send(request()).await?;
-    let (status, body) = if status.is_success() && is_blank(&body) {
-        let (status, _, body) = http.send(request()).await?;
-        if status.is_success() && is_blank(&body) {
-            return Err(DriverError::Protocol(
-                "search returned an empty body twice".into(),
-            ));
-        }
-        (status, body)
-    } else {
-        (status, body)
-    };
+    let request = http
+        .api_get(creds.access_token(), "/open/ufile/search")
+        .query(&[
+            ("search_value", sha1.as_str().to_owned()),
+            ("cid", root.as_str().to_owned()),
+            ("fc", "2".to_owned()),
+            ("limit", limit.to_string()),
+            ("offset", "0".to_owned()),
+        ])
+        .header("User-Agent", "vane-open115");
+    let (status, _, body) = http.send(request).await?;
+    if status.is_success() && is_blank(&body) {
+        return Err(DriverError::Protocol(
+            "search returned an empty body".into(),
+        ));
+    }
     error::check(status, &body)?;
     let resp: SearchResponse =
         serde_json::from_slice(&body).map_err(|e| DriverError::Protocol(format!("search: {e}")))?;

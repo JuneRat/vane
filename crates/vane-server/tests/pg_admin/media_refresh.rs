@@ -96,7 +96,7 @@ async fn refresh_handoff_survives_restart_without_prewarm_and_reaches_jellyfin_3
         let env=fx.env.clone();
         let open115=fx.app.open115.clone();
         let storage=fx.storage.clone();
-        let events=fx.app.events.clone();
+        let events=fx.app.web115.clone();
         let root=fx.root();
         fx.app.shutdown(Duration::from_secs(1)).await;
         let Fixture {app:old,_dir,..}=fx;
@@ -115,6 +115,47 @@ async fn refresh_handoff_survives_restart_without_prewarm_and_reaches_jellyfin_3
         restarted.shutdown(Duration::from_secs(1)).await;
         drop(_dir);
     }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn unchanged_run_does_not_postpone_a_pending_refresh() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, _, _) = setup(&pool, ServerKind::Emby).await;
+        let stats = vane_library::run_stats::RunStats::default();
+        let mut expected = None;
+        for (created, resumed) in [(0, false), (1, false), (0, false), (0, true)] {
+            let run = sync_runs::start(&pool, task, SyncRunMode::Incremental, 0, 0)
+                .await
+                .unwrap();
+            let mut payload = serde_json::to_value(&stats).unwrap();
+            payload["created"] = serde_json::json!(created);
+            payload["resumed"] = serde_json::json!(resumed);
+            sync_runs::finish(
+                &pool,
+                run.id,
+                SyncRunStatus::Completed,
+                None,
+                &payload,
+                None,
+            )
+            .await
+            .unwrap();
+            let generation = sqlx::query_scalar::<_, uuid::Uuid>(
+                "SELECT generation FROM media_refresh_intents WHERE task_id=$1",
+            )
+            .bind(task.as_uuid())
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if created > 0 || resumed {
+                expected = Some(run.id.as_uuid());
+            }
+            assert_eq!(generation, expected);
+        }
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
 }
 
 #[tokio::test]

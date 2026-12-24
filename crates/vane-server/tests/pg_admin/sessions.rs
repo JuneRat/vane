@@ -125,7 +125,7 @@ async fn bootstrap(
                 Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap(),
             ),
             storage_overrides: vec![],
-            events: None,
+            web115: None,
             combined_auth: None,
             browser_sessions: sessions,
         },

@@ -787,7 +787,7 @@ fn persisted_move_batch_verifies_all_members_and_never_replays_partial_effects()
 }
 
 #[test]
-fn only_unrelated_directories_are_reused_until_the_last_write() {
+fn receipts_advance_without_verification_until_the_last_write() {
     let p = plan(
         &["movie.mkv", "movie.zh.srt"],
         vec![replace("movie", "renamed")],
@@ -795,38 +795,27 @@ fn only_unrelated_directories_are_reused_until_the_last_write() {
     let mut j = journal(&p).unwrap();
     let mut world = j.expected(false).unwrap();
     j.start(&world).unwrap();
-    let mut reused = false;
-    while j.current().is_some() {
+    loop {
         j.dispatch_batch().unwrap();
+        assert!(!j.defer_receipt());
         let mut receipt = None;
         for cmd in j.in_flight() {
             receipt = apply(cmd, &mut world);
         }
+        let previous = j.clone();
         j.receipt(receipt).unwrap();
-        if matches!(j.current(), Some(ExecutionCommand::MoveFile { .. })) {
-            assert_eq!(j.archive_child_for_rename(), Some(("900", "collection")));
-        } else {
-            assert!(j.archive_child_for_rename().is_none());
+        if !j.defer_receipt() {
+            break;
         }
-        let dirs = j.reusable_directories().unwrap();
-        assert!(!dirs.contains("900"));
-        if j.current_index().unwrap() + j.in_flight().len() == j.commands().len() {
-            assert!(dirs.is_empty());
-            let mut changed = world.clone();
-            let mut foreign = world["100"].clone();
-            foreign.parent_id = "50".into();
-            foreign.name = "outside.txt".into();
-            changed.insert("999".into(), foreign);
-            assert!(j.clone().observe_after(&changed).is_err());
-        } else if matches!(j.current(), Some(ExecutionCommand::RenameFile { .. })) {
-            assert!(dirs.contains("50"));
-            reused = true;
-        } else {
-            assert!(!dirs.contains("50"));
-        }
-        j.observe_after(&world).unwrap();
+        previous.validate_successor(&j).unwrap();
+        j = ExecutionJournal::restore(&p, j.snapshot().clone()).unwrap();
+        assert!(j.snapshot().steps[0].observed_mtime.is_none());
     }
-    assert!(reused);
+    let mut changed = world.clone();
+    changed.get_mut("100").unwrap().size_bytes = "99999".into();
+    assert!(j.observe_after(&changed).is_err());
+    j.observe_after(&world).unwrap();
+    assert_eq!(j.snapshot().status, Status::Completed);
 }
 
 #[test]
@@ -851,7 +840,7 @@ fn recycle_batch_waits_only_for_unchanged_survivors_and_requires_a_receipt() {
             j.commands().get(j.current_index().unwrap() + 1),
             Some(ExecutionCommand::Recycle { .. })
         ) {
-            assert!(j.reusable_directories().unwrap().is_empty());
+            assert!(!j.defer_receipt());
             let mut changed = world.clone();
             let mut foreign = world["100"].clone();
             foreign.parent_id = "50".into();

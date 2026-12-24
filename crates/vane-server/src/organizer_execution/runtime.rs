@@ -1,20 +1,19 @@
 //! PostgreSQL and shared-cloud adapters for organizer execution.
-use super::{AccountInfo, App, ExecutionError, Result, live, world};
+use super::{AccountInfo, App, ExecutionError, live, world};
 use crate::OrchestrationError;
+#[cfg(feature = "test-hooks")]
+use std::sync::Arc;
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
-use vane_core::{enums::QuotaClass, ids::FileId};
+use vane_core::enums::QuotaClass;
 use vane_db::{DbError, repos::organizer_executions as repo};
-use vane_drivers::{DriverError, ErrorKind, open115::organizer_write::OrganizerWrite};
+use vane_drivers::{DriverError, ErrorKind};
 use vane_library_adapter::Channel;
 use vane_organizer::{
-    ExecutionCommand, ExecutionJournal, ExecutionObservationError, ExecutionObserver, ExecutionRun,
-    ExecutionStore, ExecutionWriteOutcome, ExecutionWriter, OrganizerError,
+    ExecutionCommand, ExecutionObservationError, ExecutionObserver, ExecutionRun, ExecutionStore,
+    ExecutionWorld, ExecutionWriteOutcome, ExecutionWriter, ObservationScope, OrganizerError,
     enums::OrganizerExecutionEnvironment as Environment,
 };
 
@@ -25,7 +24,7 @@ pub(super) struct Stats {
     batches: std::sync::atomic::AtomicU64,
     batched_items: std::sync::atomic::AtomicU64,
     full_checks: std::sync::atomic::AtomicU64,
-    local_checks: std::sync::atomic::AtomicU64,
+    archive_checks: std::sync::atomic::AtomicU64,
 }
 impl Runtime<'_> {
     pub(super) fn report(
@@ -42,10 +41,10 @@ impl Runtime<'_> {
             execution.journal().snapshot().status.as_str()
         };
         let s = &self.stats;
-        let source_reads = self.pages.source_reads.load(Ordering::Relaxed);
-        let target_reads = self.pages.target_reads.load(Ordering::Relaxed);
-        let child_reads = self.pages.child_reads.load(Ordering::Relaxed);
-        let trash_reads = self.pages.trash_reads.load(Ordering::Relaxed);
+        let source_reads = self.reads.source_reads.load(Ordering::Relaxed);
+        let target_reads = self.reads.target_reads.load(Ordering::Relaxed);
+        let child_reads = self.reads.child_reads.load(Ordering::Relaxed);
+        let trash_reads = self.reads.trash_reads.load(Ordering::Relaxed);
         let ancestor_reads = s.ancestor_reads.load(Ordering::Relaxed);
         let other_reads = wire.reads.saturating_sub(
             source_reads + target_reads + child_reads + trash_reads + ancestor_reads,
@@ -55,14 +54,15 @@ impl Runtime<'_> {
             reads=wire.reads,writes=wire.writes,quota_ms=wire.wait.as_millis() as u64,
             verify_ms=s.verify_ms.load(Ordering::Relaxed),batches=s.batches.load(Ordering::Relaxed),
             batched_items=s.batched_items.load(Ordering::Relaxed),
-            full_checks=s.full_checks.load(Ordering::Relaxed),local_checks=s.local_checks.load(Ordering::Relaxed),
-            cached_pages=self.pages.hits.load(Ordering::Relaxed),"organizer execution finished");
+            full_checks=s.full_checks.load(Ordering::Relaxed),archive_checks=s.archive_checks.load(Ordering::Relaxed),
+            "organizer execution finished");
     }
 }
 
 pub(super) struct Runtime<'a> {
     pub(super) stats: Stats,
-    pub(super) pages: crate::organizer::Pages,
+    pub(super) prechecked: bool,
+    pub(super) reads: crate::organizer::Reads,
     pub(super) app: &'a App,
     #[cfg(feature = "test-hooks")]
     pub(super) admission_gate: Option<&'a (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -85,7 +85,10 @@ impl ExecutionStore for Runtime<'_> {
         repo::cancel_requested(&self.app.pool, id).await
     }
     async fn admitted(&self, execution: &ExecutionRun) -> bool {
-        execution.environment() == Environment::Offline || live(self.app).await.is_ok()
+        (execution.environment() == Environment::Offline || live(self.app).await.is_ok())
+            && super::checked_binding(self.app, execution.plan(), None)
+                .await
+                .is_ok()
     }
 }
 #[async_trait::async_trait]
@@ -94,11 +97,11 @@ impl ExecutionObserver for Runtime<'_> {
     async fn observe(
         &self,
         execution: &ExecutionRun,
-        after: bool,
+        scope: ObservationScope,
     ) -> std::result::Result<(AccountInfo, vane_organizer::ExecutionWorld), ExecutionObservationError>
     {
         let start = std::time::Instant::now();
-        let result = self.inspect_world(execution, after).await;
+        let result = self.inspect_world(execution, scope).await;
         self.stats
             .verify_ms
             .fetch_add(start.elapsed().as_millis() as u64, Ordering::Relaxed);
@@ -110,7 +113,7 @@ impl Runtime<'_> {
         &self,
         execution: &ExecutionRun,
         roots: Option<crate::organizer::Paths>,
-    ) -> std::result::Result<AccountInfo, ExecutionObservationError> {
+    ) -> std::result::Result<(AccountInfo, String), ExecutionObservationError> {
         let start = vane_cloud::traffic::read_count();
         let result = super::checked_binding(self.app, execution.plan(), roots).await;
         self.stats.ancestor_reads.fetch_add(
@@ -122,166 +125,151 @@ impl Runtime<'_> {
     async fn inspect_world(
         &self,
         execution: &ExecutionRun,
-        after: bool,
+        scope: ObservationScope,
     ) -> std::result::Result<(AccountInfo, vane_organizer::ExecutionWorld), ExecutionObservationError>
     {
-        let incremental = after && self.stats.full_checks.load(Ordering::Relaxed) > 0;
-        let mut reusable = if incremental {
-            execution
-                .journal()
-                .reusable_directories()
-                .map_err(|_| ExecutionObservationError::FactsChanged)?
-        } else {
-            Default::default()
-        };
-        let mut witness = execution
-            .journal()
-            .archive_child_for_rename()
-            .filter(|_| incremental && self.pages.paths_supported.load(Ordering::Relaxed));
-        if witness.is_some() {
-            let b = execution
-                .plan()
-                .snapshot()
-                .binding
-                .as_ref()
-                .ok_or(ExecutionObservationError::BindingChanged)?;
-            reusable.insert(b.target_dir_id.clone());
+        use ExecutionObservationError::{BindingChanged, FactsChanged, ReadFailed};
+        let plan = execution.plan();
+        let journal = execution.journal();
+        // Only a fresh reservation still holding its admission locks owns the
+        // live baseline. A resumed pending execution must scan again.
+        if self.prechecked
+            && scope == ObservationScope::Before
+            && journal.snapshot().status == vane_organizer::enums::OrganizerExecutionStatus::Pending
+        {
+            let (info, _) = self.check_roots(execution, None).await?;
+            return Ok((info, journal.snapshot().baseline.clone()));
         }
-        let mut full = !self.pages.retain(&reusable);
-        let info = self
-            .check_roots(execution, full.then(Default::default))
-            .await?;
-        // Async delete can return before the listing changes. Observe from
-        // the old directory scope so a still-visible empty folder is readable.
-        let recycle = after
-            && matches!(
-                execution.journal().current(),
-                Some(ExecutionCommand::Recycle { .. })
-            );
+        if scope == ObservationScope::Archive {
+            self.stats.archive_checks.fetch_add(1, Ordering::Relaxed);
+            let (info, target_path) = self.check_roots(execution, None).await?;
+            let actual = self.archive(execution, &info, &target_path).await?;
+            self.check_roots(execution, None).await?;
+            return Ok((info, actual));
+        }
+
+        let after = scope == ObservationScope::After;
+        let recycle = after && matches!(journal.current(), Some(ExecutionCommand::Recycle { .. }));
         let mut delays = [300, 900, 1800].into_iter();
-        let mut info = info;
         loop {
-            self.pages.begin(witness.map(|(id, _)| id));
-            let counter = if full {
-                &self.stats.full_checks
-            } else {
-                &self.stats.local_checks
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
+            // Recovery and destructive boundaries retain independent isolation
+            // checks on both sides of a fresh scan, including recycle polls.
+            self.stats.full_checks.fetch_add(1, Ordering::Relaxed);
+            let (info, _) = self
+                .check_roots(execution, Some(Default::default()))
+                .await?;
             let actual = world(
                 self.app,
                 &info,
-                execution.plan(),
-                Some(execution.journal()),
+                plan,
+                Some(journal),
                 after && !recycle,
-                Some(&self.pages),
+                &self.reads,
             )
             .await
             .map_err(|error| match error {
-                ExecutionError::Domain(OrganizerError::ExecutionFactsChanged) => {
-                    ExecutionObservationError::FactsChanged
-                }
-                _ => ExecutionObservationError::ReadFailed,
+                ExecutionError::Domain(OrganizerError::ExecutionFactsChanged) => FactsChanged,
+                _ => ReadFailed,
             })?;
-            let Some(paths) = self
-                .pages
-                .finish(witness)
-                .map_err(|_| ExecutionObservationError::BindingChanged)?
-            else {
-                // Older providers can omit path[]. Never advance to the rename
-                // without seeing either its parent listing or its complete path.
-                witness = None;
-                full = true;
-                self.pages.retain(&Default::default());
-                info = self
-                    .check_roots(execution, Some(Default::default()))
-                    .await?;
-                continue;
-            };
-            // Keep independent post-scan root checks for complete observations.
-            info = self
-                .check_roots(
-                    execution,
-                    Some(if full { Default::default() } else { paths }),
-                )
+            self.reads.finish().map_err(|_| BindingChanged)?;
+            let (info, _) = self
+                .check_roots(execution, Some(Default::default()))
                 .await?;
             if recycle
-                && execution.journal().recycle_pending(&actual)
+                && journal.recycle_pending(&actual)
                 && let Some(ms) = delays.next()
             {
-                // An asynchronous recycle must never poll its own cached response.
-                self.pages.retain(&Default::default());
                 tokio::time::sleep(Duration::from_millis(ms)).await;
                 continue;
             }
             return Ok((info, actual));
         }
     }
-}
-fn request(j: &ExecutionJournal) -> Result<OrganizerWrite> {
-    let file = |id: &str| FileId::new(id).map_err(|_| ExecutionError::BindingChanged);
-    let batch = j.in_flight();
-    if batch.len() > 1 {
-        let ids = batch
-            .iter()
-            .map(|cmd| match cmd {
-                ExecutionCommand::MoveFile { file_id, .. }
-                | ExecutionCommand::Recycle { file_id, .. } => file(file_id),
-                _ => Err(ExecutionError::BindingChanged),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        return match &batch[0] {
-            ExecutionCommand::MoveFile {
-                directory_step,
-                target_dir_id,
-                ..
-            } => Ok(OrganizerWrite::MoveBatch {
-                ids,
-                parent: file(j.move_parent_for(*directory_step, target_dir_id.as_deref())?)?,
-            }),
-            ExecutionCommand::Recycle { parent_id, .. } => Ok(OrganizerWrite::RecycleBatch {
-                ids,
-                parent: file(parent_id)?,
-            }),
-            _ => Err(ExecutionError::BindingChanged),
-        };
+
+    async fn archive(
+        &self,
+        execution: &ExecutionRun,
+        info: &AccountInfo,
+        target_path: &str,
+    ) -> Result<ExecutionWorld, ExecutionObservationError> {
+        use ExecutionObservationError::{BindingChanged, FactsChanged, ReadFailed};
+        use vane_core::ids::FileId;
+        let journal = execution.journal();
+        let root = &execution
+            .plan()
+            .snapshot()
+            .binding
+            .as_ref()
+            .ok_or(BindingChanged)?
+            .target_dir_id;
+        let expected = journal.expected(true).map_err(|_| FactsChanged)?;
+        let dirs = journal.archive_directories().map_err(|_| FactsChanged)?;
+        let mut scan = super::CompleteScan::with_reads(self.app, info, Some(&self.reads))
+            .map_err(|_| ReadFailed)?;
+        let mut actual = ExecutionWorld::new();
+        let mut pending = dirs.clone();
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(id) = pending.pop_first() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let file = FileId::new(&id).map_err(|_| BindingChanged)?;
+            for row in scan.list(&file).await.map_err(|_| ReadFailed)? {
+                let (key, fact) =
+                    vane_organizer::observed_execution_fact(row).map_err(|_| FactsChanged)?;
+                actual.insert(key, fact);
+            }
+            let path = self.reads.finish().map_err(|_| BindingChanged)?.remove(&id);
+            // Without inline paths prove the child via its parent listing.
+            // Only the root itself needs an independent path query.
+            let chain = if let Some(nodes) = path {
+                crate::directory_path::breadcrumbs(nodes, &id).map_err(|_| BindingChanged)?
+            } else if &id == root {
+                let start = vane_cloud::traffic::read_count();
+                let result = crate::directory_path::resolve_with_wait(
+                    self.app,
+                    info.id(),
+                    &file,
+                    crate::organizer::READ_ADMISSION_TIMEOUT,
+                )
+                .await;
+                self.stats.ancestor_reads.fetch_add(
+                    vane_cloud::traffic::read_count().saturating_sub(start),
+                    Ordering::Relaxed,
+                );
+                result.map_err(|_| BindingChanged)?
+            } else {
+                let parent = &expected.get(&id).ok_or(FactsChanged)?.parent_id;
+                pending.insert(parent.clone());
+                continue;
+            };
+            let pos = chain
+                .iter()
+                .position(|node| &node.id == root && node.path == target_path)
+                .ok_or(BindingChanged)?;
+            for pair in chain[pos..].windows(2) {
+                let child = expected.get(&pair[1].id).ok_or(FactsChanged)?;
+                if !child.is_dir || child.parent_id != pair[0].id || child.name != pair[1].name {
+                    return Err(FactsChanged);
+                }
+            }
+        }
+        for id in &seen {
+            if id == root {
+                continue;
+            }
+            let dir = expected.get(id).ok_or(FactsChanged)?;
+            if seen.contains(&dir.parent_id)
+                && actual.get(id).is_none_or(|row| {
+                    !row.is_dir || row.parent_id != dir.parent_id || row.name != dir.name
+                })
+            {
+                return Err(FactsChanged);
+            }
+        }
+        actual.retain(|_, fact| dirs.contains(&fact.parent_id));
+        Ok(actual)
     }
-    Ok(match j.current().ok_or(ExecutionError::NotFound)? {
-        ExecutionCommand::CreateDirectory {
-            parent_id,
-            parent_step,
-            name,
-        } => OrganizerWrite::CreateDirectory {
-            parent: file(match parent_step {
-                Some(i) => j.directory_id(*i)?,
-                None => parent_id,
-            })?,
-            name: name.clone(),
-        },
-        ExecutionCommand::MoveFile {
-            file_id,
-            directory_step,
-            target_dir_id,
-        } => OrganizerWrite::MoveFile {
-            id: file(file_id)?,
-            parent: file(j.move_parent_for(*directory_step, target_dir_id.as_deref())?)?,
-        },
-        ExecutionCommand::RenameFile { file_id, name, .. } => OrganizerWrite::RenameFile {
-            id: file(file_id)?,
-            name: name.clone(),
-        },
-        ExecutionCommand::Recycle { file_id, parent_id } => OrganizerWrite::Recycle {
-            id: file(file_id)?,
-            parent: file(parent_id)?,
-        },
-        ExecutionCommand::MoveToTrash {
-            file_id,
-            trash_dir_id,
-        } => OrganizerWrite::MoveFile {
-            id: file(file_id)?,
-            parent: file(trash_dir_id)?,
-        },
-    })
 }
 #[async_trait::async_trait]
 impl ExecutionWriter<AccountInfo> for Runtime<'_> {
@@ -291,11 +279,13 @@ impl ExecutionWriter<AccountInfo> for Runtime<'_> {
         execution: &ExecutionRun,
         cancel: &AtomicBool,
     ) -> ExecutionWriteOutcome {
-        let Ok(request) = request(execution.journal()) else {
+        let Some(adapter) = self.app.provider(info.driver_kind().as_str()).organizer else {
+            return ExecutionWriteOutcome::NotSent;
+        };
+        let Ok(request) = adapter.prepare(execution.journal()) else {
             return ExecutionWriteOutcome::Unknown;
         };
         let app = self.app;
-        let driver = Arc::clone(&app.open115);
         let id = execution.id();
         let environment = execution.environment();
         let locally_declined = AtomicBool::new(false);
@@ -311,11 +301,10 @@ impl ExecutionWriter<AccountInfo> for Runtime<'_> {
                 Duration::from_secs(30),
                 Duration::from_secs(30),
                 move |creds| {
-                    let driver = Arc::clone(&driver);
                     let request = request.clone();
                     async move {
-                        driver
-                            .organizer_write_checked(&creds, &request, || async {
+                        request
+                            .send(&creds, || async {
                                 #[cfg(feature = "test-hooks")]
                                 if let Some((entered, resume)) = admission_gate {
                                     entered.notify_one();

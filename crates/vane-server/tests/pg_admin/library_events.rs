@@ -284,7 +284,7 @@ async fn event_settlement_crash_keeps_newer_hints_and_coverage_gaps() {
 
 #[tokio::test]
 #[ignore]
-async fn event_unknown_positions_are_reviewed_without_cleanup_and_cancel_unblocks_queue() {
+async fn event_unknown_positions_are_reviewed_without_cleanup_and_retry_is_independent() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, _, _) = setup(&pool).await;
         let binding = source(&fx, task).await;
@@ -334,11 +334,12 @@ async fn event_unknown_positions_are_reviewed_without_cleanup_and_cancel_unblock
             0
         );
         queue::retry(&pool, task, member.job_id()).await.unwrap();
-        assert!(
+        assert_eq!(
             queue::due_jobs(&pool, AccountId::from_uuid(binding.account_id))
                 .await
                 .unwrap()
-                .is_empty()
+                .len(),
+            1
         );
         repo::cancel(&pool, q.id()).await.unwrap();
         wait_state(&fx.app, q.id(), State::Cancelled).await;
@@ -577,6 +578,91 @@ async fn event_directory_selection_keeps_subtrees_but_never_expands_root_recursi
                 .all(|j| j.needs_review
                     && j.issue_code.as_deref()
                         == Some(vane_library::enums::EventIssue::Bound.as_str()))
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn event_mixed_batch_reviews_only_the_unknown_members_in_a_shared_directory() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, _, _) = setup(&pool).await;
+        // A sibling of the task root is confirmed outside for all 44 hints.
+        sqlx::query(
+            "UPDATE sync_tasks SET remote_root_id='20',remote_root_path='/Other' WHERE id=$1",
+        )
+        .bind(task.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let binding = source(&fx, task).await;
+        let files: Vec<_> = (101..145).map(|id| id.to_string()).collect();
+        hints(&pool, &binding, &files).await;
+        let seed = selection(&pool, &binding, "10").await;
+        assert_eq!(seed.members().len(), 44);
+        let members = seed
+            .members()
+            .iter()
+            .map(|m| {
+                Member::new(
+                    m.job_id(),
+                    m.generation(),
+                    m.file_id().into(),
+                    "10".into(),
+                    false,
+                    m.file_id() >= "133",
+                    false,
+                )
+                .unwrap()
+            })
+            .collect();
+        let batch = Batch::new(1, members).unwrap();
+        let q = PgStore(pool.clone())
+            .accept_events(&binding, &batch)
+            .await
+            .unwrap();
+        wait_state(&fx.app, q.id(), State::NeedsReview).await;
+        assert_eq!(claim_count(&pool, q.id()).await, 0);
+        let run = sync_runs::get(&pool, SyncRunId::from_uuid(q.id()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            run.stats["event_outside_directories"],
+            serde_json::json!(["10"])
+        );
+        assert_eq!(run.stats["directory_requests"], 0);
+        let reviewed = queue::jobs(&pool, task).await.unwrap();
+        assert_eq!(reviewed.len(), 12);
+        assert!(
+            reviewed
+                .iter()
+                .all(|j| j.needs_review && !j.pending && j.file_id.as_str() >= "133")
+        );
+        let cleared: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM task_event_jobs WHERE library_request_id=$1
+            AND NOT pending AND NOT needs_review AND issue_code IS NULL",
+        )
+        .bind(q.id())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(cleared, 32);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM library_missing")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
         );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

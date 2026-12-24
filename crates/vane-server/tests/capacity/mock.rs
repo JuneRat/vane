@@ -18,6 +18,7 @@ pub struct Calls {
     pub permissions: AtomicU64,
     pub probes: AtomicU64,
     pub refreshes: AtomicU64,
+    pub refresh_revision: AtomicU64,
 }
 impl Calls {
     pub fn snapshot(&self) -> Value {
@@ -116,11 +117,15 @@ async fn files(
             let members = &s.data.members[dir];
             let child = usize::from((2..33).contains(&dir));
             let total = members.len() * 3 + child;
-            let entries = (offset..(offset + limit).min(total))
+            let mut entries: Vec<Value> = (offset..(offset + limit).min(total))
                 .map(|j| if child == 1 && j == 0 {
                     json!({"fid":(101+dir).to_string(),"pid":cid,"fn":format!("deep-{}",dir-1),"fc":"0","aid":"1"})
                 } else { let j=j-child; s.data.entry(members[j / 3], j % 3) })
                 .collect();
+            if dir == 34 && offset == 0 && !entries.is_empty() {
+                let revision = s.calls.refresh_revision.load(Ordering::Relaxed);
+                entries[0]["upt"] = json!((1_700_000_000 + revision).to_string());
+            }
             (s.data.chain(dir), total, entries)
         }
     };

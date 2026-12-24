@@ -132,20 +132,6 @@ impl RecheckCtx<'_> {
         Ok(())
     }
 
-    /// One listing slot for a remote recheck — a background probe, P2. An
-    /// open SyncBreaker aborts the whole recheck round (entries stay pending)
-    /// instead of hammering a throttled account.
-    async fn acquire(&self) -> Result<crate::quota::Admission> {
-        self.governor
-            .acquire_owned(
-                self.account_id,
-                Channel::List,
-                vane_core::enums::QuotaClass::Background,
-            )
-            .await
-            .map_err(|e| AdapterError::RecheckAborted(format!("quota: {e}")))
-    }
-
     async fn request<T, Fut>(
         &mut self,
         pool: &sqlx::PgPool,
@@ -155,10 +141,23 @@ impl RecheckCtx<'_> {
         Fut: std::future::Future<Output = std::result::Result<T, DriverError>>,
     {
         self.check().await?;
-        let permit = self.acquire().await?;
-        self.check().await?;
-        self.creds = self.source.load(self.account_id).await?;
-        let result = call(self.creds.clone()).await;
+        let (mut permit, creds) = self
+            .governor
+            .acquire_checked(
+                self.account_id,
+                Channel::List,
+                vane_core::enums::QuotaClass::Background,
+                None,
+                || async {
+                    let creds = self.source.load(self.account_id).await?;
+                    self.check().await?;
+                    Ok(creds)
+                },
+                |e| AdapterError::RecheckAborted(format!("quota: {e}")),
+            )
+            .await?;
+        self.creds = creds;
+        let result = permit.send(call(self.creds.clone())).await;
         let rate_limited = matches!(
             &result,
             Err(DriverError::Upstream {

@@ -1,4 +1,4 @@
-//! `open115` — 115 Open Platform adapter (architecture.md §5).
+//! `drive115::openapi` — 115 Open Platform adapter (architecture.md §5).
 //!
 //! Wire facts verified in Wave 0:
 //! * auth → `passportapi.115.com`, QR status → `qrcodeapi.115.com`, files → `proapi.115.com`;
@@ -10,7 +10,6 @@
 mod api;
 mod auth;
 pub mod error;
-pub mod events;
 mod http;
 pub mod model;
 pub mod offline;
@@ -191,62 +190,6 @@ impl Open115Driver {
         self.page_size
     }
 
-    /// Read the authorized user's cloud download allowance using OpenAPI only.
-    pub async fn offline_quota(
-        &self,
-        creds: &Credentials,
-    ) -> Result<offline::OfflineQuota, DriverError> {
-        measured("offline_quota", offline::quota(&self.http, creds)).await
-    }
-
-    /// Read one page of the authorized user's cloud downloads.
-    pub async fn offline_tasks(
-        &self,
-        creds: &Credentials,
-        page: u32,
-    ) -> Result<offline_tasks::OfflineTaskPage, DriverError> {
-        measured(
-            "offline_tasks",
-            offline_tasks::list(&self.http, creds, page),
-        )
-        .await
-    }
-
-    /// Add validated links. Partial failures are returned individually.
-    pub async fn offline_add(
-        &self,
-        creds: &Credentials,
-        links: &offline_tasks::OfflineLinks,
-    ) -> Result<Vec<offline_tasks::OfflineAddResult>, DriverError> {
-        measured("offline_add", offline_tasks::add(&self.http, creds, links)).await
-    }
-
-    /// Remove a task record, retaining its netdisk source files.
-    pub async fn offline_delete(
-        &self,
-        creds: &Credentials,
-        hash: &vane_core::ids::OfflineTaskHash,
-    ) -> Result<(), DriverError> {
-        measured(
-            "offline_delete",
-            offline_tasks::delete(&self.http, creds, hash),
-        )
-        .await
-    }
-
-    /// Clear completed or failed records, retaining their source files.
-    pub async fn offline_clear(
-        &self,
-        creds: &Credentials,
-        scope: vane_cloud::enums::OfflineClearScope,
-    ) -> Result<(), DriverError> {
-        measured(
-            "offline_clear",
-            offline_tasks::clear(&self.http, creds, scope),
-        )
-        .await
-    }
-
     /// Shared handle for the registry.
     #[must_use]
     pub fn shared(self) -> Arc<dyn StorageDriver> {
@@ -284,6 +227,76 @@ impl Open115Driver {
 }
 
 #[async_trait]
+impl crate::downloads::CloudDownloads for Open115Driver {
+    /// Read the authorized user's cloud download allowance using OpenAPI only.
+    async fn offline_quota(
+        &self,
+        creds: &Credentials,
+    ) -> Result<offline::OfflineQuota, DriverError> {
+        measured("offline_quota", offline::quota(&self.http, creds)).await
+    }
+
+    /// Read one page of the authorized user's cloud downloads.
+    async fn offline_tasks(
+        &self,
+        creds: &Credentials,
+        page: u32,
+    ) -> Result<offline_tasks::OfflineTaskPage, DriverError> {
+        measured(
+            "offline_tasks",
+            offline_tasks::list(&self.http, creds, page),
+        )
+        .await
+    }
+
+    /// Add validated links. Partial failures are returned individually.
+    async fn offline_add(
+        &self,
+        creds: &Credentials,
+        links: &offline_tasks::OfflineLinks,
+    ) -> Result<Vec<offline_tasks::OfflineAddResult>, DriverError> {
+        measured("offline_add", offline_tasks::add(&self.http, creds, links)).await
+    }
+
+    /// Remove a task record, retaining its netdisk source files.
+    async fn offline_delete(
+        &self,
+        creds: &Credentials,
+        hash: &vane_core::ids::OfflineTaskHash,
+    ) -> Result<(), DriverError> {
+        measured(
+            "offline_delete",
+            offline_tasks::delete(&self.http, creds, hash),
+        )
+        .await
+    }
+
+    /// Clear completed or failed records, retaining their source files.
+    async fn offline_clear(
+        &self,
+        creds: &Credentials,
+        scope: vane_cloud::enums::OfflineClearScope,
+    ) -> Result<(), DriverError> {
+        measured(
+            "offline_clear",
+            offline_tasks::clear(&self.http, creds, scope),
+        )
+        .await
+    }
+
+    fn rejection(&self, code: u64) -> Option<&'static str> {
+        match code {
+            91006 => Some("115 存储空间不足"),
+            1000011 => Some("一次最多添加 115 个链接"),
+            1000012 => Some("115 云下载配额已用完"),
+            990002 => Some("链接、目录或任务参数无效"),
+            980004 => Some("115 操作失败，请稍后核对任务列表"),
+            _ => None,
+        }
+    }
+}
+
+#[async_trait]
 impl StorageDriver for Open115Driver {
     fn kind(&self) -> DriverKind {
         DriverKind::Open115
@@ -294,7 +307,6 @@ impl StorageDriver for Open115Driver {
             paginated_listing: true,
             download_url_ua_bound: true,
             search_by_sha1: true,
-            pick_code_is_play_key: true,
             flat_recent_listing: true,
             ancestor_chain: true,
         }

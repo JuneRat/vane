@@ -7,6 +7,7 @@ pub(super) struct AccountOut {
     pub(super) id: Uuid,
     pub(super) name: String,
     pub(super) driver_kind: String,
+    capabilities: crate::providers::Capabilities,
     pub(super) status: String,
     pub(super) ip_scope: String,
     pub(super) limits: QuotaParams,
@@ -51,7 +52,7 @@ pub(super) async fn accounts_create() -> ApiResult<Json<serde_json::Value>> {
     Err(ApiError::new(
         StatusCode::METHOD_NOT_ALLOWED,
         "method_not_allowed",
-        "accounts are created only by POST /api/v1/accounts/115/device-code + poll after a successful authorization",
+        "请通过对应网盘驱动的授权入口添加账号",
     ))
 }
 
@@ -243,6 +244,7 @@ pub(super) fn account_snapshot(
         id: r.id,
         name: r.name.clone(),
         driver_kind: r.driver_kind.clone(),
+        capabilities: app.provider(&r.driver_kind).capabilities(),
         status: r.status.clone(),
         ip_scope: r.ip_scope.clone(),
         // Keep other accounts and non-quota actions available if one row cannot decode.
@@ -279,73 +281,9 @@ pub(super) async fn account_delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-// ------------------------------------------------------- 115 device flow
-
-#[derive(Deserialize)]
-pub(super) struct DeviceCodeRequest {
-    pub(super) account_name: String,
-    #[serde(default)]
-    pub(super) target_account_id: Option<Uuid>,
-}
-
-#[derive(Serialize)]
-pub(super) struct DeviceCodeResponse {
-    pub(super) session_id: String,
-    pub(super) qrcode_content: String,
-    #[serde(with = "time::serde::rfc3339")]
-    pub(super) expires_at: OffsetDateTime,
-}
-
-pub(super) async fn device_code(
-    State(state): State<Arc<AdminState>>,
-    Json(body): Json<DeviceCodeRequest>,
-) -> ApiResult<Json<DeviceCodeResponse>> {
-    if body.account_name.trim().is_empty() {
-        return Err(ApiError::bad_request("account_name must not be empty"));
-    }
-    let app_id = settings::effective_app_id(&state.app)
-        .await?
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::CONFLICT,
-                "app_id_required",
-                "请先在全局设置中配置 115 App ID",
-            )
-        })?;
-    let view = state
-        .app
-        .sessions
-        .start(
-            Arc::clone(&state.app.open115),
-            state.app.pool.clone(),
-            Arc::clone(&state.app.key),
-            app_id,
-            body.account_name,
-            body.target_account_id.map(AccountId::from_uuid),
-        )
-        .await?;
-    Ok(Json(DeviceCodeResponse {
-        session_id: view.session_id,
-        qrcode_content: view
-            .qrcode_content
-            .ok_or_else(|| ApiError::internal("session without QR content"))?,
-        expires_at: view.expires_at,
-    }))
-}
-
-#[derive(Deserialize)]
-pub(super) struct PollRequest {
-    pub(super) session_id: String,
-}
-
-pub(super) async fn device_poll(
-    State(state): State<Arc<AdminState>>,
-    Json(body): Json<PollRequest>,
-) -> ApiResult<Json<SessionView>> {
-    state
-        .app
-        .sessions
-        .get(&body.session_id)
-        .map(Json)
-        .ok_or_else(|| ApiError::not_found("session expired or unknown"))
+pub(super) async fn drivers(State(state): State<Arc<AdminState>>) -> Json<Vec<serde_json::Value>> {
+    Json(state.app.drivers.kinds().into_iter().map(|kind| {
+        let name = kind.as_str();
+        serde_json::json!({"driver_kind": name, "capabilities": state.app.provider(name).capabilities()})
+    }).collect())
 }

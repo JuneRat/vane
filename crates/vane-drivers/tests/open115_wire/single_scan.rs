@@ -1,13 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 use serde_json::json;
-use vane_drivers::open115::{
-    DeviceCode,
-    events::{EventClient, EventCookie, EventError},
+use vane_drivers::drive115::{
+    openapi::DeviceCode,
+    web::{WebClient, WebCookie, WebError},
 };
 
-fn cookie() -> EventCookie {
-    EventCookie::new("UID=42_A1; CID=private-c; SEID=private-s; KID=private-k").unwrap()
+fn cookie() -> WebCookie {
+    WebCookie::new("UID=42_A1; CID=private-c; SEID=private-s; KID=private-k").unwrap()
 }
 fn code() -> DeviceCode {
     DeviceCode {
@@ -31,7 +31,7 @@ async fn cookie_confirms_exact_openapi_ticket_without_bearer_or_pkce_disclosure(
             .mount(&wire)
             .await;
     }
-    let client = EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap();
+    let client = WebClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap();
     client.confirm_openapi(&cookie(), &code()).await.unwrap();
     let requests = wire.received_requests().await.unwrap();
     assert_eq!(requests[0].url.path(), "/api/2.0/prompt.php");
@@ -60,22 +60,22 @@ async fn cookie_confirms_exact_openapi_ticket_without_bearer_or_pkce_disclosure(
 #[tokio::test]
 async fn automatic_confirmation_fails_closed_and_never_follows_redirects() {
     let wire = MockServer::start().await;
-    let client = EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap();
+    let client = WebClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap();
     for (status, body, expected) in [
-        (200, json!({"data":{}}), EventError::Protocol),
+        (200, json!({"data":{}}), WebError::Protocol),
         (
             200,
             json!({"state":false,"errno":99,"error":"private-cookie"}),
-            EventError::Auth,
+            WebError::Auth,
         ),
-        (200, json!({"state":true,"errno":99}), EventError::Protocol),
+        (200, json!({"state":true,"errno":99}), WebError::Protocol),
         (
             200,
             json!({"state":true,"code":"private-token"}),
-            EventError::Protocol,
+            WebError::Protocol,
         ),
-        (429, json!({}), EventError::RateLimited),
-        (302, json!({}), EventError::Transport),
+        (429, json!({}), WebError::RateLimited),
+        (302, json!({}), WebError::Transport),
     ] {
         wire.reset().await;
         Mock::given(path("/api/2.0/prompt.php"))
@@ -104,14 +104,14 @@ async fn automatic_confirmation_fails_closed_and_never_follows_redirects() {
             .confirm_openapi(&cookie(), &code())
             .await
             .unwrap_err(),
-        EventError::Protocol
+        WebError::Protocol
     );
 }
 
 #[tokio::test]
 async fn cookie_confirmation_reports_invalid_app_ids_without_misdiagnosing_cookie_expiry() {
     let wire = MockServer::start().await;
-    let client = EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap();
+    let client = WebClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap();
     for endpoint in ["/api/2.0/prompt.php", "/api/2.0/slogin.php"] {
         for (status, state, field, business_code) in [
             (200, json!(false), "code", json!(40140106)),
@@ -142,7 +142,7 @@ async fn cookie_confirmation_reports_invalid_app_ids_without_misdiagnosing_cooki
                 .confirm_openapi(&cookie(), &code())
                 .await
                 .unwrap_err();
-            assert_eq!(error, EventError::AppMisconfigured);
+            assert_eq!(error, WebError::AppMisconfigured);
             assert!(!format!("{error} {error:?}").contains("private"));
             let requests = wire.received_requests().await.unwrap();
             assert_eq!(

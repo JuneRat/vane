@@ -449,7 +449,8 @@ pub async fn update_window_snapshot(
          VALUES ($1, $2)
          ON CONFLICT (account_id) DO UPDATE SET
            window_snapshot = EXCLUDED.window_snapshot,
-           updated_at = NOW()",
+           updated_at = NOW()
+         WHERE account_quota_states.window_snapshot IS DISTINCT FROM EXCLUDED.window_snapshot",
     )
     .bind(id.as_uuid())
     .bind(snapshot)

@@ -6,12 +6,36 @@
 | --- | --- |
 | 部署 | [Beta 7 预发布](nas-postgres.md#beta-7-预发布) · [Beta 5 预发布](nas-postgres.md#beta-5-预发布) · [Beta 4 与 511237a](nas-postgres.md) · [通知与发布](release-notification-2026-12-17.md) · [ba808dd](nas-candidate-ba808dd.md) · [旧单镜像](nas-single-image.md) · [Beta 1](#nas-beta-1) |
 | 版本与迁移 | [家庭版隔离回归](#家庭版隔离回归) · [2026-12-23 UID 基线](#uid-基线与受管-strm) · [2026-12-12 新基线](current-architecture-migration-2026-12-12.md) · [本地镜像切换](local-image-switch-2026-12-11.md) · [固定候选](mainline-candidate-2026-12-11.md)（[数据](mainline-candidate-2026-12-11.json)） · [真实入库与播放](mainline-e2e-2026-12-11.md) · [早期交付](redesign-delivery.md) |
-| 真实环境 | [人工反馈](manual-acceptance.md) · [客户端记录与模板](client-acceptance.md) · [媒体发现](media-discovery-prewarm-2026-12-12.md) · [节点隔离与重启](proxy-node-restart-2026-12-12.md) |
+| 真实环境 | [生活事件积压恢复](#生活事件积压恢复) · [人工反馈](manual-acceptance.md) · [客户端记录与模板](client-acceptance.md) · [媒体发现](media-discovery-prewarm-2026-12-12.md) · [节点隔离与重启](proxy-node-restart-2026-12-12.md) |
 | 115 | [接口事实](../api/115.md) · [事件](../api/115-events.md) · [受控缺失样本](open115-missing-controlled-2026-12-10.json) · [接续证明](open115-missing-controlled-2026-12-10-proof.json) |
 | 媒体协议 | 2026-12-23 [VidHub 实机续播](../api/emby.md#vidhub-实机续播对照) · [10 部随机分组](../api/emby.md#vidhub-随机分组续播试验) · [115 分段对照](../api/115.md#缓存直链短时拒绝对照) · 真实 115 直放 [Emby](../api/emby.md#真实-115-直放与续播) · [Jellyfin](../api/jellyfin.md#真实-115-直放与续播) · 模拟片源续播对照 [Emby](../api/emby.md#41030-续播对照) · [Jellyfin](../api/jellyfin.md#1240-续播对照) · [Emby 与双端预热](../api/emby.md) · [Jellyfin](../api/jellyfin.md) |
 | 目录核对 | [轮转](library-rotation-verification-2026-12-11.md) · [子树](library-subtree-reconciliation-2026-12-10.md) · [清理门控](library-cleanup-unification-2026-12-11.md) · [子树恢复](recovery-library-subtree-candidate-2026-12-10.md) · [清理恢复](recovery-library-cleanup-candidate-2026-12-11.md) |
 | 整理 | [真实 KEEP](organizer-live-handoff-2026-12-12.md) · [多视频与字幕](organizer-multi-video-handoff-2026-12-12.md) · [双媒体刷新](organizer-library-media-handoff-2026-12-12.md) · [AI 命名](organizer-ai-naming-2026-12-12.md) · [兼容修复](organizer-ai-compatibility-2026-12-12.md) |
 | 容量 | [基线与失败样本](capacity-baseline.md) · [当前架构](capacity-current-2026-12-12.md) · [物化准备](materialization-performance-2026-12-12.md) · [吞吐](materialization-throughput-2026-12-12.md) · [查询与短窗](backend-queries-2026-12-14.md) · [调度复测](scheduled-playback-2026-12-14.md) · [原始 JSON](evidence) |
+
+## 生活事件积压恢复
+
+2026-12-24（北京时间），本地 `vane-115-lab`，OrbStack、PostgreSQL 18、真实 115 事件源。只更新 Vane 测试应用，旧镜像 `vane:lab-8370840`，新镜像 `vane:lab-0c2c2c857fb0`（`47dc804-dirty` 工作区，镜像 ID 前缀 `6b2c82583dec`）。停服导出数据库，配对保存数据卷、媒体副本和旧版备份工具。旧镜像恢复演练通过；在另一无外网的临时库中还原同一份备份，新镜像迁移和 `verify-restore` 均通过。实例从 2026122304 升至 [2026122402](../database.md#迁移与版本边界)。
+
+- 停服前后按工作 ID 与代次核对。19:57 启动时 44 条待处理、4 条待复核。旧复核批次未取消，新的事件批次自动领取全部 44 条，受理至同步运行结束约 19.7 秒。检查到的 18 个目录均在任务范围外，目录列举 0 次，媒体记录无增删改。
+- 同步运行 `COMPLETED`，事件请求 `needs_review / incomplete`。其中 10 条删除事件和 2 条目录移动事件无法可靠确定当前位置。按[批次结算逻辑](../../crates/vane-db/src/repos/library_events.rs)，其余 32 条也进入复核。最终 0 条待处理、48 条待复核。验证了旧复核批次不再占用处理名额，未验证异常批次内逐对象独立结算。
+- 自动归档规则为 0，整理执行仍为 6 次，未触发新的整理、重试或人工确认。该批不覆盖库内新增、自动归档写入与媒体刷新。
+
+同日 20:09，原实例从 `vane:lab-0c2c2c857fb0` 升至 `vane:lab-8f847fa9d03f`（镜像 ID 前缀 `3c1f1be229db`）。再次停服备份数据库、数据卷和媒体，新旧镜像隔离恢复验证均通过，数据库版本仍为 `2026122402`。
+
+- 对照停服快照和原两批成员，按工作 ID 与代次确认 48 条待复核事件。通过管理接口一次提交 `retry`，48 条各增加一个代次，未跳过。提交至结算约 74.6 秒，其中批次受理至同步结束约 20.5 秒。19 个目录均在任务范围外，目录列举 0 次。
+- 同一批请求为 `needs_review / incomplete`，同步运行 `COMPLETED`。逐对象比对新旧证据，16 条新建目录、17 条文件移动独立结算。12 条删除（11 个文件、1 个目录）和 3 条目录移动仍无法确认当前位置，保留 `MANUAL_REVIEW`。待处理和在途均为 0。未人工消除复核，未新增整理执行，媒体记录无增删改。本次只验证范围外对象与未知位置混合批次。
+
+同日 20:35，原实例从 `vane:lab-8f847fa9d03f` 升至 `vane:lab-cf540f8a363e`（镜像 ID 前缀 `b94c34987e16`）。停服备份数据库、数据卷及媒体，导出文件哈希校验、新旧镜像隔离恢复均通过。数据库版本仍为 `2026122402`。
+
+- 比对原批次、停服备份和升级后队列，确认剩余 15 条工作 ID 和代次一致，完整快照中每个对象仅有一条删除记录。一次 `retry` 受理 15 条，跳过 0 条。约 10.8 秒后，11 条文件删除、1 条目录删除及 3 条旧目录移动均按[已核验的库外回收](../../crates/vane-db/src/repos/events/recycled.rs)结算。旧移动线索更新为同一对象后续的删除，15 条各增加一个代次，均与快照一致。
+- 原 48 条工作均已结算，历史批次仍保留 `needs_review / incomplete`。未新增入库请求、同步运行或整理执行，15 个媒体文件与备份逐字节一致。此次未测试外部删除、恢复或库内删除。
+
+## 生活事件与控制台空闲采样
+
+2026-12-24 北京时间，`vane-115-lab` 从 `vane:lab-624cd9fde561` 升级至 `vane:lab-71fa3c6bb274`，数据库仍为 2026122402。停服备份并用两个镜像分别在断网临时库验证恢复。23:41 核对 6 条整理执行记录的状态和更新时间、77 条事件的代次和结算关联均未变化，无待处理或待复核事件。
+
+控制台关闭时分别采样约 183 秒，每 30 秒读取容器 CPU 及 PostgreSQL 累计统计。每分钟数据库事务约 57.8 → 48.8，用户表顺序和索引扫描约 68.0 → 62.8，应用 CPU 时间约 165 → 161 毫秒。统计含采样和健康检查，扫描数不等于 SQL 条数。两个窗口都发生两轮采集，排定间隔 60 秒，实际约 90 秒。按要求提前结束，未实测 2、5 分钟档。独立浏览器访问本机概览，排除首次加载，4 个接口刷新间隔从 10 秒变为 30 秒。
 
 ## UID 基线与受管 STRM
 

@@ -11,7 +11,9 @@ pub async fn enqueue_on(conn: &mut PgConnection, task: TaskId, generation: Uuid)
         return Err(DbError::invariant("invalid refresh generation"));
     }
     sqlx::query("INSERT INTO media_refresh_intents AS q (task_id,media_server_id,generation,due_at)
-        SELECT b.task_id,b.media_server_id,$2,NOW()+interval '45 seconds'
+        SELECT b.task_id,b.media_server_id,$2,NOW()+
+            CASE WHEN EXISTS(SELECT 1 FROM library_requests WHERE id=$2 AND task_id=$1 AND source='organizer')
+            THEN interval '5 seconds' ELSE interval '45 seconds' END
         FROM task_media_servers b JOIN sync_tasks t ON t.id=b.task_id
         WHERE b.task_id=$1 AND t.enabled
         ORDER BY b.media_server_id
@@ -56,4 +58,22 @@ pub async fn pending_count(pool: &PgPool) -> Result<i64> {
     )
     .fetch_one(pool)
     .await?)
+}
+/// Advisory only. Recheck eligibility on wake, including after clock changes.
+pub async fn next_delay(
+    pool: &sqlx::PgPool,
+) -> std::result::Result<std::time::Duration, crate::DbError> {
+    let seconds: i64 = sqlx::query_scalar(
+        "SELECT least(60,greatest(0,ceil(extract(epoch FROM (coalesce((
+            SELECT min(CASE WHEN q.sending_at IS NOT NULL THEN q.sending_at+interval '2 minutes'
+                ELSE greatest(q.due_at,q.retry_at) END)
+            FROM media_refresh_intents q JOIN sync_tasks t ON t.id=q.task_id
+            JOIN media_servers s ON s.id=q.media_server_id
+            WHERE t.enabled AND s.enabled AND (q.sending_generation IS NOT NULL
+                OR q.generation IS DISTINCT FROM q.settled_generation)
+        ), now()+interval '60 seconds')-now())))))::bigint",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(std::time::Duration::from_secs(seconds as u64))
 }

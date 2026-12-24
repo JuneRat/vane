@@ -50,6 +50,7 @@ pub struct CompleteScan<R> {
     entries: usize,
     ids: HashSet<String>,
     selection: Option<BTreeSet<String>>,
+    baseline: Option<ExecutionWorld>,
 }
 
 impl<R: DirectoryReader> CompleteScan<R> {
@@ -60,8 +61,19 @@ impl<R: DirectoryReader> CompleteScan<R> {
             entries: 0,
             ids: HashSet::new(),
             selection: None,
+            baseline: None,
         }
     }
+    /// Capture the execution facts from the same bounded pages as a confirmation
+    /// preview. Only the admission caller holding the execution locks uses this.
+    pub fn capture_baseline(&mut self) {
+        self.baseline = Some(ExecutionWorld::new());
+    }
+
+    pub fn into_baseline(self) -> Option<ExecutionWorld> {
+        self.baseline
+    }
+
     /// Restrict recursion to explicitly selected direct children. A missing ID
     /// invalidates the entire preview instead of silently reducing its scope.
     pub fn select(&mut self, ids: &[String]) -> Result<(), ObservationError<R::Error>> {
@@ -83,9 +95,22 @@ impl<R: DirectoryReader> CompleteScan<R> {
         &mut self,
         id: &FileId,
     ) -> Result<Vec<FileEntry>, ObservationError<R::Error>> {
+        Ok(self
+            .list_pages(id)
+            .await?
+            .into_values()
+            .flat_map(|page| page.entries)
+            .collect())
+    }
+
+    /// Keep provider offsets for consumption by a checkpointed listing.
+    pub async fn list_pages(
+        &mut self,
+        id: &FileId,
+    ) -> Result<std::collections::BTreeMap<u64, ListPage>, ObservationError<R::Error>> {
         let mut offset = 0;
         let mut total = None;
-        let mut result = Vec::new();
+        let mut result = std::collections::BTreeMap::new();
         loop {
             self.pages += 1;
             if self.pages > MAX_OBSERVATION_PAGES {
@@ -113,15 +138,21 @@ impl<R: DirectoryReader> CompleteScan<R> {
                 if entry.parent_id != *id || !self.ids.insert(entry.file_id.to_string()) {
                     return Err(ObservationError::Incomplete);
                 }
+                if let Some(world) = &mut self.baseline {
+                    let (id, fact) = observed_execution_fact(entry.clone())
+                        .map_err(|_| ObservationError::Incomplete)?;
+                    world.insert(id, fact);
+                }
             }
             let next = offset + page.entries.len() as u64;
-            result.extend(page.entries);
-            match page.next_offset {
+            let next_offset = page.next_offset;
+            result.insert(offset, page);
+            match next_offset {
                 Some(n) if n == next && n > offset => {
                     offset = n;
                 }
                 Some(_) => return Err(ObservationError::Incomplete),
-                None if result.len() as u64 == count => return Ok(result),
+                None if next == count => return Ok(result),
                 None => return Err(ObservationError::Incomplete),
             }
         }

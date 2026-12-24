@@ -92,6 +92,9 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
     let row = account_repo::get(&app.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("account"))?;
+    if !app.provider(&row.driver_kind).capabilities().profile {
+        return Err(ApiError::bad_request("该驱动不支持账号资料"));
+    }
     // A new token version cannot reuse the previous identity after reauthorization.
     let cell = app
         .profiles
@@ -140,7 +143,7 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
             Ok(user) => {
                 let pinned = vane_db::repos::account_auth::required_identity(&app.pool, id).await?;
                 if pinned.verify(&user.user_id).is_err() {
-                    return Err(ApiError::bad_request("115 资料身份与原账号不符"));
+                    return Err(ApiError::bad_request("网盘资料身份与原账号不符"));
                 }
                 cached.snapshot = Snapshot {
                     user: Some(user.into()),
@@ -150,7 +153,7 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
                     error: None,
                 }
             }
-            _ => cached.snapshot.error = Some("115 资料暂时无法更新，请稍后重试或检查账号授权"),
+            _ => cached.snapshot.error = Some("网盘资料暂时无法更新，请稍后重试或检查账号授权"),
         }
     }
     Ok((

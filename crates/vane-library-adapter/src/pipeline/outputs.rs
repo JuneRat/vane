@@ -159,6 +159,7 @@ impl RunCtx<'_> {
                 inc: incremental::State::new(self.started_at),
                 path_target: None,
                 path_requested_id: None,
+                verified_root: None,
                 repair: None,
                 directory_request: None,
             };

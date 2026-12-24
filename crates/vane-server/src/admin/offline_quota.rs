@@ -1,9 +1,9 @@
-//! Independently cached 115 cloud download allowances, never event Cookies.
+//! Independently cached cloud download allowances, never event Cookies.
 use super::*;
 use crate::{AccountDirectory, PgAccountDirectory};
 use std::time::Instant;
 use vane_core::enums::QuotaClass;
-use vane_drivers::open115::offline::OfflineQuota;
+use vane_drivers::downloads::OfflineQuota;
 use vane_library_adapter::Channel;
 
 pub(crate) struct Quotas {
@@ -53,8 +53,7 @@ impl Cached {
                 }
             }
             Err(_) => {
-                self.snapshot.error =
-                    Some("115 云下载配额暂时无法更新，请稍后重试或检查 OpenAPI 授权")
+                self.snapshot.error = Some("云下载配额暂时无法更新，请稍后重试或检查网盘授权")
             }
         }
     }
@@ -136,11 +135,10 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
     let row = account_repo::get(&app.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("account"))?;
-    if row.driver_kind != DriverKind::Open115.as_str() {
-        return Err(ApiError::bad_request(
-            "cloud download quota requires a 115 account",
-        ));
-    }
+    let driver = app
+        .provider(&row.driver_kind)
+        .downloads
+        .ok_or_else(|| ApiError::bad_request("该驱动不支持云下载"))?;
     let cell = app
         .offline_quotas
         .entries
@@ -150,7 +148,7 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
         .await;
     let mut cached = cell.lock().await;
     if row.status != AccountStatus::Active.as_str() {
-        cached.snapshot.error = Some("账号不可用，请检查 OpenAPI 授权或启用状态");
+        cached.snapshot.error = Some("账号不可用，请检查网盘授权或启用状态");
     } else if cached.due(refresh, Instant::now()) {
         cached.attempted = Some(Instant::now());
         let result = async {
@@ -167,7 +165,7 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
                     QuotaClass::Incremental,
                     Duration::from_secs(3),
                     Duration::from_secs(30),
-                    |creds| async move { app.open115.offline_quota(&creds).await },
+                    |creds| async move { driver.offline_quota(&creds).await },
                 )
                 .await
                 .map_err(super::upstream_call_error)

@@ -45,6 +45,8 @@ pub struct Scheduler {
     app: Arc<App>,
     cfg: SchedulerConfig,
     checks: Arc<tokio::sync::Mutex<()>>,
+    next_cleanup: Mutex<Option<(u32, u32, tokio::time::Instant)>>,
+    next_expiry_check: Mutex<time::OffsetDateTime>,
     warned: Mutex<HashMap<AccountId, NaiveDate>>,
 }
 
@@ -60,14 +62,16 @@ impl Scheduler {
             tracing::info!(tick = ?scheduler.cfg.tick, "scheduler started");
             let mut maintenance = tokio::time::interval(scheduler.cfg.tick);
             maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut rotation = tokio::time::interval(Duration::from_secs(2));
-            rotation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut rotation = tokio::time::Instant::now();
             loop {
                 tokio::select! {
-                _ = rotation.tick() => {
-                    if crate::library::rotate(&scheduler.app, 32).await.is_err() {
-                        tracing::warn!("directory rotation admission deferred");
-                    }
+                _ = tokio::time::sleep_until(rotation) => {
+                    let seconds = match crate::library::rotate(&scheduler.app, 32).await {
+                        Ok(true) => 2,
+                        Ok(false) => 60,
+                        Err(_) => { tracing::warn!("directory rotation admission deferred"); 10 }
+                    };
+                    rotation = tokio::time::Instant::now()+Duration::from_secs(seconds);
                 }
                 _ = maintenance.tick() => scheduler.tick().await,
                 _ = shutdown.changed() => break}
@@ -83,6 +87,8 @@ impl Scheduler {
             app,
             cfg,
             checks: Default::default(),
+            next_cleanup: Mutex::new(None),
+            next_expiry_check: Mutex::new(time::OffsetDateTime::UNIX_EPOCH),
             warned: Mutex::new(HashMap::new()),
         }
     }
@@ -104,29 +110,54 @@ impl Scheduler {
             });
         }
         let cfg = self.app.cfg();
-        match vane_db::repos::library_observations::prune_details(
-            &self.app.pool,
-            cfg.sync_runs_retention_days,
-            cfg.sync_runs_retention_count,
-        )
-        .await
-        {
-            Ok(rows) if rows > 0 => {
-                tracing::info!(rows, "expired business history detail archived")
+        let days = cfg.sync_runs_retention_days;
+        let count = cfg.sync_runs_retention_count;
+        let now = tokio::time::Instant::now();
+        let cleanup = self
+            .next_cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none_or(|(d, c, at)| (days, count) != (d, c) || at <= now);
+        if cleanup {
+            let mut more = false;
+            if let Err(e) = vane_db::repos::events::cleanup(&self.app.pool).await {
+                tracing::warn!(error=%e,"event history cleanup failed");
             }
-            Err(_) => tracing::warn!("business history archive failed"),
-            _ => {}
-        }
-        match vane_db::repos::sync_runs::prune_history(
-            &self.app.pool,
-            cfg.sync_runs_retention_days,
-            cfg.sync_runs_retention_count,
-        )
-        .await
-        {
-            Ok(rows) if rows > 0 => tracing::info!(rows, "expired sync history cleaned"),
-            Err(_) => tracing::warn!("sync history cleanup failed"),
-            _ => {}
+            match vane_db::repos::library_observations::prune_details(
+                &self.app.pool,
+                cfg.sync_runs_retention_days,
+                cfg.sync_runs_retention_count,
+            )
+            .await
+            {
+                Ok(rows) if rows > 0 => {
+                    more = true;
+                    tracing::info!(rows, "expired business history detail archived")
+                }
+                Err(_) => tracing::warn!("business history archive failed"),
+                _ => {}
+            }
+            match vane_db::repos::sync_runs::prune_history(
+                &self.app.pool,
+                cfg.sync_runs_retention_days,
+                cfg.sync_runs_retention_count,
+            )
+            .await
+            {
+                Ok(rows) if rows > 0 => {
+                    more = true;
+                    tracing::info!(rows, "expired sync history cleaned")
+                }
+                Err(_) => tracing::warn!("sync history cleanup failed"),
+                _ => {}
+            }
+            let interval = if more {
+                self.cfg.tick
+            } else {
+                Duration::from_secs(1800)
+            };
+            *self.next_cleanup.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((days, count, now + interval));
         }
         if let Err(e) = self.refresh_expiries().await {
             tracing::warn!(error = %e, "refresh-token expiry check failed");
@@ -141,6 +172,17 @@ impl Scheduler {
 
     async fn refresh_expiries(&self) -> crate::Result<()> {
         let now = time::OffsetDateTime::now_utc();
+        if now
+            < *self
+                .next_expiry_check
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        {
+            return Ok(());
+        }
+        // Recheck sooner for a known upcoming expiry. On database errors the
+        // deadline stays due, so the next maintenance tick can retry.
+        let mut next = now + time::Duration::minutes(15);
         let flipped = accounts::mark_expired_refresh_tokens(&self.app.pool, now).await?;
         if flipped > 0 {
             tracing::error!(
@@ -151,6 +193,9 @@ impl Scheduler {
         let today = Utc::now().date_naive();
         for account in accounts::list(&self.app.pool).await? {
             let id = AccountId::from_uuid(account.id);
+            if account.refresh_token_expires_at > now {
+                next = next.min(account.refresh_token_expires_at);
+            }
             let remaining = account.refresh_token_expires_at - now;
             if remaining > self.cfg.warn_window {
                 continue;
@@ -169,32 +214,32 @@ impl Scheduler {
                     name = %account.name,
                     expires_at = %account.refresh_token_expires_at,
                     remaining_days = remaining.whole_days(),
-                    "115 refresh token expires soon; re-authorize via POST /api/v1/accounts/115/device-code with target_account_id"
+                    "cloud account refresh token expires soon"
                 );
             }
         }
+        *self
+            .next_expiry_check
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = next;
         Ok(())
     }
 
     async fn dispatch(&self) -> crate::Result<()> {
         let revision = crate::library::revision(&self.app);
         let store = PgStore(self.app.pool.clone());
-        for task in sync_tasks::list(&self.app.pool).await? {
+        let now = Utc::now().timestamp();
+        for task in vane_db::repos::library_cron::due_tasks(&self.app.pool, now).await? {
             if self.app.runs.is_closed() {
                 break;
             }
-            if !task.enabled() || task.incremental_cron_expr().is_none() {
-                continue;
-            }
-            match store
-                .poll(task.id().as_uuid(), &revision, Utc::now().timestamp())
-                .await
-            {
+            match store.poll(task, &revision, now).await {
                 Ok(Some(request)) => {
-                    tracing::info!(task=%task.id(),request=%request.id(),"cron request admitted")
+                    self.app.wake_library();
+                    tracing::info!(task=%task,request=%request.id(),"cron request admitted")
                 }
                 Ok(None) => {}
-                Err(_) => tracing::warn!(task=%task.id(),"cron request admission deferred"),
+                Err(_) => tracing::warn!(task=%task,"cron request admission deferred"),
             }
         }
         Ok(())
@@ -278,6 +323,7 @@ impl Scheduler {
             .await
             {
                 Ok(Ok(request)) => {
+                    self.app.wake_library();
                     if let Err(err) =
                         sync_tasks::clear_output_catchup(&self.app.pool, task_id).await
                     {

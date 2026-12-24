@@ -9,7 +9,7 @@ use vane_cloud::credentials::Credentials;
 use vane_core::{enums::DriverKind, ids::FileId, secret::SecretString};
 use vane_drivers::{
     DriverError, DriverRegistry, ErrorKind, ListPage, Open115Driver, StorageDriver,
-    open115::{Open115Bases, Pkce, PollStatus},
+    drive115::openapi::{Open115Bases, Pkce, PollStatus},
 };
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -519,60 +519,34 @@ async fn search_requires_an_explicit_result_array() {
 }
 
 #[tokio::test]
-async fn search_retries_one_empty_body_and_fails_closed_on_the_second() {
+async fn search_fails_closed_without_hidden_retries() {
     let server = MockServer::start().await;
     let d = driver(&server.uri());
     let sha1 = vane_core::ids::Sha1Hex::new("35d66e35932bf2d4193751afb183af906d720469").unwrap();
     let root = FileId::new("2930832186240190539").unwrap();
 
-    // Wave 0: the first answer is 200 with an empty body, the retry answers.
-    Mock::given(method("GET"))
-        .and(path("/open/ufile/search"))
-        .respond_with(ResponseTemplate::new(200))
-        .up_to_n_times(1)
-        .mount(&server)
-        .await;
+    for body in ["", "  "] {
+        Mock::given(method("GET"))
+            .and(path("/open/ufile/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            d.search_by_sha1(&creds(), &sha1, &root, 20).await,
+            Err(DriverError::Protocol(_))
+        ));
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
     Mock::given(method("GET"))
         .and(path("/open/ufile/search"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "state": true, "code": 0, "data": []
         })))
-        .up_to_n_times(1)
         .mount(&server)
         .await;
     let hits = d.search_by_sha1(&creds(), &sha1, &root, 20).await.unwrap();
-    assert!(
-        hits.complete && hits.entries.is_empty(),
-        "an explicit empty result page is a valid answer"
-    );
-    assert_eq!(
-        server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|r| r.url.path() == "/open/ufile/search")
-            .count(),
-        2,
-        "exactly one retry"
-    );
-
-    // Two empty bodies in a row: a protocol error, never "no results" (the
-    // delete re-validation would otherwise treat a glitch as proof of absence).
-    for _ in 0..2 {
-        Mock::given(method("GET"))
-            .and(path("/open/ufile/search"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("  "))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-    }
-    let err = d
-        .search_by_sha1(&creds(), &sha1, &root, 20)
-        .await
-        .unwrap_err();
-    assert!(matches!(err, DriverError::Protocol(_)), "{err:?}");
-    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    assert!(hits.complete && hits.entries.is_empty());
 }
 
 #[tokio::test]
@@ -752,7 +726,6 @@ fn registry_resolves_open115_and_capabilities_are_declared() {
     assert!(
         caps.download_url_ua_bound
             && caps.search_by_sha1
-            && caps.pick_code_is_play_key
             && caps.flat_recent_listing
             && caps.ancestor_chain
     );

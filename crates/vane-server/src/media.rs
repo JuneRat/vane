@@ -9,10 +9,11 @@ use vane_media::refresh::work::{DurableRefresh, RefreshId, RefreshWorkStore};
 /// waiting work; every HTTP refresh is dispatched from the durable store.
 pub struct MediaLibraryNotifier {
     pool: sqlx::PgPool,
+    wake: Arc<tokio::sync::Notify>,
 }
 impl MediaLibraryNotifier {
-    pub fn new(pool: sqlx::PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: sqlx::PgPool, wake: Arc<tokio::sync::Notify>) -> Self {
+        Self { pool, wake }
     }
 }
 #[async_trait]
@@ -23,6 +24,8 @@ impl vane_library_adapter::RefreshNotifier for MediaLibraryNotifier {
             .is_err()
         {
             tracing::warn!(%task,"recording media refresh intent failed");
+        } else {
+            self.wake.notify_one();
         }
     }
 }
@@ -54,6 +57,12 @@ impl vane_jobs::Handler for Source {
                 .map_or(0, |app| app.background.refresh.snapshot().limit),
         )
     }
+    async fn next_delay(&self) -> Result<std::time::Duration, vane_jobs::DispatchError> {
+        let app = self.0.upgrade().ok_or(vane_jobs::DispatchError)?;
+        vane_db::repos::media_refresh::next_delay(&app.pool)
+            .await
+            .map_err(|_| vane_jobs::DispatchError)
+    }
     async fn select(
         &self,
         limit: usize,
@@ -71,7 +80,9 @@ impl vane_jobs::Handler for Source {
         let Some(app) = self.0.upgrade() else {
             return Ok(());
         };
-        step(&app, id).await.map_err(|_| {
+        let result = step(&app, id).await;
+        app.prewarm_signal.notify_one();
+        result.map_err(|_| {
             tracing::warn!(refresh=%id.as_uuid(),"media refresh attempt deferred");
             vane_jobs::DispatchError
         })
@@ -101,7 +112,8 @@ impl RefreshWorker {
             16,
             16,
         )?);
-        let worker = vane_jobs::Worker::spawn(dispatcher.clone());
+        let worker =
+            vane_jobs::Worker::spawn_with_signal(dispatcher.clone(), app.refresh_signal.clone());
         Ok(Self { worker, dispatcher })
     }
     pub fn stop(&self) {

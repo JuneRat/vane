@@ -329,7 +329,7 @@ pub(crate) async fn locked<T, E: From<WorkflowError>>(
     result
 }
 
-// Keep optional manual naming inside the same before/after root checks.
+// Verify paths before optional naming and recheck registry ownership afterwards.
 pub(crate) async fn scan_plan<E: From<WorkflowError>>(
     app: &App,
     row: &repo::RuleRow,
@@ -345,10 +345,11 @@ pub(crate) async fn scan_plan<E: From<WorkflowError>>(
         &rule,
         rule.binding().map_err(WorkflowError::from)?,
         None,
+        None,
     )
     .await?;
     let plan = enhance(plan).await?;
-    roots.recheck(app, &rule).await?;
+    roots.recheck(app).await?;
     Ok(plan)
 }
 
@@ -363,9 +364,45 @@ pub(crate) async fn selected_plan(
     let policy = row.rule()?;
     let rule = policy.with_selection(parent, path, order)?;
     let binding = policy.manual_binding(parent, path)?;
-    let (plan, roots) = observe(app, row.account_id, &rule, binding, Some(ids)).await?;
-    roots.recheck(app, &rule).await?;
+    let (plan, roots) = observe(app, row.account_id, &rule, binding, Some(ids), None).await?;
+    roots.recheck(app).await?;
     Ok(plan)
+}
+
+/// Run the second complete observation inside the execution lease. The
+/// confirmed pages also supply the journal baseline, without a third scan.
+pub(crate) async fn confirm(
+    app: &App,
+    prior: &OrganizerPlan,
+) -> WorkflowResult<vane_organizer::ExecutionWorld> {
+    let binding = prior
+        .snapshot()
+        .binding
+        .as_ref()
+        .ok_or(WorkflowError::Inactive)?;
+    let id = Uuid::parse_str(&binding.rule_id).map_err(|_| WorkflowError::Inactive)?;
+    let row = repo::get(&app.pool, id)
+        .await?
+        .ok_or(WorkflowError::Inactive)?;
+    let rule = row.rule()?;
+    if rule.manual() || !rule.matches_plan(prior)? || !rule.params().config.auto_execute {
+        return Err(WorkflowError::Inactive);
+    }
+    let mut world = vane_organizer::ExecutionWorld::new();
+    let (plan, roots) = observe(
+        app,
+        row.account_id,
+        &rule,
+        rule.binding()?,
+        None,
+        Some(&mut world),
+    )
+    .await?;
+    roots.recheck(app).await?;
+    if plan.hash() != prior.hash() {
+        return Err(WorkflowError::ScanChanged);
+    }
+    Ok(world)
 }
 
 async fn observe(
@@ -374,6 +411,7 @@ async fn observe(
     rule: &OrganizerRule,
     binding: vane_organizer::PlanBinding,
     selected: Option<&[String]>,
+    baseline: Option<&mut vane_organizer::ExecutionWorld>,
 ) -> WorkflowResult<(OrganizerPlan, IsolationCheck)> {
     if !rule.runnable() {
         return Err(WorkflowError::Inactive);
@@ -381,18 +419,16 @@ async fn observe(
     let p = rule.params();
     let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
     extra.extend(p.trash_dir_id.as_deref());
-    let check = IsolationCheck::resolve_with_wait(
-        app,
-        account,
-        &extra,
-        false,
-        organizer::READ_ADMISSION_TIMEOUT,
-    )
-    .await?;
-    check.rule(rule)?;
     let info = PgAccountDirectory::new(app.pool.clone())
         .info(AccountId::from_uuid(account))
         .await?;
+    if app
+        .provider(info.driver_kind().as_str())
+        .organizer
+        .is_none()
+    {
+        return Err(WorkflowError::Invalid("该驱动不支持整理"));
+    }
     let source =
         FileId::new(&p.source_dir_id).map_err(|_| WorkflowError::Invalid("源目录 ID 无效"))?;
     let target =
@@ -416,40 +452,38 @@ async fn observe(
         .map(|e| e.as_str().to_owned())
         .collect::<Vec<_>>();
     let engine = OrganizerEngine::with_video_extensions(p.config.clone(), &exts)?;
-    let (entries, names, trash_names) = organizer::scan(
+    let reads = organizer::Reads::new(&binding);
+    let mut scan = organizer::CompleteScan::with_reads(app, &info, Some(&reads))
+        .map_err(WorkflowError::Scan)?;
+    if baseline.is_some() {
+        scan.capture_baseline();
+    }
+    let (entries, names, trash_names) = scan
+        .preview(&source, &target, trash.as_ref(), &engine, selected)
+        .await
+        .map_err(WorkflowError::Scan)?;
+    if let Some(world) = baseline {
+        *world = scan.into_baseline().ok_or(WorkflowError::ScanChanged)?;
+    }
+    let paths = reads.finish().map_err(|_| WorkflowError::ScanChanged)?;
+    let check = IsolationCheck::resolve_observed(
         app,
-        &info,
-        &source,
-        &target,
-        trash.as_ref(),
-        &engine,
-        selected,
+        account,
+        &extra,
+        false,
+        organizer::READ_ADMISSION_TIMEOUT,
+        paths,
     )
-    .await
-    .map_err(WorkflowError::Scan)?;
+    .await?;
+    check.rule(rule)?;
     let plan = engine.plan_with_trash(entries, names, trash_names, Some(binding))?;
     Ok((plan, check))
 }
 
 impl IsolationCheck {
-    async fn recheck(self, app: &App, rule: &OrganizerRule) -> WorkflowResult<()> {
-        let p = rule.params();
-        let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
-        extra.extend(p.trash_dir_id.as_deref());
-        // Resolve again outside a transaction, then commit against the registry snapshot.
-        let after = IsolationCheck::resolve_with_wait(
-            app,
-            self.account,
-            &extra,
-            false,
-            organizer::READ_ADMISSION_TIMEOUT,
-        )
-        .await?;
-        after.rule(rule)?;
-        if self.records != after.records || self.roots != after.roots {
-            return Err(WorkflowError::ScanChanged);
-        }
-        Ok(())
+    async fn recheck(self, app: &App) -> WorkflowResult<()> {
+        let mut conn = app.pool.acquire().await.map_err(DbError::from)?;
+        self.verify(&mut conn).await
     }
 }
 pub(crate) async fn organizer_admission(app: &App) -> WorkflowResult<vane_jobs::capacity::Permit> {
@@ -514,26 +548,33 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
             return Ok(None);
         };
         if repo::unresolved(&app.pool, id).await? {
+            repo::finish_check(&app.pool, &row, minutes, None, false).await?;
             return Ok(None);
         }
+        let enabled = write_enabled(app).await?;
+        // Selection is provisional. Admission repeats the complete preview
+        // under all locks and compares its hash before journaling any write.
+        if enabled
+            && let Some(hash) = check.previous.as_deref()
+            && let Some(run) = repo::available_preview(&app.pool, id, hash).await?
+            && let Some((_, plan)) = repo::get_plan(&app.pool, run).await?
+            && let AutomaticDecision::Execute(ids) = plan.automatic_decision(Some(hash), enabled)
+        {
+            return Ok(Some((run, hash.to_owned(), ids)));
+        }
         let plan = scan_plan(app, &row, async |plan| Ok::<_, WorkflowError>(plan)).await?;
-        let decision =
-            plan.automatic_decision(check.previous.as_deref(), write_enabled(app).await?);
-        let (next_hash, selection) = match decision {
-            AutomaticDecision::Ineligible => (None, None),
-            AutomaticDecision::Observe(hash) => (Some(hash), None),
-            AutomaticDecision::Execute(ids) => (None, Some(ids)),
+        let next_hash = match plan.automatic_decision(None, enabled && write_enabled(app).await?) {
+            AutomaticDecision::Observe(hash) => Some(hash),
+            _ => None,
         };
-        let run =
-            if selection.is_some() || !repo::latest_matches(&app.pool, id, plan.hash()).await? {
-                Some(repo::save_plan(&app.pool, id, &plan).await?)
-            } else {
-                None
-            };
-        repo::finish_check(&app.pool, &row, minutes, next_hash).await?;
-        Ok(run
-            .zip(selection)
-            .map(|(run, ids)| (run, plan.hash().to_owned(), ids)))
+        if repo::available_preview(&app.pool, id, plan.hash())
+            .await?
+            .is_none()
+        {
+            repo::save_plan(&app.pool, id, &plan).await?;
+        }
+        repo::finish_check(&app.pool, &row, minutes, next_hash, check.event).await?;
+        Ok(None)
     })
     .await?;
     if let Some((run, hash, ids)) = candidate {

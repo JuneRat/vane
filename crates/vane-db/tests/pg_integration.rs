@@ -859,6 +859,23 @@ async fn window_snapshot_is_replaced_wholesale_and_leaves_cooldowns_alone() {
         "snapshot write never touches cooldowns"
     );
 
+    let version = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM account_quota_states WHERE account_id=$1",
+        )
+        .bind(a.id().as_uuid())
+        .fetch_one(&pool)
+    };
+    let before = version().await.unwrap();
+    accounts::update_window_snapshot(&pool, a.id(), &snapshot)
+        .await
+        .unwrap();
+    assert_eq!(
+        before,
+        version().await.unwrap(),
+        "unchanged quota snapshot rewrote the row"
+    );
+
     // Replacing is whole-value: a later `{}` clears every key, not just some.
     accounts::update_window_snapshot(&pool, a.id(), &serde_json::json!({}))
         .await
@@ -2320,6 +2337,52 @@ async fn manual_policy_upgrade_from_2303_requires_intact_history() {
         migrate(&pool).await.unwrap();
         vane_db::verify_schema(&pool).await.unwrap();
         sqlx::query("DELETE FROM _sqlx_migrations WHERE version=2026122304")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(migrate(&pool).await, Err(DbError::NotDedicated)));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_events_upgrade_from_2304_requires_intact_history() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        let baseline = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Borrowed(&vane_db::MIGRATOR.migrations[..3]),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        baseline.run(&pool).await.unwrap();
+        migrate(&pool).await.unwrap();
+        vane_db::verify_schema(&pool).await.unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=2026122401")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(migrate(&pool).await, Err(DbError::NotDedicated)));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn event_review_upgrade_from_2401_requires_intact_history() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        let baseline = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Borrowed(&vane_db::MIGRATOR.migrations[..4]),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        baseline.run(&pool).await.unwrap();
+        migrate(&pool).await.unwrap();
+        vane_db::verify_schema(&pool).await.unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=2026122402")
             .execute(&pool)
             .await
             .unwrap();

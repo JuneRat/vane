@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use tokio::time::Instant;
 use vane_cloud::enums::{OfflineClearScope, OfflineTaskStatus};
 use vane_core::{enums::QuotaClass, ids::OfflineTaskHash};
-use vane_drivers::open115::offline_tasks::{OfflineLinks, OfflineTaskPage};
+use vane_drivers::downloads::{CloudDownloads, OfflineLinks, OfflineTaskPage};
 use vane_library_adapter::Channel;
 
 pub(crate) struct Tasks {
@@ -139,21 +139,22 @@ impl From<OfflineTaskPage> for Page {
 async fn account(
     app: &App,
     id: AccountId,
-) -> ApiResult<(crate::AccountInfo, Arc<tokio::sync::Mutex<Cached>>)> {
+) -> ApiResult<(
+    crate::AccountInfo,
+    &dyn CloudDownloads,
+    Arc<tokio::sync::Mutex<Cached>>,
+)> {
     let row = account_repo::get(&app.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("account"))?;
-    if row.driver_kind != DriverKind::Open115.as_str() {
-        return Err(ApiError::bad_request(
-            "cloud download requires a 115 account",
-        ));
-    }
+    let driver = app
+        .provider(&row.driver_kind)
+        .downloads
+        .ok_or_else(|| ApiError::bad_request("该驱动不支持云下载"))?;
     let quota = account_repo::quota_state(&app.pool, id).await?;
     let info = crate::account_info_from_row(id, &row, quota)?;
     if info.status() != AccountStatus::Active {
-        return Err(ApiError::conflict(
-            "账号不可用，请检查 OpenAPI 授权或启用状态",
-        ));
+        return Err(ApiError::conflict("账号不可用，请检查网盘授权或启用状态"));
     }
     let cell = app
         .offline_tasks
@@ -162,7 +163,7 @@ async fn account(
             Arc::new(tokio::sync::Mutex::new(Cached::default()))
         })
         .await;
-    Ok((info, cell))
+    Ok((info, driver, cell))
 }
 
 async fn slot(app: &App) -> ApiResult<tokio::sync::SemaphorePermit<'_>> {
@@ -178,20 +179,9 @@ async fn slot(app: &App) -> ApiResult<tokio::sync::SemaphorePermit<'_>> {
         .map_err(|_| ApiError::internal("cloud download service unavailable"))
 }
 
-fn business_message(code: u64) -> Option<&'static str> {
-    match code {
-        91006 => Some("115 存储空间不足"),
-        1000011 => Some("一次最多添加 115 个链接"),
-        1000012 => Some("115 云下载配额已用完"),
-        990002 => Some("链接、目录或任务参数无效"),
-        980004 => Some("115 操作失败，请稍后核对任务列表"),
-        _ => None,
-    }
-}
-
-fn mutation_error(error: OrchestrationError) -> ApiError {
+fn mutation_error(driver: &dyn CloudDownloads, error: OrchestrationError) -> ApiError {
     if let OrchestrationError::Driver(DriverError::Upstream { code, .. }) = &error
-        && let Some(message) = business_message(*code)
+        && let Some(message) = driver.rejection(*code)
     {
         return ApiError::new(StatusCode::BAD_GATEWAY, "offline_rejected", message);
     }
@@ -206,7 +196,7 @@ fn mutation_error(error: OrchestrationError) -> ApiError {
     ApiError::new(
         StatusCode::BAD_GATEWAY,
         "offline_outcome_unknown",
-        "115 返回结果不确定，请刷新任务列表核对后再操作",
+        "网盘返回结果不确定，请刷新任务列表核对后再操作",
     )
 }
 
@@ -233,7 +223,7 @@ pub(super) async fn list(
         return Err(ApiError::bad_request("page must be 1..1000000"));
     }
     let app = &state.app;
-    let (info, cell) = account(app, AccountId::from_uuid(id)).await?;
+    let (info, driver, cell) = account(app, AccountId::from_uuid(id)).await?;
     let mut cached = cell.lock().await;
     if let Some(page) = cached.pages.get(&query.page)
         && is_fresh(page.attempted)
@@ -254,7 +244,7 @@ pub(super) async fn list(
                 QuotaClass::Incremental,
                 Duration::from_secs(3),
                 Duration::from_secs(30),
-                |creds| async move { app.open115.offline_tasks(&creds, query.page).await },
+                |creds| async move { driver.offline_tasks(&creds, query.page).await },
             )
             .await
             .map_err(super::upstream_call_error)
@@ -280,7 +270,7 @@ pub(super) async fn list(
                     updated_at: None,
                     error: None,
                 });
-            page.error = Some("115 云下载任务暂时无法更新，请稍后重试或检查账号授权与冷却");
+            page.error = Some("云下载任务暂时无法更新，请稍后重试或检查账号授权与冷却");
             page
         }
     };
@@ -335,7 +325,7 @@ pub(super) async fn add(
     let links = OfflineLinks::new(body.urls, directory)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let app = &state.app;
-    let (info, cell) = account(app, AccountId::from_uuid(id)).await?;
+    let (info, driver, cell) = account(app, AccountId::from_uuid(id)).await?;
     let mut cached = cell.lock().await;
     let _slot = slot(app).await?;
     let links = &links;
@@ -347,13 +337,13 @@ pub(super) async fn add(
             QuotaClass::Incremental,
             Duration::from_secs(3),
             Duration::from_secs(30),
-            |creds| async move { app.open115.offline_add(&creds, links).await },
+            |creds| async move { driver.offline_add(&creds, links).await },
         )
         .await;
     cached.pages.clear();
     let results = result
         .inspect_err(|_| tracing::warn!(account=%id,"cloud download submission error"))
-        .map_err(mutation_error)?
+        .map_err(|error| mutation_error(driver, error))?
         .into_iter()
         .map(|r| AddResult {
             index: r.index,
@@ -363,7 +353,9 @@ pub(super) async fn add(
             message: if r.success {
                 "已添加"
             } else {
-                business_message(r.code).unwrap_or("115 未接受此链接，请核对任务列表与错误码")
+                driver
+                    .rejection(r.code)
+                    .unwrap_or("网盘未接受此链接，请核对任务列表与错误码")
             },
         })
         .collect::<Vec<_>>();
@@ -395,7 +387,7 @@ pub(super) async fn delete(
     let hash =
         OfflineTaskHash::new(&hash).map_err(|_| ApiError::bad_request("invalid info_hash"))?;
     let app = &state.app;
-    let (info, cell) = account(app, AccountId::from_uuid(id)).await?;
+    let (info, driver, cell) = account(app, AccountId::from_uuid(id)).await?;
     let mut cached = cell.lock().await;
     let _slot = slot(app).await?;
     let hash = &hash;
@@ -407,11 +399,11 @@ pub(super) async fn delete(
             QuotaClass::Incremental,
             Duration::from_secs(3),
             Duration::from_secs(30),
-            |creds| async move { app.open115.offline_delete(&creds, hash).await },
+            |creds| async move { driver.offline_delete(&creds, hash).await },
         )
         .await;
     cached.pages.clear();
-    result.map_err(mutation_error)?;
+    result.map_err(|error| mutation_error(driver, error))?;
     cached.active.retain(|(key, _)| key != hash.as_str());
     Ok((
         StatusCode::NO_CONTENT,
@@ -438,7 +430,7 @@ pub(super) async fn clear(
         .parse::<OfflineClearScope>()
         .map_err(|_| ApiError::bad_request("scope must be COMPLETED or FAILED"))?;
     let app = &state.app;
-    let (info, cell) = account(app, AccountId::from_uuid(id)).await?;
+    let (info, driver, cell) = account(app, AccountId::from_uuid(id)).await?;
     let mut cached = cell.lock().await;
     let _slot = slot(app).await?;
     let result = app
@@ -449,11 +441,11 @@ pub(super) async fn clear(
             QuotaClass::Incremental,
             Duration::from_secs(3),
             Duration::from_secs(30),
-            |creds| async move { app.open115.offline_clear(&creds, scope).await },
+            |creds| async move { driver.offline_clear(&creds, scope).await },
         )
         .await;
     cached.pages.clear();
-    result.map_err(mutation_error)?;
+    result.map_err(|error| mutation_error(driver, error))?;
     Ok((
         StatusCode::NO_CONTENT,
         [(header::CACHE_CONTROL, "no-store")],

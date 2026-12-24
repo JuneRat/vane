@@ -325,8 +325,8 @@ impl DirectLinkResolver {
             &info,
             Channel::Downurl,
             class,
-            Duration::from_secs(30),
-            Duration::from_secs(30),
+            deps.cfg.hard_timeout,
+            deps.cfg.hard_timeout,
             |creds| {
                 let driver = driver.clone();
                 let play_key = play_key.clone();
@@ -334,7 +334,12 @@ impl DirectLinkResolver {
                 async move { driver.download_url(&creds, &play_key, &ua).await }
             },
         );
-        match call.await {
+        // Bound the shared task too. A timed-out waiter must not leave a
+        // download retrying in the background. Refreshes have their own owner.
+        match tokio::time::timeout(deps.cfg.hard_timeout, call)
+            .await
+            .map_err(|_| ResolveError::Upstream("link resolution timed out".into()))?
+        {
             Ok(link) => Ok(ResolvedLink {
                 location: link.url,
                 expires_at: link.expires_at,

@@ -89,6 +89,18 @@ impl ExecutionFact {
 // indices, so directory references and existing singleton journals stay valid.
 const BATCH_LIMIT: usize = 20;
 
+impl ExecutionCommand {
+    pub fn cleanup(&self) -> bool {
+        matches!(self, Self::Recycle { .. } | Self::MoveToTrash { .. })
+    }
+}
+
+impl StepStatus {
+    fn advanced(self) -> bool {
+        matches!(self, Self::Verified | Self::Received)
+    }
+}
+
 fn batch_len(commands: &[ExecutionCommand]) -> usize {
     use ExecutionCommand::{MoveFile, Recycle};
     let Some(first) = commands.first() else {
@@ -898,14 +910,22 @@ impl ExecutionJournal {
             return Err(invalid("trash baseline mismatch"));
         }
         let mut prefix = true;
+        let mut deferred = false;
         let mut active = 0;
-        let first_unverified = snapshot
-            .steps
-            .iter()
-            .position(|s| s.status != StepStatus::Verified);
+        let first_unverified = snapshot.steps.iter().position(|s| !s.status.advanced());
         let mut created = BTreeSet::new();
         for (i, step) in snapshot.steps.iter().enumerate() {
-            if step.status == StepStatus::Verified {
+            if step.status.advanced() {
+                if step.status == StepStatus::Received {
+                    deferred = true;
+                    if commands[i].cleanup()
+                        || commands.get(i + 1).is_none_or(ExecutionCommand::cleanup)
+                    {
+                        return Err(invalid("receipt crosses verification boundary"));
+                    }
+                } else if deferred {
+                    return Err(invalid("verified after unverified receipt"));
+                }
                 if !prefix || !step.accepted {
                     return Err(invalid("non-prefix completion"));
                 }
@@ -1035,7 +1055,10 @@ impl ExecutionJournal {
     pub fn validate_successor(&self, next: &Self) -> Result<(), Error> {
         let identical = |candidate: &Self| candidate.snapshot == next.snapshot;
         let mut candidate = self.clone();
-        if candidate.start(&self.expected(false)?).is_ok() && identical(&candidate) {
+        if let Ok(world) = next.expected(false)
+            && candidate.start(&world).is_ok()
+            && identical(&candidate)
+        {
             return Ok(());
         }
         let mut candidate = self.clone();
@@ -1056,7 +1079,7 @@ impl ExecutionJournal {
                         .and_then(|s| s.created_id.clone()),
                 )
                 .is_ok()
-                && identical(&candidate)
+                && (identical(&candidate) || (candidate.defer_receipt() && identical(&candidate)))
             {
                 return Ok(());
             }
@@ -1123,7 +1146,7 @@ impl ExecutionJournal {
         self.snapshot
             .steps
             .iter()
-            .position(|s| s.status != StepStatus::Verified)
+            .position(|s| !s.status.advanced())
     }
     pub fn current(&self) -> Option<&ExecutionCommand> {
         self.current_index().and_then(|i| self.commands.get(i))
@@ -1140,113 +1163,24 @@ impl ExecutionJournal {
         &self.commands[i..i + len]
     }
 
-    /// A move followed by a rename inside the same newly created top-level
-    /// directory can use its fresh listing path to verify the cached parent.
-    pub fn archive_child_for_rename(&self) -> Option<(&str, &str)> {
-        let i = self.current_index()?;
-        let batch = self.in_flight();
-        let ExecutionCommand::MoveFile {
-            directory_step: Some(step),
-            ..
-        } = batch.first()?
-        else {
-            return None;
-        };
-        let ExecutionCommand::RenameFile {
-            directory_step: Some(next),
-            ..
-        } = self.commands.get(i + batch.len())?
-        else {
-            return None;
-        };
-        if step != next || !self.snapshot.steps[i].accepted {
-            return None;
-        }
-        let ExecutionCommand::CreateDirectory {
-            parent_step: None,
-            parent_id,
-            name,
-        } = self.commands.get(*step)?
-        else {
-            return None;
-        };
-        if parent_id != &self.target_root {
-            return None;
-        }
-        Some((self.directory_id(*step).ok()?, name))
-    }
-
-    /// Only unrelated subtrees may reuse pages from the previous observation.
-    /// Roots, changed parents and the next dispatch's ancestors stay live.
-    pub fn reusable_directories(&self) -> Result<BTreeSet<String>, Error> {
-        use ExecutionCommand::*;
-        let mut reusable = BTreeSet::new();
+    /// Advance only on a durable success response between ordinary writes.
+    /// Cleanup and the last dispatch always require an observation.
+    pub(super) fn defer_receipt(&mut self) -> bool {
         let Some(i) = self.current_index() else {
-            return Ok(reusable);
+            return false;
         };
-        let n = self.in_flight().len();
-        let next = &self.commands[i + n..];
-        if n == 0 || next.is_empty() || !self.snapshot.steps[i].accepted {
-            return Ok(reusable);
+        let end = i + self.in_flight().len();
+        if end == i
+            || !self.snapshot.steps[i].accepted
+            || self.commands[i].cleanup()
+            || self.commands.get(end).is_none_or(ExecutionCommand::cleanup)
+        {
+            return false;
         }
-        let following = &next[..batch_len(next)];
-        let before = self.expected(false)?;
-        let after = self.expected(true)?;
-        reusable.extend(
-            before
-                .iter()
-                .filter(|(_, f)| f.is_dir)
-                .map(|(id, _)| id.clone()),
-        );
-        let mut affected = BTreeSet::new();
-        for cmd in self.in_flight().iter().chain(following) {
-            match cmd {
-                Recycle { .. } | MoveToTrash { .. } => return Ok(BTreeSet::new()),
-                CreateDirectory {
-                    parent_id,
-                    parent_step,
-                    ..
-                } => {
-                    if let Some(step) = parent_step {
-                        if let Some(id) = self.snapshot.steps[*step].created_id.as_ref() {
-                            affected.insert(id.clone());
-                        }
-                    } else {
-                        affected.insert(parent_id.clone());
-                    }
-                }
-                MoveFile {
-                    file_id,
-                    directory_step,
-                    target_dir_id,
-                }
-                | RenameFile {
-                    file_id,
-                    directory_step,
-                    target_dir_id,
-                    ..
-                } => {
-                    for map in [&before, &after] {
-                        let fact = map.get(file_id).ok_or(Error::ExecutionFactsChanged)?;
-                        affected.insert(fact.parent_id.clone());
-                    }
-                    if let Some(step) = directory_step {
-                        if let Some(id) = self.snapshot.steps[*step].created_id.as_ref() {
-                            affected.insert(id.clone());
-                        }
-                    } else if let Some(id) = target_dir_id {
-                        affected.insert(id.clone());
-                    }
-                }
-            }
+        for step in &mut self.snapshot.steps[i..end] {
+            step.status = StepStatus::Received;
         }
-        for mut id in affected {
-            while reusable.remove(&id) {
-                let Some(parent) = before.get(&id) else { break };
-                id = parent.parent_id.clone();
-            }
-        }
-        Ok(reusable)
+        true
     }
 
     pub fn move_parent(&self, step: Option<usize>) -> Result<&str, Error> {
@@ -1270,7 +1204,7 @@ impl ExecutionJournal {
         self.snapshot
             .steps
             .get(index)
-            .filter(|s| s.status == StepStatus::Verified)
+            .filter(|s| s.status.advanced())
             .and_then(|s| s.created_id.as_deref())
             .ok_or_else(|| invalid("unverified directory reference"))
     }
@@ -1279,8 +1213,7 @@ impl ExecutionJournal {
         let mut world = self.snapshot.baseline.clone();
         for (i, command) in self.commands.iter().enumerate() {
             let step = &self.snapshot.steps[i];
-            if step.status != StepStatus::Verified
-                && !(include_current && step.status == StepStatus::InFlight)
+            if !step.status.advanced() && !(include_current && step.status == StepStatus::InFlight)
             {
                 break;
             }
@@ -1413,18 +1346,56 @@ impl ExecutionJournal {
         }
         Ok(())
     }
-    fn check(&self, actual: &ExecutionWorld, after: bool) -> Result<(), Error> {
-        let expected = self.expected(after)?;
-        let modified: BTreeSet<_> = self
-            .in_flight()
-            .iter()
-            .filter_map(|c| match c {
-                ExecutionCommand::MoveFile { file_id, .. }
-                | ExecutionCommand::RenameFile { file_id, .. }
-                    if after =>
-                {
-                    Some(file_id.as_str())
+    /// Every created directory and every destination of a move must be read.
+    pub fn archive_directories(&self) -> Result<BTreeSet<String>, Error> {
+        let mut dirs = BTreeSet::new();
+        for (i, cmd) in self.commands.iter().enumerate() {
+            match cmd {
+                ExecutionCommand::CreateDirectory { .. } => {
+                    dirs.insert(self.directory_id(i)?.to_owned());
                 }
+                ExecutionCommand::MoveFile {
+                    directory_step,
+                    target_dir_id,
+                    ..
+                }
+                | ExecutionCommand::RenameFile {
+                    directory_step,
+                    target_dir_id,
+                    ..
+                } => {
+                    dirs.insert(
+                        self.move_parent_for(*directory_step, target_dir_id.as_deref())?
+                            .to_owned(),
+                    );
+                }
+                _ => return Err(invalid("cleanup requires complete observation")),
+            }
+        }
+        Ok(dirs)
+    }
+
+    fn check(&self, actual: &ExecutionWorld, after: bool) -> Result<(), Error> {
+        self.compare(actual, after, self.expected(after)?)
+    }
+
+    fn compare(
+        &self,
+        actual: &ExecutionWorld,
+        after: bool,
+        expected: ExecutionWorld,
+    ) -> Result<(), Error> {
+        // Only writes not yet checked can legitimately change file mtimes.
+        let modified: BTreeSet<_> = self
+            .commands
+            .iter()
+            .zip(&self.snapshot.steps)
+            .filter(|(_, s)| {
+                s.status == StepStatus::Received || (after && s.status == StepStatus::InFlight)
+            })
+            .filter_map(|(c, _)| match c {
+                ExecutionCommand::MoveFile { file_id, .. }
+                | ExecutionCommand::RenameFile { file_id, .. } => Some(file_id.as_str()),
                 _ => None,
             })
             .collect();
@@ -1456,6 +1427,7 @@ impl ExecutionJournal {
         {
             return Err(invalid("reconciliation required"));
         }
+        self.verify_prefix(self.current_index().unwrap_or(self.commands.len()), actual);
         self.snapshot.status = Status::Running;
         self.snapshot.failure = None;
         for step in &mut self.snapshot.steps {
@@ -1535,8 +1507,44 @@ impl ExecutionJournal {
             return Err(invalid("no in-flight write"));
         }
         self.check(actual, true)?;
+        self.finish_batch(index, actual);
+        Ok(())
+    }
+
+    pub(super) fn observe_archive(&mut self, actual: &ExecutionWorld) -> Result<(), Error> {
+        let index = self
+            .current_index()
+            .ok_or_else(|| invalid("missing final dispatch"))?;
+        if self.snapshot.status != Status::Running
+            || !self.snapshot.steps[index].accepted
+            || index + self.in_flight().len() != self.commands.len()
+        {
+            return Err(invalid("not the last accepted write"));
+        }
+        let dirs = self.archive_directories()?;
+        let mut expected = self.expected(true)?;
+        expected.retain(|_, fact| dirs.contains(&fact.parent_id));
+        self.compare(actual, true, expected)?;
+        self.finish_batch(index, actual);
+        Ok(())
+    }
+
+    fn finish_batch(&mut self, index: usize, actual: &ExecutionWorld) {
         let end = index + self.in_flight().len();
-        for index in index..end {
+        self.verify_prefix(end, actual);
+        self.snapshot.failure = None;
+        self.snapshot.status = if self.current_index().is_none() {
+            Status::Completed
+        } else {
+            Status::Running
+        };
+    }
+
+    fn verify_prefix(&mut self, end: usize, actual: &ExecutionWorld) {
+        for index in 0..end {
+            if self.snapshot.steps[index].status == StepStatus::Verified {
+                continue;
+            }
             let mtime = match &self.commands[index] {
                 ExecutionCommand::MoveFile { file_id, .. }
                 | ExecutionCommand::RenameFile { file_id, .. } => {
@@ -1549,13 +1557,6 @@ impl ExecutionJournal {
             step.status = StepStatus::Verified;
             step.observed_mtime = mtime;
         }
-        self.snapshot.failure = None;
-        self.snapshot.status = if self.current_index().is_none() {
-            Status::Completed
-        } else {
-            Status::Running
-        };
-        Ok(())
     }
     pub fn stop(&mut self, status: Status, code: &'static str) -> Result<(), Error> {
         if matches!(self.snapshot.status, Status::Completed | Status::Failed) {

@@ -30,7 +30,6 @@ use vane_cloud::account::{QuotaParams, RateLimits};
 use vane_core::{
     CoreError,
     entity::UpstreamUrl,
-    enums::DriverKind,
     ids::{AccountId, FileId, MediaServerId, TaskId},
     path::{RemotePath, validate_relative_path},
     secret::SecretString,
@@ -60,6 +59,8 @@ mod library;
 mod media_refresh;
 pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
+mod open115;
+mod open115_events;
 mod organizer;
 mod organizer_naming;
 mod password;
@@ -233,7 +234,12 @@ impl From<StartError> for ApiError {
     fn from(e: StartError) -> Self {
         match e {
             StartError::AccountNotFound(_) => ApiError::not_found(e.to_string()),
-            StartError::NameTaken(_) => ApiError::conflict(e.to_string()),
+            StartError::Full => {
+                ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", e.to_string())
+            }
+            StartError::Busy | StartError::Expired | StartError::NameTaken(_) => {
+                ApiError::conflict(e.to_string())
+            }
             StartError::Db(_) => ApiError::internal(e.to_string()),
             StartError::Driver(_) => ApiError::new(
                 StatusCode::BAD_GATEWAY,
@@ -469,9 +475,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         )
         .route(
             "/api/v1/settings/115",
-            get(settings::get)
-                .put(settings::put)
-                .delete(settings::reset),
+            get(open115::get).put(open115::put).delete(open115::reset),
         )
         .route("/api/v1/media-files", get(files::list))
         .route("/api/v1/media-files/recent", get(files::recent))
@@ -512,6 +516,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/webhook-clients/{id}",
             axum::routing::delete(library::revoke),
         )
+        .route("/api/v1/drivers", get(accounts::drivers))
         .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
         .route(
             "/api/v1/accounts/{id}/profile",
@@ -540,13 +545,16 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route(
             "/api/v1/accounts/{id}/events",
             get(events::status)
-                .put(events::configure)
-                .patch(events::enabled),
+                .put(open115_events::configure)
+                .patch(open115_events::enabled),
         )
-        .route("/api/v1/accounts/{id}/events/qr", post(events::qr_start))
+        .route(
+            "/api/v1/accounts/{id}/events/qr",
+            post(open115_events::qr_start),
+        )
         .route(
             "/api/v1/accounts/{id}/events/qr/{session}",
-            post(events::qr_poll),
+            post(open115_events::qr_poll),
         )
         .route("/api/v1/sync-tasks/{id}/events", get(events::jobs))
         .route("/api/v1/sync-tasks/{id}/events/batch", post(events::batch))
@@ -558,8 +566,15 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/sync-tasks/{id}/events/{job}",
             post(events::retry).delete(events::dismiss),
         )
-        .route("/api/v1/accounts/115/device-code", post(device_code))
-        .route("/api/v1/accounts/115/poll", post(device_poll))
+        .route(
+            "/api/v1/accounts/115/device-code",
+            post(open115::device_code),
+        )
+        .route(
+            "/api/v1/accounts/115/device-code/{session}",
+            axum::routing::delete(open115::cancel),
+        )
+        .route("/api/v1/accounts/115/poll", post(open115::device_poll))
         .route(
             "/api/v1/accounts/115/combined-auth",
             post(combined_auth::start),

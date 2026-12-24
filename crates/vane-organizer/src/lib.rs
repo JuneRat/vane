@@ -16,6 +16,7 @@ mod execution_service;
 pub use execution_service::{
     ExecutionObservationError, ExecutionObserver, ExecutionRun, ExecutionService,
     ExecutionServiceError, ExecutionStore, ExecutionWriteOutcome, ExecutionWriter,
+    ObservationScope,
 };
 mod model;
 mod naming;

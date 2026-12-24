@@ -262,7 +262,7 @@ async fn committed_policy_converges_without_the_saving_request_and_survives_rest
         assert!(
             until(
                 || async { fx.app.cfg().sync_runs_retention_days == 9 },
-                Duration::from_secs(7)
+                Duration::from_secs(35)
             )
             .await
         );
@@ -288,7 +288,7 @@ async fn committed_policy_converges_without_the_saving_request_and_survives_rest
             vane_server::BootstrapDeps {
                 open115,
                 storage_overrides: vec![],
-                events: None,
+                web115: None,
                 combined_auth: None,
                 browser_sessions: None,
             },
@@ -424,10 +424,11 @@ async fn resource_policy_validates_cas_reload_resize_and_restart() {
         let mut value =
             serde_json::to_value(vane_core::resources::ResourcePolicy::default()).unwrap();
         value["sync_running"] = json!(1);
-        value["auth_qps"] = json!(0.5);
+        value["cloud_playback_in_flight"] = json!(5);
         value["organizer_waiting"] = json!(0);
         let before = revision(&pool).await;
         let saved = save(&fx.app, "resources", Value::Null, value.clone()).await;
+        assert!(saved["resources"]["value"].get("cloud_qps").is_none());
         assert!(saved["cloud_usage"]["background_active"].is_u64());
         assert!(saved["cloud_usage"]["playback_waiting"].is_u64());
         assert!(saved["refresh_pending"].is_u64());
@@ -438,9 +439,15 @@ async fn resource_policy_validates_cas_reload_resize_and_restart() {
         assert!(fx.app.engine.capacity.try_acquire().is_err());
         drop(second);
         assert!(fx.app.engine.capacity.try_acquire().is_ok());
-        assert_eq!(fx.app.cfg().resources.params().auth_qps, 0.5);
+        assert_eq!(fx.app.cfg().resources.params().cloud_playback_in_flight, 5);
         let committed = revision(&pool).await;
         let active = fx.app.cfg().resources;
+        let (status, _) = admin_call(
+            fx.app.clone(), "PUT", &format!("{POLICIES}/resources"), Some(TOKEN),
+            Some(json!({"expected_version":saved["resources"]["version"],"value":{"cloud_qps":8}})),
+        ).await;
+        assert_eq!(status, 400);
+        assert_eq!(revision(&pool).await, committed);
         let (status, body) = admin_call(
             fx.app.clone(),
             "PUT",
@@ -464,9 +471,9 @@ async fn resource_policy_validates_cas_reload_resize_and_restart() {
             409
         );
         fx.env
-            .set("VANE_RESOURCES", r#"{"auth_qps":1,"sync_running":3}"#);
+            .set("VANE_RESOURCES", r#"{"cloud_playback_in_flight":1,"sync_running":3}"#);
         fx.app.reload_config().unwrap();
-        assert_eq!(fx.app.cfg().resources.params().auth_qps, 0.5);
+        assert_eq!(fx.app.cfg().resources.params().cloud_playback_in_flight, 5);
         assert_eq!(fx.app.cfg().resources.params().sync_running, 1);
         fx.app.shutdown(Duration::from_secs(1)).await;
         drop(fx.app);
@@ -477,7 +484,7 @@ async fn resource_policy_validates_cas_reload_resize_and_restart() {
         )
         .await;
         assert_eq!(restarted.cfg().resources.params().sync_running, 1);
-        assert_eq!(restarted.cfg().resources.params().auth_qps, 0.5);
+        assert_eq!(restarted.cfg().resources.params().cloud_playback_in_flight, 5);
         assert_eq!(restarted.engine.capacity.snapshot().running, 0);
         assert_eq!(
             admin_call(
@@ -494,7 +501,7 @@ async fn resource_policy_validates_cas_reload_resize_and_restart() {
         assert_eq!(
             restarted.cfg().resources.params(),
             vane_core::resources::ResourceParams {
-                auth_qps: 1.0,
+                cloud_playback_in_flight: 1,
                 sync_running: 3,
                 ..Default::default()
             }

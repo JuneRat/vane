@@ -1,4 +1,4 @@
-//! One shared wire-request budget, including auth, retries and CDN metadata.
+//! Shared in-flight limits only. Request pacing belongs to the account governor.
 //! No credentials, account identities or business queues live here.
 use std::{
     future::Future,
@@ -41,9 +41,17 @@ pub async fn measure<T>(future: impl Future<Output = T>) -> (T, WireStats) {
         })
         .await
 }
+// A checked account attempt has already obtained one wire permit. Only the
+// matching transport can take it, and only once.
+tokio::task_local! { static RESERVED: std::cell::RefCell<Option<Permit>>; }
+pub(crate) async fn reserved<T>(permit: Option<Permit>, future: impl Future<Output = T>) -> T {
+    RESERVED
+        .scope(std::cell::RefCell::new(permit), future)
+        .await
+}
 tokio::task_local! { static PLAYBACK: bool; }
 tokio::task_local! { static SEND_CHECK: Arc<dyn SendCheck>; }
-/// An optional caller-owned fact check immediately after wire quota waiting.
+/// An optional caller-owned fact check immediately after wire concurrency waiting.
 /// The gate owns no account, credential or business facts itself.
 #[async_trait::async_trait]
 pub trait SendCheck: Send + Sync {
@@ -78,11 +86,6 @@ pub struct TrafficSnapshot {
 }
 struct State {
     policy: ResourcePolicy,
-    /// Per-lane timestamps (`0..6`) plus background-only cap timestamp (`6`).
-    last: [Option<Instant>; 7],
-    /// Global `cloud_qps` token debt and its observation timestamp.
-    last_global_at: Option<Instant>,
-    global_debt: f64,
     active: [usize; 2],
     waiting: [usize; 2],
     closed: bool,
@@ -115,9 +118,6 @@ impl Traffic {
         Arc::new(Self {
             state: Mutex::new(State {
                 policy,
-                last: [None; 7],
-                last_global_at: None,
-                global_debt: 0.0,
                 active: [0; 2],
                 waiting: [0; 2],
                 closed: false,
@@ -125,7 +125,7 @@ impl Traffic {
             changed: Notify::new(),
         })
     }
-    /// Preserve actual sends and in-flight counts across both increases and decreases.
+    /// Preserve in-flight counts across both increases and decreases.
     pub fn configure(&self, policy: ResourcePolicy) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).policy = policy;
         self.changed.notify_waiters();
@@ -134,7 +134,28 @@ impl Traffic {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         self.changed.notify_waiters();
     }
-    pub async fn acquire(self: &Arc<Self>, lane: Lane) -> Result<Permit, AdmissionError> {
+    pub(crate) fn try_now(
+        self: &Arc<Self>,
+        priority: usize,
+    ) -> Result<Option<Permit>, AdmissionError> {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.closed {
+            return Err(AdmissionError);
+        }
+        let p = s.policy.params();
+        if s.active[priority]
+            >= [p.cloud_background_in_flight, p.cloud_playback_in_flight][priority]
+        {
+            return Ok(None);
+        }
+        s.active[priority] += 1;
+        Ok(Some(Permit {
+            traffic: self.clone(),
+            priority,
+        }))
+    }
+
+    pub async fn acquire(self: &Arc<Self>) -> Result<Permit, AdmissionError> {
         let priority = usize::from(PLAYBACK.try_with(|p| *p).unwrap_or(false));
         {
             let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -153,73 +174,10 @@ impl Traffic {
                 let changed = self.changed.notified();
                 tokio::pin!(changed);
                 changed.as_mut().enable();
-                let delay = {
-                    let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if s.closed {
-                        return Err(AdmissionError);
-                    }
-                    let p = s.policy.params();
-                    let max = [p.cloud_background_in_flight, p.cloud_playback_in_flight][priority];
-                    let now = Instant::now();
-                    let lane_index = lane as usize;
-                    let lane_qps = [
-                        p.read_qps,
-                        p.downurl_qps,
-                        p.write_qps,
-                        p.auth_qps,
-                        p.event_qps,
-                        p.content_qps,
-                    ][lane_index];
-                    let mut delay = Duration::ZERO;
-                    for (index, qps) in [
-                        (lane_index, lane_qps),
-                        (6, p.cloud_qps * (1.0 - p.playback_reserve)),
-                    ] {
-                        if index == 6 && priority == 1 {
-                            continue;
-                        }
-                        if let Some(last) = s.last[index] {
-                            delay = delay.max(
-                                (last + Duration::from_secs_f64(1.0 / qps))
-                                    .saturating_duration_since(now),
-                            );
-                        }
-                    }
-                    let decayed_debt = match s.last_global_at {
-                        Some(last) => {
-                            let elapsed = now.saturating_duration_since(last).as_secs_f64();
-                            (s.global_debt - elapsed * p.cloud_qps).max(0.0)
-                        }
-                        None => 0.0,
-                    };
-                    // Playback (P0) gets 1 dedicated burst credit on the global
-                    // `cloud_qps` pacemaker so a just-sent background call does
-                    // not stall a cold downurl for a full 1/cloud_qps interval.
-                    let allowed_debt = if priority == 1 { 1.0 } else { 0.0 };
-                    if decayed_debt > allowed_debt + 1e-9 {
-                        delay = delay.max(Duration::from_secs_f64(
-                            (decayed_debt - allowed_debt) / p.cloud_qps,
-                        ));
-                    }
-                    if s.active[priority] < max
-                        && (priority == 1 || s.waiting[1] == 0)
-                        && delay.is_zero()
-                    {
-                        s.last[lane_index] = Some(now);
-                        s.last_global_at = Some(now);
-                        s.global_debt = decayed_debt + 1.0;
-                        if priority == 0 {
-                            s.last[6] = Some(now);
-                        }
-                        s.active[priority] += 1;
-                        return Ok(Permit {
-                            traffic: self.clone(),
-                            priority,
-                        });
-                    }
-                    delay.max(Duration::from_millis(10))
-                };
-                tokio::select! { () = tokio::time::sleep(delay) => {}, () = &mut changed => {} }
+                if let Some(permit) = self.try_now(priority)? {
+                    return Ok(permit);
+                }
+                changed.await;
             }
         })
         .await
@@ -258,7 +216,23 @@ impl Gate {
         let traffic = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let start = Instant::now();
         let permit = match traffic {
-            Some(t) => t.acquire(lane).await.map(Some),
+            Some(t) => {
+                let held = RESERVED
+                    .try_with(|slot| {
+                        let mut slot = slot.borrow_mut();
+                        if slot.as_ref().is_some_and(|p| Arc::ptr_eq(&p.traffic, &t)) {
+                            slot.take()
+                        } else {
+                            None
+                        }
+                    })
+                    .ok()
+                    .flatten();
+                match held {
+                    Some(p) => Ok(Some(p)),
+                    None => t.acquire().await.map(Some),
+                }
+            }
             None => Ok(None),
         };
         record_wait(start.elapsed());
@@ -280,22 +254,27 @@ mod tests {
     use super::*;
     use vane_core::resources::ResourceParams;
     #[tokio::test(start_paused = true)]
-    async fn every_lane_shares_total_budget_and_reload_keeps_debt() {
-        let t = Traffic::new(ResourcePolicy::default());
-        drop(t.acquire(Lane::Read).await.unwrap());
-        let begin = Instant::now();
-        drop(t.acquire(Lane::Auth).await.unwrap());
-        assert!(begin.elapsed() >= Duration::from_secs_f64(1.0 / (8.0 * 0.65)));
-        t.configure(
-            ResourcePolicy::try_from(ResourceParams {
-                cloud_qps: 1.0,
-                ..Default::default()
-            })
-            .unwrap(),
-        );
-        let begin = Instant::now();
-        drop(t.acquire(Lane::Write).await.unwrap());
-        assert!(begin.elapsed() >= Duration::from_secs_f64(1.0 / 0.65));
+    async fn sequential_requests_never_wait_for_a_shared_rate_budget() {
+        let gate = Gate::default();
+        gate.install(Traffic::new(ResourcePolicy::default()));
+        let start = Instant::now();
+        for _ in 0..20 {
+            for lane in [
+                Lane::Read,
+                Lane::Write,
+                Lane::Event,
+                Lane::Auth,
+                Lane::Content,
+            ] {
+                drop(gate.acquire(lane).await.unwrap());
+            }
+            drop(
+                scope(QuotaClass::Playback, gate.acquire(Lane::Downurl))
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
     #[tokio::test(start_paused = true)]
     async fn playback_has_independent_concurrency_and_cancel_releases_waiter() {
@@ -306,15 +285,13 @@ mod tests {
             })
             .unwrap(),
         );
-        let busy = t.acquire(Lane::Read).await.unwrap();
+        let busy = t.acquire().await.unwrap();
         let worker = {
             let t = t.clone();
-            tokio::spawn(async move { t.acquire(Lane::Read).await })
+            tokio::spawn(async move { t.acquire().await })
         };
         tokio::task::yield_now().await;
-        let play = scope(QuotaClass::Playback, t.acquire(Lane::Downurl))
-            .await
-            .unwrap();
+        let play = scope(QuotaClass::Playback, t.acquire()).await.unwrap();
         assert!(!worker.is_finished());
         let usage = t.snapshot();
         assert_eq!(usage.background_active, 1);
@@ -329,7 +306,7 @@ mod tests {
         assert_eq!(t.state.lock().unwrap().active, [0, 0]);
         t.close();
         assert!(t.snapshot().closed);
-        assert!(t.acquire(Lane::Auth).await.is_err());
+        assert!(t.acquire().await.is_err());
     }
     #[tokio::test]
     async fn wire_stats_are_scoped_and_exclude_other_lanes() {
@@ -370,7 +347,7 @@ mod tests {
             })
             .unwrap(),
         );
-        let busy = t.acquire(Lane::Read).await.unwrap();
+        let busy = t.acquire().await.unwrap();
         let gate = Arc::new(Gate::default());
         gate.install(t.clone());
         let check = Arc::new(Check {
@@ -403,39 +380,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn playback_uses_one_burst_credit_without_exceeding_steady_cloud_qps() {
-        let t = Traffic::new(ResourcePolicy::default());
-        let start = Instant::now();
-        // Background consumes the current global token at t = 0.
-        drop(t.acquire(Lane::Read).await.unwrap());
-        // First P0 playback downurl immediately spends its dedicated burst credit (0 ms wait).
-        let play_first = Instant::now();
-        drop(
-            scope(QuotaClass::Playback, t.acquire(Lane::Downurl))
-                .await
-                .unwrap(),
+    async fn resizing_wakes_waiters_without_revoking_inflight_requests() {
+        let t = Traffic::new(
+            ResourcePolicy::try_from(ResourceParams {
+                cloud_background_in_flight: 1,
+                ..Default::default()
+            })
+            .unwrap(),
         );
-        assert_eq!(play_first.elapsed(), Duration::ZERO);
-
-        // A second back-to-back playback call cannot burst again and must wait ~1/cloud_qps.
-        let play_second = Instant::now();
-        drop(
-            scope(QuotaClass::Playback, t.acquire(Lane::Auth))
-                .await
-                .unwrap(),
-        );
-        assert!(
-            play_second.elapsed() >= Duration::from_millis(120),
-            "second playback call must pay global cloud_qps pacing, waited {:?}",
-            play_second.elapsed()
-        );
-
-        // Next background call waits until the global debt (3 sends at 8 QPS = 375 ms) clears.
-        drop(t.acquire(Lane::Write).await.unwrap());
-        assert!(
-            start.elapsed() >= Duration::from_millis(370),
-            "background must repay P0 burst debt so average rate obeys cloud_qps, elapsed {:?}",
-            start.elapsed()
-        );
+        let first = t.acquire().await.unwrap();
+        let worker = {
+            let t = t.clone();
+            tokio::spawn(async move { t.acquire().await.unwrap() })
+        };
+        tokio::task::yield_now().await;
+        assert_eq!(t.snapshot().background_waiting, 1);
+        t.configure(ResourcePolicy::default());
+        let second = worker.await.unwrap();
+        assert_eq!(t.snapshot().background_active, 2);
+        drop((first, second));
+        assert_eq!(t.snapshot().background_active, 0);
     }
 }

@@ -16,7 +16,7 @@ use vane_db::{
     pool::{connect, migrate},
     repos::media_servers,
 };
-use vane_drivers::open115::{Open115Bases, Open115Driver};
+use vane_drivers::drive115::openapi::{Open115Bases, Open115Driver};
 use vane_server::App;
 
 async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid {

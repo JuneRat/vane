@@ -12,9 +12,10 @@ use std::{
 };
 
 use time::OffsetDateTime;
+use tokio::sync::oneshot;
 use uuid::Uuid;
 use vane_cloud::{account::Account, credentials::Credentials};
-use vane_core::{crypto::MasterKey, enums::DriverKind, ids::AccountId};
+use vane_core::{crypto::MasterKey, ids::AccountId};
 use vane_db::{
     DbError,
     repos::{
@@ -24,7 +25,7 @@ use vane_db::{
 };
 use vane_drivers::{
     DriverError, ErrorKind, Open115Driver, StorageDriver,
-    open115::{DeviceCode, Pkce, PollStatus},
+    drive115::openapi::{DeviceCode, Pkce, PollStatus},
 };
 
 /// Session state visible through `poll`.
@@ -51,18 +52,21 @@ pub enum SessionState {
     },
 }
 
-/// One device-code session.
 #[derive(Clone)]
-struct Session {
-    id: String,
-    qrcode: String,
+struct Target {
     account_name: String,
     target_account_id: Option<AccountId>,
     target_version: Option<i64>,
+}
+
+struct Session {
+    id: String,
+    qrcode: String,
+    target: Target,
     state: SessionState,
     expires_at: OffsetDateTime,
-    pkce: Pkce,
-    code: DeviceCode,
+    // Dropping this sender interrupts an in-flight long poll.
+    _cancel: oneshot::Sender<()>,
 }
 
 /// Public view of a session.
@@ -93,6 +97,20 @@ impl Session {
     }
 }
 
+// Release the reservation even when the HTTP handler is dropped mid-request.
+struct Reservation<'a> {
+    store: &'a AuthSessions,
+    pending: Option<&'a str>,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.pending {
+            self.store.cancel(id);
+        }
+    }
+}
+
 /// Session store with a fixed TTL.
 pub struct AuthSessions {
     inner: Mutex<HashMap<String, Session>>,
@@ -119,6 +137,55 @@ impl AuthSessions {
         self
     }
 
+    fn reserve<'a>(
+        &'a self,
+        id: &'a str,
+        target: &Target,
+        expires_at: OffsetDateTime,
+    ) -> Result<(Reservation<'a>, oneshot::Receiver<()>), StartError> {
+        self.prune();
+        let (cancel, cancelled) = oneshot::channel();
+        {
+            let mut sessions = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut active = 0;
+            for s in sessions.values().filter(|s| {
+                matches!(
+                    s.state,
+                    SessionState::Pending | SessionState::Scanned | SessionState::Confirmed
+                )
+            }) {
+                if s.target.target_account_id == target.target_account_id
+                    && (target.target_account_id.is_some()
+                        || s.target.account_name == target.account_name)
+                {
+                    return Err(StartError::Busy);
+                }
+                active += 1;
+            }
+            if active >= 32 {
+                return Err(StartError::Full);
+            }
+            sessions.insert(
+                id.to_owned(),
+                Session {
+                    id: id.to_owned(),
+                    qrcode: String::new(),
+                    target: target.clone(),
+                    state: SessionState::Pending,
+                    expires_at,
+                    _cancel: cancel,
+                },
+            );
+        }
+        Ok((
+            Reservation {
+                store: self,
+                pending: Some(id),
+            },
+            cancelled,
+        ))
+    }
+
     /// Start a session: step 1 of the device flow, then a spawned long-poll.
     pub async fn start(
         self: &Arc<Self>,
@@ -133,6 +200,7 @@ impl AuthSessions {
             Some(t) => Some(
                 accounts::get(&pool, t)
                     .await?
+                    .filter(|row| row.driver_kind == driver.kind().as_str())
                     .ok_or(StartError::AccountNotFound(t))?
                     .token_version,
             ),
@@ -146,21 +214,26 @@ impl AuthSessions {
         {
             return Err(StartError::NameTaken(existing.name));
         }
-        let (pkce, code) = driver.start_device_auth(app_id).await?;
-        let session = Session {
-            id: Uuid::now_v7().simple().to_string(),
-            qrcode: code.qrcode.clone(),
-            account_name,
+        let target = Target {
+            account_name: account_name.trim().to_owned(),
             target_account_id,
             target_version,
-            state: SessionState::Pending,
-            expires_at: OffsetDateTime::now_utc()
-                + time::Duration::try_from(self.ttl).unwrap_or(time::Duration::minutes(10)),
-            pkce,
-            code,
         };
-        let view = session.view();
-        self.insert(session);
+        let id = Uuid::now_v7().simple().to_string();
+        let expires_at = OffsetDateTime::now_utc()
+            + time::Duration::try_from(self.ttl).unwrap_or(time::Duration::minutes(10));
+        let (mut reservation, cancelled) = self.reserve(&id, &target, expires_at)?;
+        let (pkce, code) = driver.start_device_auth(app_id).await?;
+        let view = {
+            let mut sessions = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let session = sessions.get_mut(&id).ok_or(StartError::Expired)?;
+            session.qrcode.clone_from(&code.qrcode);
+            session.view()
+        };
+        let remaining = Duration::try_from(expires_at - OffsetDateTime::now_utc())
+            .map_err(|_| StartError::Expired)?;
+        reservation.pending = None;
+        drop(reservation);
         let poller = Poller {
             sessions: Arc::clone(self),
             driver,
@@ -169,8 +242,22 @@ impl AuthSessions {
             interval: self.poll_interval,
             max_failures: self.max_transport_failures,
         };
-        let id = view.session_id.clone();
-        tokio::spawn(async move { poller.run(id).await });
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = cancelled => return,
+                _ = tokio::time::sleep(remaining) => {
+                    poller.sessions.set_state(&id, SessionState::Expired);
+                    return;
+                }
+                confirmed = poller.run(&id, &code) => if !confirmed { return; }
+            }
+            // Confirmation and cancellation race under the same lock. Never
+            // interrupt a token exchange or save once confirmation wins.
+            if poller.sessions.confirm(&id) {
+                poller.finish(&id, target, &pkce, &code).await;
+            }
+        });
         Ok(view)
     }
 
@@ -204,22 +291,32 @@ impl AuthSessions {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|_, s| s.expires_at > now);
+            .retain(|_, s| s.expires_at > now || s.state == SessionState::Confirmed);
     }
 
-    fn insert(&self, s: Session) {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(s.id.clone(), s);
-    }
-
-    fn snapshot(&self, id: &str) -> Option<(Session, Pkce, DeviceCode)> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    /// Cancel a pending session. A confirmed exchange must run to completion.
+    pub fn cancel(&self, id: &str) -> bool {
+        let mut sessions = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if sessions
             .get(id)
-            .map(|s| (s.clone(), s.pkce.clone(), s.code.clone()))
+            .is_some_and(|s| s.state == SessionState::Confirmed)
+        {
+            return false;
+        }
+        sessions.remove(id);
+        true
+    }
+
+    fn confirm(&self, id: &str) -> bool {
+        let mut sessions = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(s) = sessions.get_mut(id) else {
+            return false;
+        };
+        if s.expires_at <= OffsetDateTime::now_utc() {
+            return false;
+        }
+        s.state = SessionState::Confirmed;
+        true
     }
 
     fn set_state(&self, id: &str, state: SessionState) {
@@ -237,6 +334,15 @@ impl AuthSessions {
 /// Session start failures.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
+    /// Another request is already authorizing the target.
+    #[error("此账号已有进行中的扫码授权")]
+    Busy,
+    /// Concurrent session limit.
+    #[error("扫码会话已满，请稍后重试")]
+    Full,
+    /// Device code arrived after the deadline.
+    #[error("扫码会话已过期")]
+    Expired,
     /// Device flow step 1 failed.
     #[error(transparent)]
     Driver(#[from] DriverError),
@@ -261,57 +367,50 @@ struct Poller {
 }
 
 impl Poller {
-    async fn run(self, id: String) {
-        let Some((session, pkce, code)) = self.sessions.snapshot(&id) else {
-            return;
-        };
-        let expires_at = session.expires_at;
+    async fn run(&self, id: &str, code: &DeviceCode) -> bool {
         let mut failures: u32 = 0;
         loop {
-            if OffsetDateTime::now_utc() >= expires_at {
-                self.sessions.set_state(&id, SessionState::Expired);
-                return;
-            }
-            match self.driver.poll_device(&code).await {
+            match self.driver.poll_device(code).await {
                 Ok(PollStatus::Scanned) => {
-                    self.sessions.set_state(&id, SessionState::Scanned);
+                    self.sessions.set_state(id, SessionState::Scanned);
                 }
                 Ok(PollStatus::Pending) => {}
-                Ok(PollStatus::Confirmed) => {
-                    self.sessions.set_state(&id, SessionState::Confirmed);
-                    self.finish(&id, session, &pkce, &code).await;
-                    return;
-                }
+                Ok(PollStatus::Confirmed) => return true,
                 Ok(PollStatus::Expired) => {
-                    self.sessions.set_state(&id, SessionState::Expired);
-                    return;
+                    self.sessions.set_state(id, SessionState::Expired);
+                    return false;
                 }
                 Ok(PollStatus::Invalid) => {
                     self.sessions.set_state(
-                        &id,
+                        id,
                         SessionState::Failed {
                             error: "二维码无效 (state 0)".into(),
                         },
                     );
-                    return;
+                    return false;
                 }
                 Err(e) => {
                     failures += 1;
                     let terminal = matches!(
                         e.kind(),
-                        ErrorKind::ReauthRequired
+                        ErrorKind::RateLimited
+                            | ErrorKind::ReauthRequired
                             | ErrorKind::AppMisconfigured
                             | ErrorKind::Permanent
                     ) || failures > self.max_failures;
                     if terminal {
                         tracing::warn!(error = %e, "device-code poll failed terminally");
                         self.sessions.set_state(
-                            &id,
+                            id,
                             SessionState::Failed {
-                                error: e.to_string(),
+                                error: if e.kind() == ErrorKind::RateLimited {
+                                    "扫码接口暂时限流，请稍后重新扫码".into()
+                                } else {
+                                    "扫码状态查询失败，请稍后重试".into()
+                                },
                             },
                         );
-                        return;
+                        return false;
                     }
                 }
             }
@@ -319,7 +418,7 @@ impl Poller {
         }
     }
 
-    async fn finish(&self, id: &str, session: Session, pkce: &Pkce, code: &DeviceCode) {
+    async fn finish(&self, id: &str, session: Target, pkce: &Pkce, code: &DeviceCode) {
         let tokens = match self.driver.exchange_device_token(code, pkce).await {
             Ok(t) => t,
             Err(e) => {
@@ -353,7 +452,7 @@ impl Poller {
                 return;
             }
         };
-        let outcome = self.save_authorization(&session, &creds).await;
+        let outcome = self.save_authorization(id, &session, &creds).await;
         self.sessions.set_state(
             id,
             match outcome {
@@ -369,7 +468,8 @@ impl Poller {
 
     async fn save_authorization(
         &self,
-        session: &Session,
+        id: &str,
+        session: &Target,
         creds: &Credentials,
     ) -> Result<AccountId, &'static str> {
         // Verify the newly issued credentials before opening a transaction.
@@ -379,7 +479,7 @@ impl Poller {
             .await
             .map_err(|_| "无法验证 OpenAPI 身份，请稍后重试")?
             .user_id;
-        let sid = Uuid::parse_str(&session.id).map_err(|_| "授权会话无效")?;
+        let sid = Uuid::parse_str(id).map_err(|_| "授权会话无效")?;
         let new;
         let expected;
         let (id, write) = match session.target_account_id {
@@ -398,7 +498,7 @@ impl Poller {
                 )
             }
             None => {
-                new = Account::register(&session.account_name, DriverKind::Open115, creds.clone())
+                new = Account::register(&session.account_name, self.driver.kind(), creds.clone())
                     .map_err(|_| "账号信息无效")?;
                 (new.id(), Write::New(&new))
             }
@@ -415,5 +515,51 @@ impl Poller {
             Saved::AlreadyRegistered => Err("此 115 账号已添加，请选择原账号更新授权"),
             Saved::Stale => Err("账号已被其他操作修改，请重新授权"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reservations_bound_inflight_starts_and_protect_confirmed_saves() {
+        let sessions = AuthSessions::new(Duration::from_secs(60));
+        let expires = OffsetDateTime::now_utc() + time::Duration::minutes(1);
+        let mut target = Target {
+            account_name: "first".into(),
+            target_account_id: Some(AccountId::generate()),
+            target_version: Some(1),
+        };
+        let (first, mut cancelled) = sessions.reserve("first", &target, expires).unwrap();
+        target.account_name = "renamed".into();
+        assert!(matches!(
+            sessions.reserve("duplicate", &target, expires),
+            Err(StartError::Busy)
+        ));
+        drop(first);
+        assert!(
+            cancelled
+                .try_recv()
+                .is_err_and(|e| e == oneshot::error::TryRecvError::Closed)
+        );
+        assert!(sessions.is_empty());
+
+        let ids: Vec<_> = (0..32).map(|n| n.to_string()).collect();
+        let mut active = Vec::new();
+        for id in &ids {
+            target.target_account_id = Some(AccountId::generate());
+            active.push(sessions.reserve(id, &target, expires).unwrap());
+        }
+        target.target_account_id = Some(AccountId::generate());
+        assert!(matches!(
+            sessions.reserve("full", &target, expires),
+            Err(StartError::Full)
+        ));
+        assert!(sessions.confirm("0"));
+        assert!(!sessions.cancel("0"));
+        assert!(sessions.cancel("1"));
+        assert!(!sessions.confirm("1"));
+        assert!(sessions.reserve("available", &target, expires).is_ok());
     }
 }

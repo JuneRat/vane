@@ -3,7 +3,7 @@ use super::library_requests::PgStore;
 use crate::{DbError, LockDomain, lock::lock_key};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
-use vane_library::enums::EventIssue;
+use vane_library::{enums::EventIssue, run_stats::RunStats};
 
 use vane_library::{
     Actions, Binding, Error, Origin, Request, Scope, State, Target,
@@ -69,7 +69,7 @@ impl Store for PgStore {
         if task != Some((binding.account_id, binding.generation)) {
             return Err(Error::Changed);
         }
-        let (total,own): (i64,i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE task_id=$1 AND source='event_batch') FROM library_requests WHERE status NOT IN ('succeeded','failed','cancelled')")
+        let (total,own): (i64,i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE task_id=$1 AND source='event_batch') FROM library_requests WHERE status IN ('waiting','running')")
             .bind(binding.task_id).fetch_one(&mut *tx).await.map_err(unavailable)?;
         if total >= 10_000 || own > 0 {
             return Err(Error::Capacity);
@@ -101,44 +101,62 @@ pub(super) async fn settle_in_tx(
     if !state.terminal() && state != State::NeedsReview {
         return Ok(());
     }
-    let value: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT event_batch FROM library_requests WHERE id=$1")
-            .bind(id)
-            .fetch_one(&mut **tx)
-            .await?;
-    let Some(value) = value else {
+    // A batch can need review solely because of one member. Split results
+    // only when the request owns a matching completed event run.
+    let row = sqlx::query_as::<_, (Uuid, serde_json::Value, Option<serde_json::Value>)>(
+        "SELECT q.task_id,q.event_batch,r.stats FROM library_requests q
+         LEFT JOIN sync_runs r ON r.id=q.run_id AND r.id=q.id AND r.task_id=q.task_id
+           AND r.mode='EVENT' AND r.status='COMPLETED' AND r.finished_at IS NOT NULL
+           AND r.scope_kind=q.scope_kind AND r.requested_target_id=q.target->>'directory_id'
+           AND r.scope_path=q.target->>'relative_path'
+           AND (q.status='succeeded' OR (q.status='needs_review' AND q.issue='incomplete'))
+           AND r.stats ? 'materialization_incomplete'
+         WHERE q.id=$1 AND q.event_batch IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((task, value, stats)) = row else {
         return Ok(());
     };
     let batch: Batch =
         serde_json::from_value(value).map_err(|_| DbError::invariant("invalid event batch"))?;
-    let stats: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT stats FROM sync_runs WHERE id=$1")
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await?;
-    let truncated = stats
-        .as_ref()
-        .and_then(|v| v.get("truncated_dirs"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0)
-        > 0;
+    let stats = stats
+        .map(serde_json::from_value::<RunStats>)
+        .transpose()?
+        .filter(|s| s.event_hints == batch.members().len() as u64);
+    let mut retry_dirs = std::collections::BTreeSet::new();
     for m in batch.members() {
-        let outside = stats
-            .as_ref()
-            .and_then(|v| v.get("event_outside_directories"))
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|dirs| dirs.iter().any(|v| v.as_str() == Some(m.directory_id())));
+        let outside = stats.as_ref().is_some_and(|s| {
+            s.event_outside_directories
+                .iter()
+                .any(|dir| dir == m.directory_id())
+        });
         let issue = if matches!(state, State::Failed | State::Cancelled) {
             Some(EventIssue::Failed)
-        } else if truncated {
-            Some(EventIssue::Bound)
-        } else if m.requires_review() || (outside && m.known()) || state == State::NeedsReview {
-            Some(EventIssue::Review)
+        } else if let Some(stats) = &stats {
+            stats.event_issue(m.directory_id(), m.known(), m.requires_review())
         } else {
-            None
+            Some(EventIssue::Review)
         };
-        sqlx::query("UPDATE task_event_jobs SET pending=CASE WHEN generation=$2 THEN FALSE ELSE pending END,needs_review=CASE WHEN generation=$2 THEN $4 ELSE needs_review END,issue_code=CASE WHEN generation=$2 THEN $5 ELSE issue_code END,run_generation=NULL,run_directory_id=NULL,run_requires_review=FALSE,run_known=FALSE,updated_at=now() WHERE id=$1 AND run_generation=$2 AND library_request_id=$3")
-            .bind(m.job_id()).bind(m.generation()).bind(id).bind(issue.is_some()).bind(issue.map(EventIssue::as_str)).execute(&mut **tx).await?;
+        let current=sqlx::query_scalar::<_,bool>(
+            "UPDATE task_event_jobs SET
+                pending=CASE WHEN generation=$2 THEN FALSE ELSE pending END,
+                needs_review=CASE WHEN generation=$2 THEN $4 ELSE needs_review END,
+                issue_code=CASE WHEN generation=$2 THEN $5 ELSE issue_code END,
+                run_generation=NULL,run_directory_id=NULL,run_requires_review=FALSE,run_known=FALSE,updated_at=now()
+             WHERE id=$1 AND run_generation=$2 AND library_request_id=$3 RETURNING generation=$2",
+        )
+        .bind(m.job_id()).bind(m.generation()).bind(id)
+        .bind(issue.is_some()).bind(issue.map(EventIssue::as_str))
+        .fetch_optional(&mut **tx).await?;
+        // A stale or replayed settlement must not schedule another scan.
+        if current == Some(true) && issue.is_some() && !outside && state != State::Cancelled {
+            retry_dirs.insert(m.directory_id());
+        }
+    }
+    for directory in retry_dirs {
+        super::library_observations::prioritize(tx, task, directory).await?;
     }
     Ok(())
 }

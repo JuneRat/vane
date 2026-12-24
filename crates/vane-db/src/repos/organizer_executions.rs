@@ -161,6 +161,18 @@ pub async fn insert_bounded(
     claims: &[Uuid],
     fallback: usize,
 ) -> Result<()> {
+    insert_for_admission(pool, plan, journal, environment, claims, fallback, false).await
+}
+
+pub async fn insert_for_admission(
+    pool: &PgPool,
+    plan: &OrganizerPlan,
+    journal: &ExecutionJournal,
+    environment: OrganizerExecutionEnvironment,
+    claims: &[Uuid],
+    fallback: usize,
+    automatic: bool,
+) -> Result<()> {
     if !(1..=1024).contains(&fallback) {
         return Err(DbError::invariant("invalid organizer capacity"));
     }
@@ -187,6 +199,21 @@ pub async fn insert_bounded(
     sqlx::query("SELECT revision FROM route_config_state WHERE singleton=TRUE FOR UPDATE")
         .execute(&mut *tx)
         .await?;
+    // Serialize automatic admission with events arriving during remote preflight.
+    if automatic
+        && sqlx::query(
+            "UPDATE organizer_checks c SET checked_at=now(),
+            next_check=now()+make_interval(mins=>(r.config_json->>'check_minutes')::int)
+        FROM organizer_rules r WHERE r.id=c.rule_id AND c.rule_id=$1 AND c.rule_updated_at=r.updated_at AND c.event_due IS NULL
+        AND c.checked_at IS NULL AND c.stable_hash IS NULL AND r.enabled AND r.retired_at IS NULL RETURNING c.rule_id",
+        )
+        .bind(rule)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_none()
+    {
+        return Err(DbError::invariant("automatic organizer check superseded"));
+    }
     let saved: Option<String> =
         sqlx::query_scalar("SELECT value FROM application_settings WHERE key='resources'")
             .fetch_optional(&mut *tx)

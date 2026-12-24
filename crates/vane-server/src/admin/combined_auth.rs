@@ -28,7 +28,13 @@ pub(super) async fn start(
     if body.account_name.trim().is_empty() || body.account_name.len() > 255 {
         return Err(ApiError::bad_request("账号名称不能为空或超过 255 字节"));
     }
-    let app_id = settings::effective_app_id(&state.app)
+    let provider = state
+        .app
+        .provider(vane_core::enums::DriverKind::Open115.as_str());
+    if !provider.capabilities().combined_login {
+        return Err(ApiError::bad_request("当前驱动不支持联合授权"));
+    }
+    let app_id = open115::effective_app_id(&state.app)
         .await?
         .ok_or_else(|| {
             ApiError::new(

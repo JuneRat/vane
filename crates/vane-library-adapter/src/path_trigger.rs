@@ -52,7 +52,11 @@ async fn verify(
     if rel.is_empty() {
         return Ok(id.as_str() == root);
     }
-    match ctx.ancestors(id).await {
+    let chain = match &ctx.verified_root {
+        Some(root) => DriverOutcome::Ok(root.chain.clone()),
+        None => ctx.ancestors(id).await,
+    };
+    match chain {
         DriverOutcome::Ok(nodes) => match interpret_chain(&nodes, id.as_str(), root) {
             Chain::Inside { rel_path, records } if rel_path == rel => {
                 let records: Vec<vane_db::rows::CloudDirRecord> =

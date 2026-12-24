@@ -1,9 +1,10 @@
 use super::*;
 use serde_json::json;
 use vane_cloud::enums::{OfflineClearScope, OfflineTaskStatus};
+use vane_drivers::downloads::CloudDownloads;
 
 use vane_core::ids::OfflineTaskHash;
-use vane_drivers::open115::offline_tasks::OfflineLinks;
+use vane_drivers::drive115::openapi::offline_tasks::OfflineLinks;
 
 const HASH: &str = "0123456789abcdef0123456789abcdef012";
 

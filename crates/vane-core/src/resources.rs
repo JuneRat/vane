@@ -2,17 +2,9 @@
 use crate::entity::InvariantError;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ResourceParams {
-    pub cloud_qps: f64,
-    pub playback_reserve: f64,
-    pub read_qps: f64,
-    pub downurl_qps: f64,
-    pub write_qps: f64,
-    pub auth_qps: f64,
-    pub event_qps: f64,
-    pub content_qps: f64,
     pub cloud_background_in_flight: usize,
     pub cloud_playback_in_flight: usize,
     pub sync_running: usize,
@@ -26,14 +18,6 @@ pub struct ResourceParams {
 impl Default for ResourceParams {
     fn default() -> Self {
         Self {
-            cloud_qps: 8.0,
-            playback_reserve: 0.35,
-            read_qps: 2.0,
-            downurl_qps: 4.0,
-            write_qps: 1.0,
-            auth_qps: 2.0,
-            event_qps: 0.2,
-            content_qps: 2.0,
             cloud_background_in_flight: 4,
             cloud_playback_in_flight: 2,
             sync_running: 2,
@@ -47,11 +31,33 @@ impl Default for ResourceParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-#[serde(try_from = "ResourceParams", into = "ResourceParams")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(try_from = "serde_json::Value", into = "ResourceParams")]
 pub struct ResourcePolicy(ResourceParams);
-// All floats are finite and non-NaN after construction.
-impl Eq for ResourcePolicy {}
+// Older installations persisted the whole resource group, including the retired
+// process-wide rates. Load their concurrency settings without exporting old keys.
+impl TryFrom<serde_json::Value> for ResourcePolicy {
+    type Error = InvariantError;
+    fn try_from(mut value: serde_json::Value) -> Result<Self, Self::Error> {
+        if let Some(fields) = value.as_object_mut() {
+            for key in [
+                "cloud_qps",
+                "playback_reserve",
+                "read_qps",
+                "downurl_qps",
+                "write_qps",
+                "auth_qps",
+                "event_qps",
+                "content_qps",
+            ] {
+                fields.remove(key);
+            }
+        }
+        let params: ResourceParams = serde_json::from_value(value)
+            .map_err(|_| InvariantError("invalid resource settings".into()))?;
+        Self::try_from(params)
+    }
+}
 impl ResourcePolicy {
     pub fn params(self) -> ResourceParams {
         self.0
@@ -66,33 +72,20 @@ impl TryFrom<ResourceParams> for ResourcePolicy {
     type Error = InvariantError;
     fn try_from(p: ResourceParams) -> Result<Self, Self::Error> {
         if [
-            p.cloud_qps,
-            p.read_qps,
-            p.downurl_qps,
-            p.write_qps,
-            p.auth_qps,
-            p.event_qps,
-            p.content_qps,
+            p.cloud_background_in_flight,
+            p.cloud_playback_in_flight,
+            p.sync_running,
+            p.organizer_running,
+            p.prewarm_running,
+            p.refresh_running,
         ]
         .iter()
-        .any(|q| !q.is_finite() || !(0.01..=100.0).contains(q))
-            || !p.playback_reserve.is_finite()
-            || !(0.35..=0.90).contains(&p.playback_reserve)
-            || [
-                p.cloud_background_in_flight,
-                p.cloud_playback_in_flight,
-                p.sync_running,
-                p.organizer_running,
-                p.prewarm_running,
-                p.refresh_running,
-            ]
-            .iter()
-            .any(|n| !(1..=16).contains(n))
+        .any(|n| !(1..=16).contains(n))
             || !(1..=1024).contains(&p.organizer_unfinished)
             || p.organizer_waiting > 64
             || !(1..=30).contains(&p.organizer_wait_secs)
         {
-            return Err(InvariantError("QPS must be 0.01..100, playback reserve 0.35..0.90, concurrency 1..16, organizer unfinished 1..1024, waiting 0..64 and wait seconds 1..30".into()));
+            return Err(InvariantError("concurrency must be 1..16, organizer unfinished 1..1024, waiting 0..64 and wait seconds 1..30".into()));
         }
         Ok(Self(p))
     }
@@ -108,13 +101,18 @@ mod tests {
             ResourcePolicy::default()
         );
         assert!(serde_json::from_str::<ResourcePolicy>(r#"{"unknown":1}"#).is_err());
+        let old = serde_json::json!({"cloud_qps":1, "playback_reserve":0.4, "downurl_qps":3, "sync_running":5});
+        let loaded: ResourcePolicy = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(loaded.params().sync_running, 5);
+        let saved = serde_json::to_value(loaded).unwrap();
         assert!(
-            ResourcePolicy::try_from(ResourceParams {
-                auth_qps: f64::NAN,
-                ..Default::default()
-            })
-            .is_err()
+            saved
+                .as_object()
+                .unwrap()
+                .keys()
+                .all(|key| !key.ends_with("_qps") && key != "playback_reserve")
         );
+        assert!(serde_json::from_value::<ResourceParams>(old).is_err());
     }
 
     #[test]
@@ -131,17 +129,6 @@ mod tests {
             }
         }
         for field in [
-            "cloud_qps",
-            "read_qps",
-            "downurl_qps",
-            "write_qps",
-            "auth_qps",
-            "event_qps",
-            "content_qps",
-        ] {
-            check(field, [0.009, 0.01, 100.0, 101.0]);
-        }
-        for field in [
             "cloud_background_in_flight",
             "cloud_playback_in_flight",
             "sync_running",
@@ -151,7 +138,6 @@ mod tests {
         ] {
             check(field, [0, 1, 16, 17]);
         }
-        check("playback_reserve", [0.34, 0.35, 0.90, 0.91]);
         check("organizer_unfinished", [0, 1, 1024, 1025]);
         check("organizer_waiting", [-1, 0, 64, 65]);
         check("organizer_wait_secs", [0, 1, 30, 31]);

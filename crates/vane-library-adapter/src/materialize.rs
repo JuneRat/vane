@@ -928,24 +928,24 @@ async fn download_meta(ctx: &RunCtx<'_>, item: &StagedFile) -> Result<Option<Vec
         // P1 slot for a metadata link. An open SyncBreaker defers the
         // remaining downloads to the next run (no new cooldown: the breaker
         // already has one).
-        let permit = match ctx.acquire_downurl().await {
-            Ok(permit) => permit,
-            Err(e) => {
+        let (mut permit, creds) = match ctx.acquire_cloud(crate::Channel::Downurl).await {
+            Ok(ready) => ready,
+            Err(AdapterError::Quota(e)) => {
                 ctx.pause_materialization();
                 tracing::warn!(file_id = %item.file_id(), error = %e, "metadata download deferred: sync breaker open");
                 ctx.record_download_failure();
                 return Ok(None);
             }
-        };
-        let creds = match ctx.current_creds().await {
-            Ok(creds) => creds,
             Err(error) => {
                 ctx.abort_materialization(error.to_string());
                 ctx.record_download_failure();
                 return Ok(None);
             }
         };
-        match ctx.driver.download_url(&creds, &key, &ua).await {
+        match permit
+            .send(ctx.driver.download_url(&creds, &key, &ua))
+            .await
+        {
             Ok(l) => {
                 permit.success();
                 break l;

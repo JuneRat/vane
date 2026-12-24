@@ -34,6 +34,18 @@ async fn cron_idle_polls_check_cursor_math_and_restore_requires_canonical_text()
         let (fx, task, _, _) = setup(&pool).await;
         enable(&pool, task, "* * * * *").await;
         assert!(poll(&fx, task, NOW).await.is_none());
+        assert!(
+            vane_db::repos::library_cron::due_tasks(&pool, NOW + 59)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            vane_db::repos::library_cron::due_tasks(&pool, NOW + 60)
+                .await
+                .unwrap(),
+            vec![task.as_uuid()]
+        );
         let initial = cursor(&pool, task).await;
         assert_eq!(initial.2, Some(NOW + 60));
         for now in [NOW - 1, NOW + 59] {
@@ -322,6 +334,9 @@ async fn cron_capacity_cooldown_and_crash_resume_the_exact_owned_run() {
             .bind(q.target().binding.account_id).execute(&pool).await.unwrap();
         dispatch_for_test(&fx.app,q.id()).await.unwrap();
         assert_eq!(PgStore(pool.clone()).get(q.id()).await.unwrap().unwrap().issue(),Some(Issue::RateLimited));
+        assert!(sqlx::query_scalar::<_,bool>("SELECT q.retry_after=s.sync_cooldown_until FROM library_requests q
+            JOIN sync_tasks t ON t.id=q.task_id JOIN account_quota_states s ON s.account_id=t.account_id WHERE q.id=$1")
+            .bind(q.id()).fetch_one(&pool).await.unwrap());
         sqlx::query("UPDATE account_quota_states SET sync_cooldown_until=NULL WHERE account_id=$1").bind(q.target().binding.account_id).execute(&pool).await.unwrap();
         // Crash between fixed run allocation and bind/launch.
         let allocated = sync_runs::start_scan_request(&pool,&q,&serde_json::json!({"next_offset":0})).await.unwrap();

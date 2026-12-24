@@ -149,15 +149,20 @@ impl ExecutionObserver for Harness {
     type Context = ();
     async fn observe(
         &self,
-        _execution: &ExecutionRun,
-        _after: bool,
+        execution: &ExecutionRun,
+        scope: ObservationScope,
     ) -> Result<((), ExecutionWorld), ExecutionObservationError> {
         let mut m = self.state.lock().unwrap();
         m.observations += 1;
         if m.fail_observation == Some(m.observations) {
             return Err(ExecutionObservationError::BindingChanged);
         }
-        Ok(((), m.world.clone()))
+        let mut actual = m.world.clone();
+        if scope == ObservationScope::Archive {
+            let dirs = execution.journal().archive_directories().unwrap();
+            actual.retain(|_, f| dirs.contains(&f.parent_id));
+        }
+        Ok(((), actual))
     }
 }
 #[async_trait::async_trait]
@@ -262,7 +267,7 @@ async fn dispatch_checkpoint_failure_prevents_all_network_effects() {
 }
 
 #[tokio::test]
-async fn every_effect_is_verified_and_final_completion_has_one_checkpoint() {
+async fn ordinary_writes_share_a_single_final_verification() {
     let h = Harness::new();
     let mut execution = h.restore();
     ExecutionService::new(&h, &h, &h)
@@ -272,10 +277,47 @@ async fn every_effect_is_verified_and_final_completion_has_one_checkpoint() {
     let m = h.state.lock().unwrap();
     assert_eq!(m.journal.snapshot().status, Status::Completed);
     assert_eq!(m.writes.len(), 3);
-    assert_eq!(m.observations, 4); // one initial read plus one per write
-    assert_eq!(m.checkpoints, 10);
+    assert_eq!(m.observations, 2);
+    assert_eq!(m.checkpoints, 8);
     assert_eq!(m.world["100"].parent_id, "80");
     assert_eq!(m.world["100"].name, "Movie.mp4");
+}
+
+#[tokio::test]
+async fn restart_between_receipts_checks_the_whole_prefix_before_dispatch() {
+    for changed in [false, true] {
+        let h = Harness::new();
+        // Dispatch of rename fails to persist after durable mkdir and move.
+        h.state.lock().unwrap().fail_checkpoint = Some(6);
+        let mut execution = h.restore();
+        let cancel = AtomicBool::new(false);
+        let service = ExecutionService::new(&h, &h, &h);
+        assert!(service.run(&mut execution, &cancel).await.is_err());
+        {
+            let mut m = h.state.lock().unwrap();
+            assert_eq!(m.writes.len(), 2);
+            assert_eq!(m.journal.snapshot().steps[1].status, StepStatus::Received);
+            let file = m.world.get_mut("100").unwrap();
+            file.mtime = Some("2026-12-24T10:00:00Z".into());
+            if changed {
+                file.size_bytes = "99999".into();
+            }
+        }
+        let mut restored = h.restore();
+        service.run(&mut restored, &cancel).await.unwrap();
+        let m = h.state.lock().unwrap();
+        if changed {
+            assert_eq!(m.journal.snapshot().status, Status::NeedsReview);
+            assert_eq!(m.writes.len(), 2);
+        } else {
+            assert_eq!(m.journal.snapshot().status, Status::Completed);
+            assert_eq!(m.writes.len(), 3);
+            assert_eq!(
+                m.journal.snapshot().steps[1].observed_mtime.as_deref(),
+                Some("2026-12-24T10:00:00Z")
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -394,7 +436,7 @@ async fn failed_receipt_commit_keeps_the_original_unknown_dispatch_after_restore
 }
 
 #[tokio::test]
-async fn binding_change_after_receipt_preserves_acceptance_and_stops_all_following_effects() {
+async fn failed_final_verification_keeps_receipts_without_claiming_completion() {
     let h = Harness::new();
     h.state.lock().unwrap().fail_observation = Some(2);
     let mut execution = h.restore();
@@ -413,5 +455,6 @@ async fn binding_change_after_receipt_preserves_acceptance_and_stops_all_followi
         m.journal.snapshot().steps[0].created_id.as_deref(),
         Some("80")
     );
-    assert_eq!(m.writes.len(), 1);
+    assert_eq!(m.writes.len(), 3);
+    assert_eq!(m.journal.snapshot().steps[0].status, StepStatus::Received);
 }

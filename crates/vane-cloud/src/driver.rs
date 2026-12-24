@@ -27,14 +27,19 @@ pub struct DriverCapabilities {
     pub download_url_ua_bound: bool,
     /// Supports content-hash search under a root (for delete re-validation).
     pub search_by_sha1: bool,
-    /// The native `pick_code` doubles as the `.strm` play key.
-    pub pick_code_is_play_key: bool,
     /// Supports the flat reverse-chronological listing
     /// ([`StorageDriver::list_flat_recent`], P2-1.3 incremental sync).
     pub flat_recent_listing: bool,
     /// Supports the single-directory ancestor-chain query
     /// ([`StorageDriver::dir_ancestors`]).
     pub ancestor_chain: bool,
+}
+
+impl DriverCapabilities {
+    /// The current incremental traversal needs both the recent stream and parent paths.
+    pub fn supports_incremental(self) -> bool {
+        self.flat_recent_listing && self.ancestor_chain
+    }
 }
 
 /// One entry from a directory listing.

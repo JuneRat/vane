@@ -7,6 +7,10 @@ use vane_drivers::DriverError;
 /// Everything the sync engine can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
+    #[error("request verification failed: {0:?}")]
+    Verification(vane_library::dispatch::VerificationError),
+    #[error("cloud admission: {0}")]
+    Quota(crate::quota::AcquireError),
     #[error("managed file changed during effect: {0}")]
     FileChanged(vane_core::ids::MediaFileId),
     #[error("library domain: {0}")]

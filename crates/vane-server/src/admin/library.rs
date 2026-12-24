@@ -91,6 +91,7 @@ pub(super) async fn revoke(
     if !repo::revoke(&state.app.pool, id).await.map_err(error)? {
         return Err(ApiError::not_found("webhook client"));
     }
+    state.app.wake_library();
     Ok(StatusCode::NO_CONTENT)
 }
 #[derive(Deserialize)]
@@ -145,6 +146,11 @@ pub(super) async fn submit_manual(
                 "cloud access unavailable",
             )
         })?;
+    super::tasks::require_sync(
+        &state.app,
+        reader.driver_kind().as_str(),
+        mode == ManualMode::Incremental,
+    )?;
     let request = tokio::time::timeout(
         Duration::from_secs(30),
         vane_library::accept_manual(&store, &reader, &key, binding, relative, options),
@@ -168,6 +174,7 @@ pub(super) async fn submit_manual(
             "complete directory observation unavailable",
         ),
     })?;
+    state.app.wake_library();
     Ok((StatusCode::ACCEPTED, Json(view(&request))))
 }
 
@@ -241,6 +248,7 @@ pub(super) async fn admin_cancel(
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     admin_owned(&state, task, id).await?;
     repo::cancel(&state.app.pool, id).await.map_err(error)?;
+    state.app.wake_library();
     Ok((
         StatusCode::ACCEPTED,
         Json(view(&admin_owned(&state, task, id).await?)),
@@ -301,6 +309,7 @@ async fn accept_webhook(
             "complete directory observation unavailable",
         ),
     })?;
+    state.app.wake_library();
     Ok((StatusCode::ACCEPTED, Json(view(&request))))
 }
 
@@ -588,6 +597,7 @@ pub(super) async fn cancel(
     let request = owned(&state, &headers, id).await?;
     if !request.state().terminal() {
         repo::cancel(&state.app.pool, id).await.map_err(error)?;
+        state.app.wake_library();
     }
     let request = owned(&state, &headers, id).await?;
     Ok((StatusCode::ACCEPTED, Json(view(&request))))
@@ -657,6 +667,7 @@ pub(super) async fn admin_retry(
             "original directory identity or location changed",
         ),
     })?;
+    state.app.wake_library();
     Ok((StatusCode::ACCEPTED, Json(view(&next))))
 }
 

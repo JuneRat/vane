@@ -185,6 +185,39 @@ async fn first_caller_dropped_mid_flight_does_not_double_fetch_and_still_caches(
 }
 
 #[tokio::test]
+async fn playback_timeout_releases_shared_fetch_and_never_caches_a_late_link() {
+    let account = AccountId::generate();
+    let f = fixture_with_resolver_config(
+        vec![MockDirectory::active(account)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+        ResolverConfig {
+            hard_timeout: Duration::from_millis(80),
+            ..Default::default()
+        },
+    );
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    f.driver.queue_download(Download::Gate(
+        release.clone(),
+        Box::new(Download::Ok {
+            url: "https://cdn.example/late",
+            expires_in_secs: Some(7200),
+        }),
+    ));
+    let allowed = std::collections::HashSet::from([f.task]);
+    let resolve = || f.resolver.resolve(req(&f.key, "client", Some(&allowed)));
+    let (a, b) = tokio::join!(resolve(), resolve());
+    assert!(a.is_err() && b.is_err());
+    wait_for(|| f.resolver.inflight_len() == 0).await;
+    assert_eq!(f.driver.download_calls().len(), 1);
+    release.add_permits(1);
+    assert_eq!(f.resolver.cache_len().await, 0);
+    f.driver
+        .default_download("https://cdn.example/new", Some(7200));
+    f.clock.advance(Duration::from_secs(1));
+    assert_eq!(resolve().await.unwrap().location, "https://cdn.example/new");
+}
+
+#[tokio::test]
 async fn playback_timeout_does_not_cancel_token_rotation_or_persistence() {
     let acct = AccountId::generate();
     let store = MemoryStore::arc(creds("OLD", "R1", -10));
@@ -208,16 +241,12 @@ async fn playback_timeout_does_not_cancel_token_rotation_or_persistence() {
         .await
         .unwrap_err();
     assert!(matches!(err, ResolveError::Upstream(_)));
-    assert_eq!(
-        f.resolver.inflight_len(),
-        1,
-        "the background call remains live"
-    );
+    wait_for(|| f.resolver.inflight_len() == 0).await;
 
     wait_for(|| store.current().credentials().access_token().expose() == "NEW").await;
     assert_eq!(driver_refresh_calls(&f.driver), 1);
-    wait_for(|| f.resolver.inflight_len() == 0).await;
-    assert_eq!(f.resolver.cache_len().await, 1);
+    assert!(f.driver.download_calls().is_empty());
+    assert_eq!(f.resolver.cache_len().await, 0);
     assert_eq!(f.resolver.drain_fetches(Duration::from_secs(1)).await, 0);
 }
 

@@ -163,7 +163,7 @@ async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool
         if expected
             .iter()
             .map(|m| m.version)
-            .ne([2026122302, 2026122303, 2026122304])
+            .ne([2026122302, 2026122303, 2026122304, 2026122401, 2026122402])
         {
             return Ok(false);
         }
@@ -172,6 +172,14 @@ async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool
              AND attname IN ('source_dir_id','source_dir_path') AND attnotnull AND NOT attisdropped",
             2 => "SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.organizer_rules')
              AND conname='organizer_manual_policy' AND convalidated)",
+            3 => "SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.organizer_rules')
+             AND conname='organizer_manual_cleanup' AND convalidated)
+             AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.organizer_checks')
+             AND attname IN ('event_due','checked_at') AND NOT attisdropped)",
+            4 => "SELECT count(*)=2 AND to_regclass('public.library_requests_event_pending_idx') IS NOT NULL
+                AND to_regclass('public.library_requests_event_active_idx') IS NULL
+                FROM pg_attribute WHERE attrelid=to_regclass('public.organizer_checks')
+                AND attname IN ('event_due','checked_at') AND NOT attisdropped",
             _ => return Ok(false),
         };
         if !sqlx::query_scalar::<_, bool>(marker)

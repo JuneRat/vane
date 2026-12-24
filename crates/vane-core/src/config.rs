@@ -766,9 +766,11 @@ mod tests {
     use super::*;
     #[test]
     fn resource_policy_loads_toml_and_environment_as_validated_groups() {
-        let file: ConfigLayer =
-            toml::from_str("[resources]\nauth_qps = 0.25\norganizer_waiting = 0").unwrap();
-        assert_eq!(file.resources.unwrap().params().auth_qps, 0.25);
+        let file: ConfigLayer = toml::from_str(
+            "[resources]\nauth_qps = 0.25\ncloud_playback_in_flight = 5\norganizer_waiting = 0",
+        )
+        .unwrap();
+        assert_eq!(file.resources.unwrap().params().cloud_playback_in_flight, 5);
         assert_eq!(file.resources.unwrap().params().organizer_waiting, 0);
         let mut env = required_env();
         env.push(("VANE_RESOURCES", r#"{"cloud_qps":3,"sync_running":1}"#));
@@ -777,21 +779,21 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(cfg.resources.params().cloud_qps, 3.0);
+        assert_eq!(cfg.resources.params().cloud_background_in_flight, 4);
         assert_eq!(cfg.resources.params().sync_running, 1);
         assert_eq!(
-            cfg.resources.params().auth_qps,
-            2.0,
+            cfg.resources.params().cloud_playback_in_flight,
+            2,
             "an environment group replaces the file group"
         );
         for raw in [
-            r#"{"cloud_qps":0}"#,
+            r#"{"cloud_background_in_flight":0}"#,
             r#"{"organizer_waiting":65}"#,
             r#"{"unknown":1}"#,
         ] {
             assert!(ConfigLayer::from_env(&map(&[("VANE_RESOURCES", raw)])).is_err());
         }
-        assert!(toml::from_str::<ConfigLayer>("[resources]\nauth_qps = nan").is_err());
+        assert!(toml::from_str::<ConfigLayer>("[resources]\nsync_running = nan").is_err());
     }
 
     #[test]

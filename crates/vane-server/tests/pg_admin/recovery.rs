@@ -632,7 +632,7 @@ async fn bound_database_never_generates_a_replacement_master_key() {
             vane_server::BootstrapDeps {
                 open115,
                 storage_overrides: vec![],
-                events: None,
+                web115: None,
                 combined_auth: None,
                 browser_sessions: None,
             },

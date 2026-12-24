@@ -81,7 +81,7 @@ Vane 将以下链路整合到一个自托管系统中：
 - [运行完成和刷新交接](../../../crates/vane-db/src/repos/sync_runs.rs)
 - [持久刷新意向](../../../crates/vane-db/src/repos/media_refresh.rs)
 - [文件原子交换](../../../crates/vane-library-adapter/src/fsops/guarded.rs)
-- [115 对象存在性判断](../../../crates/vane-drivers/src/open115/api.rs)
+- [115 对象存在性判断](../../../crates/vane-drivers/src/drive115/openapi/api.rs)
 - [整理分季和追加限制](../../../crates/vane-organizer/src/engine.rs)
 - [目录轮转调度](../../../crates/vane-server/src/scheduler.rs)
 

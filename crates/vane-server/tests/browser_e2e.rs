@@ -18,7 +18,7 @@ use vane_core::{
     ids::{SyncRunId, TaskId},
 };
 use vane_db::repos::{media_files, sync_runs};
-use vane_drivers::{Open115Driver, open115::Open115Bases};
+use vane_drivers::{Open115Driver, drive115::openapi::Open115Bases};
 use vane_library::enums::FileStatus;
 use vane_server::{App, BootstrapDeps, ReloadSource, SessionState};
 use wiremock::{
@@ -173,7 +173,7 @@ async fn run_database(
         BootstrapDeps {
             open115,
             storage_overrides: vec![],
-            events: None,
+            web115: None,
             combined_auth: None,
             browser_sessions: None,
         },

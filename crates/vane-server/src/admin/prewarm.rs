@@ -38,6 +38,7 @@ pub(super) async fn prewarm_put(
         Ok(())
     })
     .await?;
+    state.app.prewarm_signal.notify_one();
     crate::prewarm::view(&state.app.pool, task)
         .await
         .map(Json)
@@ -77,6 +78,7 @@ pub(super) async fn prewarm_run(
         })
     })
     .await?;
+    state.app.prewarm_signal.notify_one();
     let view = crate::prewarm::view(&state.app.pool, task_id)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -88,12 +90,14 @@ pub(super) async fn prewarm_retry(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let task = TaskId::from_uuid(id);
-    with_try_lock(&state.app.locks, LockDomain::Prewarm, id, async {
+    let result = with_try_lock(&state.app.locks, LockDomain::Prewarm, id, async {
         sync_tasks::get(&state.app.pool, task)
             .await?
             .ok_or_else(|| ApiError::not_found("sync task"))?;
         let queued = vane_db::repos::prewarm::retry_failed(&state.app.pool, task).await?;
         Ok(Json(serde_json::json!({"queued":queued})))
     })
-    .await
+    .await?;
+    state.app.prewarm_signal.notify_one();
+    Ok(result)
 }

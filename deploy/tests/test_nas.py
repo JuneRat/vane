@@ -49,6 +49,10 @@ class NasInstall(unittest.TestCase):
         vane = services["vane"]
         self.assertEqual(set(services), {"vane", "postgres"})
         self.assertNotIn("ports", services["postgres"])
+        probe = services["postgres"]["healthcheck"]
+        self.assertEqual(probe["interval"], "30s")
+        self.assertIn(probe["start_period"], ("60s", "1m0s", "1m"))
+        self.assertEqual(probe["retries"], 3)
         self.assertEqual(vane["depends_on"]["postgres"]["condition"], "service_healthy")
         self.assertEqual({p["published"]: p["target"] for p in vane["ports"]},
                          {"10032": 10032, "10033": 10033})

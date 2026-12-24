@@ -85,18 +85,21 @@ async fn coverage_detection_survives_failed_disabled_and_first_time_sources_and_
         migrate(&pool).await.unwrap();
         let a = account(&pool, &key()).await;
         events::save_cookie(&pool, a.id(), b"test-envelope").await.unwrap();
-        assert_eq!(events::mark_coverage_gaps(&pool).await.unwrap(), 0);
+        events::prepare_poll(&pool).await.unwrap();
+        assert!(!events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap);
         let source = events::source(&pool, a.id()).await.unwrap().unwrap();
         events::poll_failed(&pool, a.id(), source.generation, EventIssue::Unavailable).await.unwrap();
         sqlx::query("UPDATE account_event_sources SET coverage_checked_at=NOW()-INTERVAL '25 hours' WHERE account_id=$1")
             .bind(a.id().as_uuid()).execute(&pool).await.unwrap();
         events::set_enabled(&pool, a.id(), false).await.unwrap();
-        assert_eq!(events::mark_coverage_gaps(&pool).await.unwrap(), 1);
-        assert_eq!(events::mark_coverage_gaps(&pool).await.unwrap(), 0);
+        assert!(events::prepare_poll(&pool).await.unwrap().is_empty());
+        assert!(events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap);
+        events::prepare_poll(&pool).await.unwrap();
         let claim = alerts::claim(&pool, AlertKind::EventCoverageGap).await.unwrap().unwrap();
         events::acknowledge_gap(&pool, a.id()).await.unwrap();
         alerts::acknowledge(&pool, AlertKind::EventCoverageGap, &claim).await.unwrap();
-        assert_eq!(events::mark_coverage_gaps(&pool).await.unwrap(), 0, "acknowledgment must not re-alert on every scheduler tick");
+        events::prepare_poll(&pool).await.unwrap();
+        assert!(!events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap, "acknowledgment must not re-alert on every scheduler tick");
         events::set_enabled(&pool, a.id(), true).await.unwrap();
         let source = events::source(&pool, a.id()).await.unwrap().unwrap();
         sqlx::query("UPDATE account_event_sources SET coverage_checked_at=NOW()-INTERVAL '25 hours' WHERE account_id=$1")
@@ -107,6 +110,106 @@ async fn coverage_detection_survives_failed_disabled_and_first_time_sources_and_
         events::commit_snapshot(&pool, a.id(), source.generation, &serde_json::json!([]), &[]).await.unwrap();
         assert!(events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap, "recovered polling cannot erase an historical gap");
         events::acknowledge_gap(&pool, a.id()).await.unwrap();
-        assert_eq!(events::mark_coverage_gaps(&pool).await.unwrap(), 0);
+        events::prepare_poll(&pool).await.unwrap();
+        assert!(!events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap);
     }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn repeated_event_snapshot_keeps_toast_data_and_advances_poll_time() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        migrate(&pool).await.unwrap();
+        let a = account(&pool, &key()).await;
+        events::save_cookie(&pool, a.id(), b"test-envelope").await.unwrap();
+        let rows:Vec<_>=(0..300).map(|_|uuid::Uuid::now_v7().to_string()).collect();
+        let snapshot=serde_json::json!(rows);
+        let chunks=||sqlx::query_scalar::<_,String>("SELECT pg_column_toast_chunk_id(snapshot)::text FROM account_event_sources WHERE account_id=$1")
+            .bind(a.id().as_uuid()).fetch_one(&pool);
+        let supported:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_proc WHERE proname='pg_column_toast_chunk_id')").fetch_one(&pool).await.unwrap();
+        events::commit_snapshot(&pool,a.id(),1,&snapshot,&[]).await.unwrap();
+        let first=events::source(&pool,a.id()).await.unwrap().unwrap();
+        let initial=if supported {Some(chunks().await.unwrap())} else {None};
+        events::commit_partial(&pool,a.id(),1,&serde_json::json!(["partial"]),&[]).await.unwrap();
+        events::commit_snapshot(&pool,a.id(),1,&snapshot,&[]).await.unwrap();
+        let last=events::source(&pool,a.id()).await.unwrap().unwrap();
+        assert!(last.last_success_at>first.last_success_at);
+        assert_eq!(last.snapshot,snapshot);
+        assert_eq!(last.partial_snapshot,serde_json::json!([]));
+        assert!(last.issue_code.is_none());
+        if let Some(id)=initial {assert_eq!(chunks().await.unwrap(),id);}
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn idle_poll_delays_and_admission_checks() {
+    use events::Observation::*;
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        migrate(&pool).await.unwrap();
+        let id = account(&pool, &key()).await.id();
+        events::save_cookie(&pool, id, b"test-envelope")
+            .await
+            .unwrap();
+        assert_eq!(
+            events::prepare_poll(&pool).await.unwrap(),
+            vec![id.as_uuid()]
+        );
+        let ctx = events::poll_context(&pool, id).await.unwrap().unwrap();
+        assert!(!ctx.automatic && !ctx.has_work);
+        let generation = ctx.source.generation;
+        assert!(
+            events::request_driver(&pool, id, generation)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            events::request_driver(&pool, id, generation + 1)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        for (state, seconds) in [(Complete, 60), (Quiet, 120), (Idle, 300), (Partial, 60)] {
+            assert!(
+                events::commit_observation(
+                    &pool,
+                    id,
+                    generation,
+                    &ctx.source.snapshot,
+                    &[],
+                    state,
+                    &[]
+                )
+                .await
+                .unwrap()
+            );
+            let s = events::source(&pool, id).await.unwrap().unwrap();
+            assert_eq!(
+                (s.next_poll_at - s.last_poll_at.unwrap()).whole_seconds(),
+                seconds
+            );
+        }
+        vane_db::repos::accounts::set_sync_cooldown(
+            &pool,
+            id,
+            Some(time::OffsetDateTime::now_utc() + time::Duration::minutes(1)),
+        )
+        .await
+        .unwrap();
+        assert!(
+            events::request_driver(&pool, id, generation)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(events::poll_context(&pool, id).await.unwrap().is_none());
+    })
+    .await;
 }

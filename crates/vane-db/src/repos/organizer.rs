@@ -330,12 +330,54 @@ pub async fn superseded_by(pool: &PgPool, id: Uuid) -> Result<Option<Uuid>> {
         .transpose()
 }
 
+/// Coalesce changes in the same transaction as the account snapshot.
+/// The last preview is a routing hint only, never evidence for a write.
+pub(super) async fn wake_inboxes(
+    conn: &mut sqlx::PgConnection,
+    account: Uuid,
+    parents: &[String],
+) -> Result<Vec<String>> {
+    if parents.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        "WITH woken AS (INSERT INTO organizer_checks(rule_id,rule_updated_at,next_check,event_due)
+        SELECT r.id,r.updated_at,now(),now()+interval '60 seconds'
+        FROM organizer_rules r
+        WHERE r.account_id=$1 AND r.enabled AND r.retired_at IS NULL AND r.source_dir_id IS NOT NULL
+        AND r.config_json ? 'check_minutes' AND r.config_json->>'auto_execute'='true'
+        AND (r.source_dir_id=ANY($2::text[]) OR EXISTS (
+            SELECT 1 FROM (SELECT plan_json AS plan FROM organizer_runs WHERE rule_id=r.id
+                ORDER BY started_at DESC,id DESC LIMIT 1) last_run,
+                jsonb_array_elements(plan->'entries') entry
+            WHERE plan->'binding'->>'account_id'=r.account_id::text
+            AND plan->'binding'->>'source_dir_id'=r.source_dir_id
+            AND entry->>'is_dir'='true' AND entry->>'file_id'=ANY($2::text[])))
+        ORDER BY r.id
+        ON CONFLICT(rule_id) DO UPDATE SET rule_updated_at=excluded.rule_updated_at,
+            event_due=excluded.event_due,stable_hash=NULL RETURNING rule_id)
+        SELECT r.source_dir_id FROM woken w JOIN organizer_rules r ON r.id=w.rule_id
+        WHERE r.source_dir_id=ANY($2::text[])",
+    )
+    .bind(account)
+    .bind(parents)
+    .fetch_all(conn)
+    .await?)
+}
+
 pub async fn due_checks(pool: &PgPool) -> Result<Vec<Uuid>> {
     Ok(sqlx::query_scalar(
         "SELECT r.id FROM organizer_rules r LEFT JOIN organizer_checks c ON c.rule_id=r.id
+        LEFT JOIN account_event_sources e ON e.account_id=r.account_id
         WHERE r.enabled AND r.retired_at IS NULL AND r.config_json ? 'check_minutes'
-        AND (c.rule_updated_at IS DISTINCT FROM r.updated_at OR c.next_check<=now())
-        ORDER BY c.next_check NULLS FIRST,r.id LIMIT 16",
+        AND (c.rule_updated_at IS DISTINCT FROM r.updated_at OR
+            CASE WHEN c.event_due IS NOT NULL THEN c.event_due<=now()
+            WHEN r.config_json->>'auto_execute'='true' AND c.stable_hash IS NULL
+                AND c.checked_at IS NOT NULL AND e.enabled AND e.issue_code IS NULL
+                AND NOT e.coverage_gap AND e.last_success_at>=now()-interval '3 minutes'
+            THEN c.next_check<=now() AND c.checked_at<=now()-interval '6 hours'
+            ELSE c.next_check<=now() END)
+        ORDER BY coalesce(c.event_due,c.next_check) NULLS FIRST,r.id LIMIT 16",
     )
     .fetch_all(pool)
     .await?)
@@ -343,19 +385,56 @@ pub async fn due_checks(pool: &PgPool) -> Result<Vec<Uuid>> {
 
 pub struct Check {
     pub previous: Option<String>,
+    pub event: bool,
 }
 
-/// Under the organizer session lock. Consume the last observation before any
-/// network work so an interrupted scan cannot count towards stability.
+/// Consume stability before network work. Recheck the deadline under the row
+/// lock because an event may have extended the quiet period since due_checks.
 pub async fn begin_check(pool: &PgPool, row: &RuleRow, minutes: u16) -> Result<Option<Check>> {
-    let previous:Option<Option<String>>=sqlx::query_scalar("INSERT INTO organizer_checks(rule_id,rule_updated_at,next_check)
-        SELECT id,updated_at,now()+make_interval(mins=>$3) FROM organizer_rules
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO organizer_checks(rule_id,rule_updated_at,next_check)
+        SELECT id,updated_at,now() FROM organizer_rules
         WHERE id=$1 AND enabled AND retired_at IS NULL AND updated_at=$2
-        ON CONFLICT(rule_id) DO UPDATE SET rule_updated_at=excluded.rule_updated_at,next_check=excluded.next_check,stable_hash=NULL
-        WHERE organizer_checks.rule_updated_at<>excluded.rule_updated_at OR organizer_checks.next_check<=now()
-        RETURNING CASE WHEN OLD.rule_updated_at=NEW.rule_updated_at THEN OLD.stable_hash END")
-        .bind(row.id).bind(row.updated_at).bind(i32::from(minutes)).fetch_optional(pool).await?;
-    Ok(previous.map(|previous| Check { previous }))
+        ON CONFLICT(rule_id) DO NOTHING",
+    )
+    .bind(row.id)
+    .bind(row.updated_at)
+    .execute(&mut *tx)
+    .await?;
+    let check = sqlx::query_as::<_, (Option<String>, bool)>(
+        "SELECT
+        CASE WHEN c.rule_updated_at=r.updated_at THEN c.stable_hash END,
+        c.rule_updated_at=r.updated_at AND c.event_due IS NOT NULL
+        FROM organizer_checks c JOIN organizer_rules r ON c.rule_id=r.id
+        WHERE r.id=$1 AND r.enabled AND r.retired_at IS NULL AND r.updated_at=$2
+        AND (c.rule_updated_at<>r.updated_at OR coalesce(c.event_due,c.next_check)<=now())
+        FOR UPDATE OF c",
+    )
+    .bind(row.id)
+    .bind(row.updated_at)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((previous, event)) = check else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "UPDATE organizer_checks SET rule_updated_at=$2,next_check=now()+make_interval(mins=>$3),
+        stable_hash=NULL,event_due=NULL,checked_at=NULL WHERE rule_id=$1",
+    )
+    .bind(row.id)
+    .bind(row.updated_at)
+    // Until a confirmation is admitted, a crash or a busy task must lead
+    // to a fresh observation, not the six-hour healthy-source fallback.
+    .bind(if previous.is_some() || event {
+        1
+    } else {
+        i32::from(minutes)
+    })
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(Check { previous, event }))
 }
 
 pub async fn finish_check(
@@ -363,10 +442,21 @@ pub async fn finish_check(
     row: &RuleRow,
     minutes: u16,
     hash: Option<&str>,
-) -> Result<()> {
-    sqlx::query("UPDATE organizer_checks SET next_check=now()+make_interval(mins=>$3),stable_hash=$4 WHERE rule_id=$1 AND rule_updated_at=$2")
-        .bind(row.id).bind(row.updated_at).bind(i32::from(minutes)).bind(hash).execute(pool).await?;
-    Ok(())
+    event: bool,
+) -> Result<bool> {
+    let result = sqlx::query(
+        "UPDATE organizer_checks SET next_check=now()+make_interval(mins=>$3),
+        stable_hash=$4,checked_at=now(),event_due=CASE WHEN $5 THEN now()+interval '60 seconds' END
+        WHERE rule_id=$1 AND rule_updated_at=$2 AND event_due IS NULL",
+    )
+    .bind(row.id)
+    .bind(row.updated_at)
+    .bind(i32::from(minutes))
+    .bind(hash)
+    .bind(event && hash.is_some())
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 pub async fn unresolved(pool: &PgPool, rule: Uuid) -> Result<bool> {
@@ -374,7 +464,14 @@ pub async fn unresolved(pool: &PgPool, rule: Uuid) -> Result<bool> {
         AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=e.id))").bind(rule).fetch_one(pool).await?)
 }
 
-pub async fn latest_matches(pool: &PgPool, rule: Uuid, hash: &str) -> Result<bool> {
-    Ok(sqlx::query_scalar("SELECT plan_hash=$2 FROM organizer_runs WHERE rule_id=$1 ORDER BY started_at DESC,id DESC LIMIT 1")
-        .bind(rule).bind(hash).fetch_optional(pool).await?.unwrap_or(false))
+pub async fn available_preview(pool: &PgPool, rule: Uuid, hash: &str) -> Result<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM (SELECT id,plan_hash FROM organizer_runs WHERE rule_id=$1
+        ORDER BY started_at DESC,id DESC LIMIT 1) last_run WHERE plan_hash=$2
+        AND NOT EXISTS(SELECT FROM organizer_executions WHERE preview_run_id=last_run.id)",
+    )
+    .bind(rule)
+    .bind(hash)
+    .fetch_optional(pool)
+    .await?)
 }

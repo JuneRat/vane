@@ -1,7 +1,7 @@
 use super::*;
 use vane_core::crypto::RowAad;
 use vane_db::repos::events;
-use vane_drivers::open115::events::{EventClient, EventCookie};
+use vane_drivers::drive115::web::WebCookie;
 use vane_library::enums::EventIssue;
 use vane_server::{App, events::EventService};
 
@@ -25,8 +25,6 @@ async fn wait_background_runs(app: &Arc<App>) {
 async fn slow_event_poll_does_not_delay_another_accounts_observation() {
     with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_flow_for(wire, "42"))).await;
-        // Admit both observations within the assertion window regardless of database read ordering.
-        assert_eq!(admin_call(fx.app.clone(), "PUT", "/api/v1/settings/policies/resources", Some(TOKEN), Some(serde_json::json!({"expected_version":null,"value":{"event_qps":2}}))).await.0, 200);
         let slow = create_account(&fx.app, "slow-poll").await;
         let fast = fx.insert_account("fast-poll").await;
         for (account, cookie, delay) in [
@@ -38,7 +36,7 @@ async fn slow_event_poll_does_not_delay_another_accounts_observation() {
             Mock::given(path("/android/behavior/detail"))
                 .and(wiremock::matchers::header(
                     "cookie",
-                    EventCookie::new(cookie).unwrap().secret().expose(),
+                    WebCookie::new(cookie).unwrap().secret().expose(),
                 ))
                 .respond_with(ResponseTemplate::new(200)
                     .set_delay(delay)
@@ -72,8 +70,6 @@ async fn slow_event_sync_runs_in_background_and_releases_the_account_lock() {
     with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_flow_for(wire, "42"))).await;
         vane_server::library::suspend_for_test(&fx.app).await;
-        // This test measures dispatch latency separately from configurable wire pacing.
-        assert_eq!(admin_call(fx.app.clone(), "PUT", "/api/v1/settings/policies/resources", Some(TOKEN), Some(serde_json::json!({"expected_version":null,"value":{"event_qps":100}}))).await.0, 200);
         let account = create_account(&fx.app, "slow-sync").await;
         sqlx::query("UPDATE accounts SET quota_config=quota_config || $2 WHERE id=$1")
             .bind(account.as_uuid())
@@ -261,6 +257,45 @@ async fn event_authorization_checks_account_identity_encrypts_and_never_exposes_
 
 #[tokio::test]
 #[ignore]
+async fn event_window_expiry_skips_only_confirmed_rolloff() {
+    use serde_json::json;
+    with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_flow_for(wire, "42"))).await;
+        let account = create_account(&fx.app, "rolloff").await;
+        let (task, _) = create_task(&fx.app, account, format!("{}/rolloff", fx.root()), None).await;
+        let encrypted = fx.app.key.seal(b"UID=42_A1; CID=fixture; SEID=s; KID=k", &RowAad::EventCookie(account)).unwrap();
+        events::save_cookie(&pool, account, &encrypted).await.unwrap();
+        Mock::given(path("/android/behavior/detail"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"state":true,"data":{"list":[]}})))
+            .expect(2)
+            .mount(&wire).await;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let deleted = |id: &str, updated: String| json!({"id":id,"kind":22,"file_id":id,
+            "is_dir":false,"name":"sidecar.nfo","parent_id":"0","updated":updated});
+        let expired = deleted("100",(now-86500).to_string());
+        let previous = json!([deleted("101",(now-300).to_string()),expired,deleted("102","unknown".into())]);
+        for gap in [false,true] {
+            sqlx::query("UPDATE account_event_sources SET next_poll_at=now(),last_success_at=now()-interval '3 minutes',snapshot=$1,coverage_gap=$2 WHERE account_id=$3")
+                .bind(&previous).bind(gap).bind(account.as_uuid()).execute(&pool).await.unwrap();
+            fx.app.events.tick(&fx.app).await.unwrap();
+            let mut jobs:Vec<_>=events::jobs(&pool,task).await.unwrap().into_iter().map(|j|j.file_id).collect();
+            jobs.sort();
+            if gap {
+                assert_eq!(jobs,["100","101","102"]);
+            } else {
+                assert_eq!(jobs,["101","102"]);
+            }
+            let source=events::source(&pool,account).await.unwrap().unwrap();
+            assert_eq!(source.snapshot,json!([]));
+            assert_eq!(source.coverage_gap,gap);
+        }
+        wire.verify().await;
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn event_worker_ingests_and_renames_from_current_state_without_full_scanning() {
     with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_flow_for(wire, "42"))).await;
@@ -312,6 +347,11 @@ async fn event_worker_ingests_and_renames_from_current_state_without_full_scanni
             assert_eq!(row.remote_rel_path(), name);
             assert_eq!(events::counts(&pool, account).await.unwrap(), (0, 0));
         }
+        // A successful re-list of the known root must not enqueue a second
+        // immediate directory reconciliation or grant deletion coverage.
+        assert!(!sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS(SELECT FROM library_coverage WHERE task_id=$1 AND event_hint)")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
         let runs = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
         assert_eq!(runs.len(), 2);
         assert!(runs.iter().all(|r| r.mode == "EVENT"));
@@ -473,7 +513,7 @@ async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
 #[ignore]
 async fn restarted_event_service_settles_an_explicitly_resumed_legacy_batch() {
     with_event_database(|pool| async move {
-        let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_flow_for(wire, "42"))).await;
+        let (fx, _wire) = fixture_with(&pool, |wire| Box::pin(mount_flow_for(wire, "42"))).await;
         let account = create_account(&fx.app, &format!("reap-{}", fx.tag)).await;
         let (task, _) = create_task(&fx.app, account, format!("{}/reap", fx.root()), None).await;
         let cookie = fx
@@ -549,9 +589,7 @@ async fn restarted_event_service_settles_an_explicitly_resumed_legacy_batch() {
         .execute(&pool)
         .await
         .unwrap();
-        let restarted = EventService::with_client(
-            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
-        );
+        let restarted = EventService::default();
         restarted.tick(&fx.app).await.unwrap();
         assert_eq!(events::counts(&pool, account).await.unwrap(), (0, 0));
         assert_eq!(
@@ -642,6 +680,121 @@ async fn event_qr_failure_exposes_safe_identity_reason_and_new_session_clears_it
         assert_eq!(pending["status"], "pending");
         assert!(pending["error"].is_null());
         assert_eq!(admin_call(fx.app.clone(), "POST", &poll, Some(TOKEN), None).await.0, 404);
+        wire.reset().await;
+        Mock::given(path("/api/1.0/web/1.0/token/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":1,"data":{"uid":"opaque","time":123,"sign":"private-sign","qrcode":"login-content"}})))
+            .mount(&wire).await;
+        Mock::given(path("/get/status/")).respond_with(ResponseTemplate::new(429)).expect(1).mount(&wire).await;
+        let (_, limited) = admin_call(fx.app.clone(), "POST", &start, Some(TOKEN), None).await;
+        let poll = format!("{start}/{}", limited["session_id"].as_str().unwrap());
+        assert!(until(|| async {
+            let (_, view) = admin_call(fx.app.clone(), "POST", &poll, Some(TOKEN), None).await;
+            view["status"] == "failed" && view["error"] == "事件接口暂时限流，请稍后重新扫码"
+        }, Duration::from_secs(2)).await);
         fx.app.runs.drain(Duration::from_millis(20)).await;
     }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn settled_review_preserves_evidence_without_blocking_later_events() {
+    use vane_db::repos::library_requests as requests;
+    use vane_library::{
+        Issue, State,
+        events::{Batch, Member, Store},
+    };
+    with_event_database(|pool| async move {
+        let (fx, _wire) = fixture_with(&pool, |w| Box::pin(mount_flow_for(w, "42"))).await;
+        let account = create_account(&fx.app, &format!("review-{}", fx.tag)).await;
+        let (task, _) = create_task(&fx.app, account, format!("{}/review", fx.root()), None).await;
+        events::save_cookie(&pool, account, b"fixture")
+            .await
+            .unwrap();
+        let (binding, _) = requests::binding(
+            &pool,
+            task.as_uuid(),
+            vane_server::library::revision_for_test(&fx.app),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_dirs(task_id,dir_id,remote_rel_path,last_seen_run_seq)
+            VALUES($1,'10','Movie',0) ON CONFLICT DO NOTHING",
+        )
+        .bind(task.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let store = requests::PgStore(pool.clone());
+        for (index, file) in ["101", "101", "102"].into_iter().enumerate() {
+            let hint = serde_json::json!({"file_id":file,"parent_id":"0","is_dir":false});
+            events::commit_snapshot(
+                &pool,
+                account,
+                1,
+                &serde_json::json!([hint]),
+                &[(file.into(), hint)],
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE task_event_jobs SET observed_at=now()-interval '20 seconds'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let jobs = events::due_jobs(&pool, account).await.unwrap();
+            if index == 1 {
+                assert_eq!(events::counts(&pool, account).await.unwrap(), (0, 1));
+                assert!(jobs.is_empty());
+                continue;
+            }
+            assert_eq!(jobs.len(), 1);
+            let j = &jobs[0];
+            let m = Member::new(
+                j.id,
+                j.generation,
+                file.into(),
+                "10".into(),
+                false,
+                file == "101",
+                false,
+            )
+            .unwrap();
+            let request = store
+                .accept_events(&binding, &Batch::new(1, vec![m]).unwrap())
+                .await
+                .unwrap();
+            assert!(events::due_jobs(&pool, account).await.unwrap().is_empty());
+            if file == "101" {
+                requests::update(
+                    &pool,
+                    request.id(),
+                    State::NeedsReview,
+                    Some(Issue::Incomplete),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT event_hint FROM library_coverage WHERE task_id=$1 AND directory_id='10'"
+            )
+            .bind(task.as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        );
+        assert_eq!(events::counts(&pool, account).await.unwrap(), (1, 1));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM library_requests WHERE status='needs_review'"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
 }

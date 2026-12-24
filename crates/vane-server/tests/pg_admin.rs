@@ -73,7 +73,7 @@ use vane_db::{
     LockDomain, PgAdvisoryLockGuard,
     repos::{accounts, media_servers, sync_runs, sync_tasks},
 };
-use vane_drivers::{Open115Driver, open115::Open115Bases};
+use vane_drivers::{Open115Driver, drive115::openapi::Open115Bases};
 use vane_server::{Scheduler, SchedulerConfig, SessionState};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -180,14 +180,10 @@ where
     let env = test_env(dir.path(), url.as_str());
     // A test can restart against the same database with a fresh data directory.
     std::fs::write(dir.path().join("master.key"), [7; 32]).unwrap();
-    let events = Arc::new(vane_server::events::EventService::with_client(
-        vane_drivers::open115::events::EventClient::with_bases(
-            &wire.uri(),
-            &wire.uri(),
-            &wire.uri(),
-        )
-        .unwrap(),
-    ));
+    let events = Arc::new(
+        vane_drivers::drive115::web::WebClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri())
+            .unwrap(),
+    );
     let app = bootstrap_with_quota_clock(
         env.clone(),
         open115,
@@ -502,6 +498,105 @@ async fn admin_api_requires_bearer_except_healthz() {
     .await;
     assert_eq!(status, 400);
     }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn device_flow_reserves_before_start_cancels_and_stops_on_429() {
+    with_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |wire| {
+            Box::pin(async move {
+                Mock::given(path("/open/authDeviceCode"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_delay(Duration::from_millis(100))
+                            .set_body_json(serde_json::json!({
+                                "state":1,"data":{"uid":"u1","time":1,"qrcode":"qr","sign":"s"}
+                            })),
+                    )
+                    .expect(2)
+                    .mount(wire)
+                    .await;
+                Mock::given(path("/get/status/"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_delay(Duration::from_secs(5))
+                            .set_body_json(serde_json::json!({"state":1,"data":{"status":2}})),
+                    )
+                    .up_to_n_times(1)
+                    .mount(wire)
+                    .await;
+                Mock::given(path("/get/status/"))
+                    .respond_with(ResponseTemplate::new(429))
+                    .expect(1)
+                    .mount(wire)
+                    .await;
+                Mock::given(path("/open/deviceCodeToToken"))
+                    .respond_with(ResponseTemplate::new(500))
+                    .expect(0)
+                    .mount(wire)
+                    .await;
+            })
+        })
+        .await;
+        let route = "/api/v1/accounts/115/device-code";
+        let start = || {
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                route,
+                Some(TOKEN),
+                Some(serde_json::json!({"account_name":"protected"})),
+            )
+        };
+        let (a, b) = tokio::join!(start(), start());
+        let (ok, busy) = if a.0 == 200 { (a, b) } else { (b, a) };
+        assert_eq!(ok.0, 200, "{}", ok.1);
+        assert_eq!(busy.0, 409);
+        let id = ok.1["session_id"].as_str().unwrap();
+        assert!(
+            until(
+                || async {
+                    wire.received_requests()
+                        .await
+                        .unwrap()
+                        .iter()
+                        .any(|r| r.url.path() == "/get/status/")
+                },
+                Duration::from_secs(2)
+            )
+            .await
+        );
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "DELETE",
+                &format!("{route}/{id}"),
+                Some(TOKEN),
+                None
+            )
+            .await
+            .0,
+            204
+        );
+        assert!(fx.app.sessions.get(id).is_none());
+        let (status, next) = start().await;
+        assert_eq!(status, 200, "{next}");
+        let id = next["session_id"].as_str().unwrap();
+        assert!(
+            until(
+                || async {
+                    let view = serde_json::to_value(fx.app.sessions.get(id)).unwrap();
+                    view["state"] == "failed"
+                        && view["error"].as_str().is_some_and(|s| s.contains("限流"))
+                },
+                Duration::from_secs(2)
+            )
+            .await
+        );
+        wire.verify().await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1748,6 +1843,14 @@ async fn scheduler_preserves_legacy_paused_runs_and_flags_expired_refresh_tokens
         .execute(&pool)
         .await
         .unwrap();
+        scheduler.tick().await;
+        assert_eq!(
+            accounts::get(&pool, account).await.unwrap().unwrap().status,
+            "ACTIVE",
+            "an out-of-band expiry change does not force a scan on every tick"
+        );
+        // Startup always checks immediately, independent of the old scheduler.
+        let scheduler = Scheduler::new(Arc::clone(app), SchedulerConfig::default());
         scheduler.tick().await;
         let row = accounts::get(&pool, account).await.unwrap().unwrap();
         assert_eq!(

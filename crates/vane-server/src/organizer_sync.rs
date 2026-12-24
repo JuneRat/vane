@@ -10,13 +10,13 @@ use std::{
 use uuid::Uuid;
 use vane_cloud::enums::AccountStatus;
 use vane_core::{
-    enums::{DriverKind, QuotaClass},
+    enums::QuotaClass,
     ids::{AccountId, FileId},
     path::validate_relative_path,
 };
 use vane_db::repos::organizer_sync as repo;
 use vane_drivers::{ErrorKind, PathNode};
-use vane_library_adapter::Channel;
+use vane_library_adapter::{Channel, pipeline::VerifiedRoot};
 struct Recheck {
     review: bool,
     issue: &'static str,
@@ -99,14 +99,18 @@ async fn verify_archive(
     app: &App,
     request: &repo::StoredSyncRequest,
     contents: bool,
-) -> Result<(), Recheck> {
+) -> Result<VerifiedRoot, Recheck> {
     let account = Uuid::parse_str(&request.completion.snapshot().rule.account_id)
         .map_err(|_| Recheck::review("task_binding_changed"))?;
     let info = PgAccountDirectory::new(app.pool.clone())
         .info(AccountId::from_uuid(account))
         .await
         .map_err(|_| Recheck::wait("upstream_unavailable"))?;
-    if info.driver_kind() != DriverKind::Open115 {
+    if app
+        .provider(info.driver_kind().as_str())
+        .organizer
+        .is_none()
+    {
         return Err(Recheck::review("task_binding_changed"));
     }
     if info.status() != AccountStatus::Active {
@@ -118,38 +122,45 @@ async fn verify_archive(
         .drivers
         .get(info.driver_kind())
         .ok_or(Recheck::wait("upstream_unavailable"))?;
-    let chain = app
-        .upstream
-        .call(
-            &info,
-            Channel::List,
-            QuotaClass::Incremental,
-            Duration::from_secs(30),
-            Duration::from_secs(30),
-            |creds| {
-                let driver = Arc::clone(&driver);
-                let directory = directory.clone();
-                async move { driver.dir_ancestors(&creds, &directory).await }
-            },
-        )
-        .await
-        .map_err(upstream)?;
+    let reads = crate::organizer::Reads::default();
+    let pages = if contents {
+        let mut scan = CompleteScan::with_reads(app, &info, Some(&reads))
+            .map_err(|_| Recheck::wait("upstream_unavailable"))?;
+        scan.list_pages(&directory)
+            .await
+            .map_err(|error| match error {
+                crate::organizer::ScanError::Upstream(error) => upstream(error),
+                _ => Recheck::review("archive_facts_changed"),
+            })?
+    } else {
+        BTreeMap::new()
+    };
+    let mut paths = reads
+        .finish()
+        .map_err(|_| Recheck::review("archive_root_changed"))?;
+    let chain = match paths.remove(directory.as_str()) {
+        Some(nodes) => nodes,
+        None => app
+            .upstream
+            .call(
+                &info,
+                Channel::List,
+                QuotaClass::Incremental,
+                Duration::from_secs(30),
+                Duration::from_secs(30),
+                |creds| {
+                    let driver = Arc::clone(&driver);
+                    let directory = directory.clone();
+                    async move { driver.dir_ancestors(&creds, &directory).await }
+                },
+            )
+            .await
+            .map_err(upstream)?,
+    };
     if !chain_matches(&chain, request) {
         return Err(Recheck::review("archive_root_changed"));
     }
     if contents {
-        let mut scan =
-            CompleteScan::new(app, &info).map_err(|_| Recheck::wait("upstream_unavailable"))?;
-        let rows = scan.list(&directory).await.map_err(|error| match error {
-            crate::organizer::ScanError::Upstream(error) => upstream(error),
-            _ => Recheck::review("archive_facts_changed"),
-        })?;
-        let mut actual = BTreeMap::new();
-        for entry in rows {
-            let (id, fact) = vane_organizer::observed_execution_fact(entry)
-                .map_err(|_| Recheck::review("archive_facts_changed"))?;
-            actual.insert(id, fact);
-        }
         let expected = request
             .execution
             .journal
@@ -158,17 +169,33 @@ async fn verify_archive(
             .into_iter()
             .filter(|(_, f)| f.parent_id == directory.as_str())
             .collect::<BTreeMap<_, _>>();
-        if actual != expected {
+        // The journal deliberately ignores directory mtimes (including
+        // newly created folders). Files still require the verified mtime.
+        let mut remaining = expected;
+        for entry in pages.values().flat_map(|page| &page.entries) {
+            let (id, mut fact) = vane_organizer::observed_execution_fact(entry.clone())
+                .map_err(|_| Recheck::review("archive_facts_changed"))?;
+            let Some(saved) = remaining.remove(&id) else {
+                return Err(Recheck::review("archive_facts_changed"));
+            };
+            if fact.is_dir {
+                fact.mtime = saved.mtime.clone();
+            }
+            if fact != saved {
+                return Err(Recheck::review("archive_facts_changed"));
+            }
+        }
+        if !remaining.is_empty() {
             return Err(Recheck::review("archive_facts_changed"));
         }
     }
-    Ok(())
+    Ok(VerifiedRoot { chain, pages })
 }
 
 pub(crate) async fn verify(
     app: &App,
     request: &vane_library::Request,
-) -> Result<(), vane_library::dispatch::VerificationError> {
+) -> Result<VerifiedRoot, vane_library::dispatch::VerificationError> {
     use vane_library::{Issue, dispatch::VerificationError};
     let saved = repo::get(&app.pool, request.id())
         .await

@@ -107,14 +107,14 @@ async fn cancelled_proactive_refresh_retains_both_cooldowns() {
             env,
             open115,
             storage.clone(),
-            Some(Arc::new(vane_server::events::EventService::with_client(
-                vane_drivers::open115::events::EventClient::with_bases(
+            Some(Arc::new(
+                vane_drivers::drive115::web::WebClient::with_bases(
                     &_wire.uri(),
                     &_wire.uri(),
                     &_wire.uri(),
                 )
                 .unwrap(),
-            ))),
+            )),
             None,
         )
         .await;

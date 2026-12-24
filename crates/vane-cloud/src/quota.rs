@@ -242,8 +242,8 @@ pub enum AcquireError {
         /// Time until the half-open probe may run.
         retry_after: Duration,
     },
-    /// P0 queued for `p0_queue_timeout` without getting a slot.
-    #[error("playback queue timed out")]
+    /// No local capacity within the admission budget.
+    #[error("cloud queue unavailable")]
     RateLimited,
 }
 
@@ -354,13 +354,15 @@ impl Ring {
         }
     }
 
-    /// Oldest stamp when the window is at `cap`; the caller waits until it
-    /// leaves the window.
+    /// When a policy reduction puts the window over capacity, wait for
+    /// enough stamps to leave instead of waking for each one.
     fn full(&self, cap: u32) -> Option<Duration> {
         if self.stamps.len() < cap as usize {
             None
         } else {
-            self.stamps.front().copied()
+            self.stamps
+                .get(self.stamps.len().saturating_sub(cap.max(1) as usize))
+                .copied()
         }
     }
 
@@ -563,12 +565,14 @@ pub struct QuotaGovernor {
     clock: Arc<dyn Clock>,
     cfg: GovernorConfig,
     accounts: Mutex<HashMap<AccountId, Acct>>,
+    traffic: std::sync::OnceLock<Arc<crate::traffic::Traffic>>,
 }
 
 /// Ownership of one charged attempt. Dropping a cancelled or inconclusive
 /// attempt releases only its probe; consumed quota is never refunded.
 #[must_use = "retain the admission until the attempt finishes or is cancelled"]
 pub struct Admission {
+    wire: Option<crate::traffic::Permit>,
     governor: Arc<QuotaGovernor>,
     account: AccountId,
     domain: Domain,
@@ -576,6 +580,11 @@ pub struct Admission {
 }
 
 impl Admission {
+    /// Hand the already acquired capacity to the transport for this attempt.
+    pub async fn send<T>(&mut self, future: impl Future<Output = T>) -> T {
+        crate::traffic::reserved(self.wire.take(), future).await
+    }
+
     /// A delayed response cannot close a newer incident or another probe.
     pub fn success(self) {
         let mut accounts = self.governor.lock();
@@ -654,6 +663,7 @@ impl QuotaGovernor {
             clock,
             cfg,
             accounts: Mutex::new(HashMap::new()),
+            traffic: Default::default(),
         }
     }
 
@@ -1049,6 +1059,101 @@ impl QuotaGovernor {
         Ok(breaker.generation)
     }
 
+    /// Install the same process capacity as the HTTP transports at startup.
+    pub fn set_traffic(&self, traffic: Arc<crate::traffic::Traffic>) {
+        let _ = self.traffic.set(traffic);
+    }
+
+    /// Wait without charging. A wait invalidates earlier checks. Never hold a
+    /// wire slot while loading credentials (a refresh may need that same lane).
+    pub async fn acquire_checked<T, E, F, Fut>(
+        self: &Arc<Self>,
+        account: AccountId,
+        api: Channel,
+        class: QuotaClass,
+        budget: Option<Duration>,
+        check: F,
+        denied: impl Fn(AcquireError) -> E,
+    ) -> Result<(Admission, T), E>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let budget = if class == QuotaClass::Playback {
+            Some(
+                budget
+                    .unwrap_or(self.cfg.p0_queue_timeout)
+                    .min(self.cfg.p0_queue_timeout),
+            )
+        } else {
+            budget
+        };
+        let deadline = budget.map(|b| self.clock.now() + b);
+        let priority = usize::from(class == QuotaClass::Playback);
+        let mut wire_left = Duration::from_secs(30);
+        loop {
+            self.wait_for_slot(account, api, class, deadline, false)
+                .await
+                .map_err(&denied)?;
+            let value = check().await?;
+            let wire = if let Some(traffic) = self.traffic.get() {
+                match traffic
+                    .try_now(priority)
+                    .map_err(|_| denied(AcquireError::RateLimited))?
+                {
+                    Some(permit) => Some(permit),
+                    None => {
+                        let left = deadline.map_or(wire_left, |d| {
+                            wire_left.min(d.saturating_sub(self.clock.now()))
+                        });
+                        let now = tokio::time::Instant::now();
+                        let slot = tokio::time::timeout(
+                            left,
+                            crate::traffic::scope(class, traffic.acquire()),
+                        )
+                        .await;
+                        wire_left = wire_left.saturating_sub(now.elapsed());
+                        crate::traffic::record_wait(now.elapsed());
+                        // Revalidate after queuing, including credential rotation.
+                        if !matches!(slot, Ok(Ok(_))) {
+                            return Err(denied(AcquireError::RateLimited));
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            if deadline.is_some_and(|d| self.clock.now() >= d) {
+                return Err(denied(AcquireError::RateLimited));
+            }
+            match self.admit(account, api, class, true) {
+                Ok(generation) => {
+                    return Ok((
+                        Admission {
+                            governor: self.clone(),
+                            account,
+                            domain: domain_of(class),
+                            generation,
+                            wire,
+                        },
+                        value,
+                    ));
+                }
+                Err(Refusal::RetryAt(_)) => continue,
+                Err(Refusal::CircuitOpen {
+                    domain,
+                    retry_after,
+                }) => {
+                    return Err(denied(AcquireError::CircuitOpen {
+                        domain,
+                        retry_after,
+                    }));
+                }
+            }
+        }
+    }
+
     /// Acquire a slot, waiting as the class allows: P0 queues for at most
     /// `p0_queue_timeout` (then [`AcquireError::RateLimited`]); P1 / P2 wait
     /// until admitted. An open breaker fails fast for every class.
@@ -1073,6 +1178,7 @@ impl QuotaGovernor {
     ) -> Result<Admission, AcquireError> {
         let generation = self.acquire_generation(account, api, class).await?;
         Ok(Admission {
+            wire: None,
             governor: Arc::clone(self),
             account,
             domain: domain_of(class),
@@ -1088,8 +1194,20 @@ impl QuotaGovernor {
     ) -> Result<Uuid, AcquireError> {
         let deadline =
             (class == QuotaClass::Playback).then(|| self.clock.now() + self.cfg.p0_queue_timeout);
+        self.wait_for_slot(account, api, class, deadline, true)
+            .await
+    }
+
+    async fn wait_for_slot(
+        &self,
+        account: AccountId,
+        api: Channel,
+        class: QuotaClass,
+        deadline: Option<Duration>,
+        record: bool,
+    ) -> Result<Uuid, AcquireError> {
         loop {
-            match self.admit(account, api, class, true) {
+            match self.admit(account, api, class, record) {
                 Ok(generation) => return Ok(generation),
                 Err(Refusal::CircuitOpen {
                     domain,
@@ -1108,7 +1226,9 @@ impl QuotaGovernor {
                         vane_core::metrics::quota(class.as_str(), "timeout");
                         return Err(AcquireError::RateLimited);
                     }
+                    let start = tokio::time::Instant::now();
                     self.clock.sleep_until(now + d).await;
+                    crate::traffic::record_wait(start.elapsed());
                 }
             }
         }
@@ -1364,6 +1484,109 @@ mod tests {
 
     use crate::account::QuotaParams;
 
+    #[tokio::test(start_paused = true)]
+    async fn wire_wait_rechecks_without_spending_or_double_acquiring() {
+        use crate::traffic::{Gate, Lane, Traffic};
+        use vane_core::resources::{ResourceParams, ResourcePolicy};
+        let traffic = Traffic::new(
+            ResourcePolicy::try_from(ResourceParams {
+                cloud_background_in_flight: 1,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let governor = Arc::new(QuotaGovernor::new(ManualClock::shared()));
+        governor.set_traffic(traffic.clone());
+        let gate = Gate::default();
+        gate.install(traffic.clone());
+        let account = acct();
+        let busy = traffic.acquire().await.unwrap();
+        let checks = AtomicU64::new(0);
+        let ready = governor.acquire_checked(
+            account,
+            Channel::List,
+            QuotaClass::Incremental,
+            None,
+            || async { Ok(checks.fetch_add(1, AtomicOrdering::SeqCst)) },
+            |e| e,
+        );
+        tokio::pin!(ready);
+        tokio::select! {
+            biased;
+            _ = &mut ready => panic!("capacity was occupied"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert_eq!(traffic.snapshot().background_waiting, 1);
+        assert!(
+            governor
+                .admit(account, Channel::List, QuotaClass::Incremental, false)
+                .is_ok()
+        );
+        drop(busy);
+        let (mut permit, version) = ready.await.unwrap();
+        assert_eq!(version, 1);
+        assert_eq!(traffic.snapshot().background_active, 1);
+        drop(permit.send(gate.acquire(Lane::Read)).await.unwrap());
+        permit.success();
+        assert_eq!(traffic.snapshot().background_active, 0);
+        assert!(
+            governor
+                .try_acquire(account, Channel::List, QuotaClass::Incremental)
+                .is_err()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn local_refusals_do_not_consume_quota_or_wait_for_impossible_slots() {
+        use crate::traffic::Traffic;
+        let traffic = Traffic::new(Default::default());
+        let clock = ManualClock::shared();
+        let governor = Arc::new(QuotaGovernor::new(clock.clone()));
+        let account = acct();
+        governor.set_traffic(traffic.clone());
+        let class = QuotaClass::Incremental;
+        let budget = Some(Duration::from_millis(10));
+        let refused = governor
+            .acquire_checked(
+                account,
+                Channel::List,
+                class,
+                budget,
+                || async { Err::<(), _>("disabled") },
+                |_| "quota",
+            )
+            .await;
+        assert!(matches!(refused, Err("disabled")));
+        governor.try_acquire(account, Channel::List, class).unwrap();
+        let limited = governor
+            .acquire_checked(
+                account,
+                Channel::List,
+                class,
+                budget,
+                || async { Ok(()) },
+                |e| e,
+            )
+            .await;
+        assert!(matches!(limited, Err(AcquireError::RateLimited)));
+        assert_eq!(clock.reading(), Duration::ZERO);
+        traffic.close();
+        let refused = governor
+            .acquire_checked(
+                account,
+                Channel::Downurl,
+                class,
+                budget,
+                || async { Ok(()) },
+                |e| e,
+            )
+            .await;
+        assert!(refused.is_err());
+        governor
+            .try_acquire(account, Channel::Downurl, class)
+            .unwrap();
+    }
+
     #[test]
     fn live_rate_changes_do_not_mint_an_immediate_admission() {
         let clock = Arc::new(ManualClock::new());
@@ -1585,6 +1808,29 @@ mod tests {
             before,
             "fail fast: no queueing on an open breaker"
         );
+    }
+
+    #[test]
+    fn same_instant_requests_are_paced_per_account() {
+        let clock = ManualClock::shared();
+        let g = gov(&clock);
+        let (a, b) = (acct(), acct());
+        for account in [a, b] {
+            g.configure(account, RateLimits::default());
+        }
+        let list = |account| g.try_acquire(account, Channel::List, QuotaClass::Incremental);
+        assert_eq!(list(a), Ok(()));
+        assert!(retry(list(a)) > Duration::ZERO);
+        assert_eq!(list(b), Ok(()));
+        // Only download-link requests consume the per-minute and per-hour quota.
+        assert_eq!(g.window_counts(a), (0, 0));
+        let link = |account| g.try_acquire(account, Channel::Downurl, QuotaClass::Playback);
+        assert_eq!(link(a), Ok(()));
+        assert!(retry(link(a)) > Duration::ZERO);
+        assert_eq!(g.window_counts(b), (0, 0));
+        assert_eq!(link(b), Ok(()));
+        assert_eq!(g.window_counts(a), (1, 1));
+        assert_eq!(g.window_counts(b), (1, 1));
     }
 
     #[test]

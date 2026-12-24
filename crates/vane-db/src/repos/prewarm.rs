@@ -373,3 +373,21 @@ pub async fn samples(pool: &PgPool) -> Result<Vec<Sample>> {
     .fetch_all(pool)
     .await?)
 }
+/// Advisory only. Recheck eligibility on wake, including after clock changes.
+pub async fn next_delay(
+    pool: &sqlx::PgPool,
+) -> std::result::Result<std::time::Duration, crate::DbError> {
+    let seconds:i64=sqlx::query_scalar("SELECT least(60,greatest(0,ceil(extract(epoch FROM (coalesce((
+            SELECT min(at_time) FROM (
+                SELECT greatest(p.next_run_at,p.auto_next_at) AS at_time FROM task_prewarm p
+                    JOIN sync_tasks t ON t.id=p.task_id JOIN accounts a ON a.id=t.account_id
+                    WHERE t.enabled AND a.status='ACTIVE' AND (p.enabled OR p.manual_requested) AND p.next_run_at IS NOT NULL
+                UNION ALL SELECT greatest(q.next_attempt_at,q.ready_at,p.auto_next_at) FROM task_prewarm p
+                    JOIN prewarm_targets q ON q.task_id=p.task_id JOIN media_servers s ON s.id=q.media_server_id
+                    JOIN sync_tasks t ON t.id=p.task_id JOIN accounts a ON a.id=t.account_id
+                    WHERE t.enabled AND a.status='ACTIVE' AND s.enabled AND p.auto_new
+            ) upcoming
+        ), now()+interval '60 seconds')-now())))))::bigint")
+        .fetch_one(pool).await?;
+    Ok(std::time::Duration::from_secs(seconds as u64))
+}

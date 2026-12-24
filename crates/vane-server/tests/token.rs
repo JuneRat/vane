@@ -526,47 +526,61 @@ async fn refresh_throttled_with_advanced_version_replays_without_cooldown() {
 
 #[tokio::test]
 async fn refresh_call_itself_throttled_adopts_the_winner_or_cools_down() {
-    let acct = AccountId::generate();
-    let store = MemoryStore::arc(creds("EXPIRED", "R1", -10));
-    let driver = MockDriver::shared();
-    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
-    let orch = orchestrator(
-        Arc::clone(&store),
-        Arc::clone(&driver),
-        Arc::clone(&dir),
-        OrchestratorConfig::default(),
-    );
+    for refusal in [
+        DriverErrorKind::RefreshThrottled,
+        DriverErrorKind::RateLimited,
+    ] {
+        let acct = AccountId::generate();
+        let store = MemoryStore::arc(creds("EXPIRED", "R1", -10));
+        let driver = MockDriver::shared();
+        let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+        let orch = orchestrator(
+            Arc::clone(&store),
+            Arc::clone(&driver),
+            Arc::clone(&dir),
+            OrchestratorConfig::default(),
+        );
 
-    // (a) Another writer wins while our refresh is refused with 40140117.
-    let store2 = Arc::clone(&store);
-    driver.on_refresh(move || store2.external_refresh(creds("WINNER", "R2", 3600)));
-    driver.queue_refresh(Err(DriverErrorKind::RefreshThrottled.into()));
-    let c = orch.load(acct).await.unwrap();
-    assert_eq!(
-        c.access_token().expose(),
-        "WINNER",
-        "adopted the winner's pair, no cooldown"
-    );
-    assert!(dir.refresh_cooldown.lock().unwrap().is_none());
-    assert!(dir.sync_cooldown.lock().unwrap().is_none());
-    assert_eq!(driver.refresh_calls(), 1);
+        // (a) Another writer wins while our refresh is refused by the provider.
+        let store2 = Arc::clone(&store);
+        driver.on_refresh(move || store2.external_refresh(creds("WINNER", "R2", 3600)));
+        driver.queue_refresh(Err(refusal.into()));
+        let c = orch.load(acct).await.unwrap();
+        assert_eq!(
+            c.access_token().expose(),
+            "WINNER",
+            "adopted the winner's pair, no cooldown"
+        );
+        assert!(dir.refresh_cooldown.lock().unwrap().is_none());
+        assert!(dir.sync_cooldown.lock().unwrap().is_none());
+        assert_eq!(driver.refresh_calls(), 1);
 
-    // (b) Nobody else refreshed: real throttling → 10-minute cooldown, no tokens.
-    driver.clear_on_refresh();
-    *store.inner.lock().unwrap() = Some(
-        vane_cloud::credentials::StoredCredentials::new(creds("EXPIRED", "R3", -10), 5).unwrap(),
-    );
-    *dir.refresh_cooldown.lock().unwrap() = None;
-    driver.queue_refresh(Err(DriverErrorKind::RefreshThrottled.into()));
-    let r = orch.load(acct).await.unwrap_err();
-    assert!(matches!(r, OrchestrationError::InCooldown { .. }), "{r:?}");
-    assert!(dir.refresh_cooldown.lock().unwrap().is_some());
-    assert!(dir.sync_cooldown.lock().unwrap().is_some());
-    assert_eq!(
-        orch.governor()
-            .factor(acct, vane_cloud::quota::Domain::Sync),
-        1.0
-    );
+        // (b) Nobody else refreshed: real throttling → 10-minute cooldown, no tokens.
+        driver.clear_on_refresh();
+        *store.inner.lock().unwrap() = Some(
+            vane_cloud::credentials::StoredCredentials::new(creds("EXPIRED", "R3", -10), 5)
+                .unwrap(),
+        );
+        *dir.refresh_cooldown.lock().unwrap() = None;
+        driver.queue_refresh(Err(refusal.into()));
+        let r = orch.load(acct).await.unwrap_err();
+        assert!(matches!(r, OrchestrationError::InCooldown { .. }), "{r:?}");
+        assert!(dir.refresh_cooldown.lock().unwrap().is_some());
+        assert!(dir.sync_cooldown.lock().unwrap().is_some());
+        assert_eq!(
+            orch.governor()
+                .factor(acct, vane_cloud::quota::Domain::Sync),
+            1.0
+        );
+        assert!(matches!(
+            orch.load(acct).await,
+            Err(OrchestrationError::InCooldown {
+                newly_recorded: false,
+                ..
+            })
+        ));
+        assert_eq!(driver.refresh_calls(), 2);
+    }
 }
 
 #[tokio::test]
@@ -1098,7 +1112,7 @@ async fn account_disabled_while_waiting_for_quota_never_sends_the_operation() {
 }
 
 #[tokio::test]
-async fn rotation_during_quota_wait_replays_with_the_shared_winner_without_refreshing() {
+async fn rotation_during_quota_wait_uses_the_winner_on_the_first_attempt() {
     use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
     let id = AccountId::generate();
     let store = MemoryStore::arc(creds("OLD", "R1", 3600));
@@ -1133,7 +1147,7 @@ async fn rotation_during_quota_wait_replays_with_the_shared_winner_without_refre
         .await
         .unwrap();
     assert_eq!(result, "WINNER");
-    assert_eq!(attempts.load(SeqCst), 2);
+    assert_eq!(attempts.load(SeqCst), 1);
     assert_eq!(driver.refresh_calls(), 0);
     assert_eq!(store.current().token_version(), 2);
 }

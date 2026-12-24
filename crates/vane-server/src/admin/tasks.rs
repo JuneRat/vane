@@ -208,6 +208,28 @@ async fn observe_task_roots(
     Ok(candidate)
 }
 
+async fn check_driver(app: &App, task: &SyncTask) -> ApiResult<()> {
+    let account = account_repo::get(&app.pool, task.account_id())
+        .await?
+        .ok_or_else(|| ApiError::not_found("account"))?;
+    require_sync(
+        app,
+        &account.driver_kind,
+        task.incremental_cron_expr().is_some(),
+    )
+}
+
+pub(super) fn require_sync(app: &App, kind: &str, incremental: bool) -> ApiResult<()> {
+    let capabilities = app.provider(kind).capabilities();
+    if !capabilities.sync {
+        return Err(ApiError::bad_request("驱动未注册或不支持目录同步"));
+    }
+    if incremental && !capabilities.incremental {
+        return Err(ApiError::bad_request("该驱动不支持增量同步"));
+    }
+    Ok(())
+}
+
 // Keep external observations outside the transaction. Defer reporting an
 // unavailable directory until after checking explicit ownership conflicts.
 async fn lock_task_roots(
@@ -219,6 +241,7 @@ async fn lock_task_roots(
     sqlx::Transaction<'static, sqlx::Postgres>,
     sync_tasks::RootIdentity,
 )> {
+    check_driver(app, task).await?;
     let account = task.account_id().as_uuid();
     let check = super::organizer::check_task(app, account, task.remote_root_id().as_str()).await?;
     let registered =
@@ -346,14 +369,6 @@ pub(super) async fn tasks_create(
     State(state): State<Arc<AdminState>>,
     Json(body): Json<SyncTaskCreate>,
 ) -> ApiResult<(StatusCode, Json<SyncTaskOut>)> {
-    let account = account_repo::get(&state.app.pool, AccountId::from_uuid(body.account_id))
-        .await?
-        .ok_or_else(|| ApiError::not_found("account"))?;
-    if account.driver_kind != DriverKind::Open115.as_str() {
-        return Err(ApiError::bad_request(
-            "only the 115 driver is available in Phase 1",
-        ));
-    }
     let remote_root_id =
         FileId::new(&body.remote_root_id).map_err(|e| ApiError::bad_request(e.to_string()))?;
     let remote_root_path = RemotePath::new(&body.remote_root_path)
@@ -361,7 +376,7 @@ pub(super) async fn tasks_create(
     let normalized_root = parse_root(&body.local_root)?;
     let params = SyncTaskParams::new(
         body.name,
-        AccountId::from_uuid(account.id),
+        AccountId::from_uuid(body.account_id),
         remote_root_id,
         remote_root_path,
         normalized_root,
@@ -439,15 +454,10 @@ pub(super) async fn task_patch_locked(
             "task already has media_files/sync_runs/pending_deletes: account_id, remote_root_id, remote_root_path and local_root are immutable",
         ));
     }
-    let account = match body.account_id {
-        Some(a) => {
-            let row = account_repo::get(&app.pool, AccountId::from_uuid(a))
-                .await?
-                .ok_or_else(|| ApiError::not_found("account"))?;
-            AccountId::from_uuid(row.id)
-        }
-        None => current.account_id(),
-    };
+    let account = body
+        .account_id
+        .map(AccountId::from_uuid)
+        .unwrap_or_else(|| current.account_id());
     let remote_root_id = match &body.remote_root_id {
         Some(r) => FileId::new(r).map_err(|e| ApiError::bad_request(e.to_string()))?,
         None => current.remote_root_id().clone(),
@@ -484,7 +494,18 @@ pub(super) async fn task_patch_locked(
         sync_tasks::update_all_in_tx_with_identity(&mut tx, &updated, root_identity).await?;
         tx.commit().await.map_err(DbError::from)?;
     } else {
+        if updated.incremental_cron_expr().is_some()
+            && updated.incremental_cron_expr() != current.incremental_cron_expr()
+        {
+            check_driver(app, &updated).await?;
+        }
         sync_tasks::update(&app.pool, &updated).await?;
+    }
+    if updated.enabled() && !current.enabled() {
+        vane_db::repos::library_requests::release_disabled(&app.pool, task_id.as_uuid()).await?;
+        app.wake_library();
+        app.refresh_signal.notify_one();
+        app.prewarm_signal.notify_one();
     }
     reload_after_save(app).await?;
     task_out(&app.pool, task_id).await

@@ -7,6 +7,9 @@ use uuid::Uuid;
 use vane_core::ids::{AccountId, TaskId};
 use vane_library::enums::{EventIssue, SyncRunMode, SyncRunStatus};
 
+mod recycled;
+pub use recycled::settle_recycled;
+
 #[derive(sqlx::FromRow)]
 pub struct Source {
     pub account_id: Uuid,
@@ -38,6 +41,49 @@ pub struct Job {
 pub async fn source(pool: &PgPool, account: AccountId) -> Result<Option<Source>> {
     Ok(sqlx::query_as("SELECT account_id,cookie_enc,generation,enabled,snapshot,partial_snapshot,coverage_gap,last_poll_at,last_success_at,next_poll_at,issue_code FROM account_event_sources WHERE account_id=$1").bind(account.as_uuid()).fetch_optional(pool).await?)
 }
+#[derive(sqlx::FromRow)]
+pub struct PollContext {
+    #[sqlx(flatten)]
+    pub account: crate::rows::AccountRow,
+    #[sqlx(flatten)]
+    pub source: Source,
+    pub has_work: bool,
+    pub automatic: bool,
+}
+
+/// Read once under the account event lock. Queued jobs are independent of polling.
+pub async fn poll_context(pool: &PgPool, account: AccountId) -> Result<Option<PollContext>> {
+    Ok(sqlx::query_as("SELECT a.*,s.account_id,s.cookie_enc,s.generation,s.enabled,s.snapshot,
+        s.partial_snapshot,s.coverage_gap,s.last_poll_at,s.last_success_at,s.next_poll_at,s.issue_code,
+        EXISTS(SELECT FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id
+            WHERE t.account_id=a.id AND ((t.enabled AND j.pending AND j.run_generation IS NULL) OR (j.run_generation IS NOT NULL AND j.library_request_id IS NULL))) AS has_work,
+        EXISTS(SELECT FROM organizer_rules r WHERE r.account_id=a.id AND r.enabled AND r.retired_at IS NULL
+            AND r.config_json ? 'check_minutes' AND r.config_json->>'auto_execute'='true') AS automatic
+        FROM accounts a JOIN account_event_sources s ON s.account_id=a.id
+        LEFT JOIN account_quota_states q ON q.account_id=a.id
+        WHERE a.id=$1 AND a.status='ACTIVE' AND s.enabled AND (q.sync_cooldown_until IS NULL OR q.sync_cooldown_until<=now())")
+        .bind(account.as_uuid()).fetch_optional(pool).await?)
+}
+
+/// Recheck only admission facts after waiting for the limiter. No credentials or snapshots.
+pub async fn request_driver(
+    pool: &PgPool,
+    account: AccountId,
+    generation: i64,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT a.driver_kind FROM accounts a
+        JOIN account_event_sources s ON s.account_id=a.id
+        LEFT JOIN account_quota_states q ON q.account_id=a.id
+        WHERE a.id=$1 AND a.status='ACTIVE' AND s.enabled AND s.generation=$2
+        AND (q.sync_cooldown_until IS NULL OR q.sync_cooldown_until<=now())",
+    )
+    .bind(account.as_uuid())
+    .bind(generation)
+    .fetch_optional(pool)
+    .await?)
+}
+
 /// Recovery inventory includes disabled sources: their credentials must remain readable.
 pub async fn cookie_envelopes(pool: &PgPool) -> Result<Vec<(Uuid, Vec<u8>)>> {
     Ok(sqlx::query_as(
@@ -46,8 +92,28 @@ pub async fn cookie_envelopes(pool: &PgPool) -> Result<Vec<(Uuid, Vec<u8>)>> {
     .fetch_all(pool)
     .await?)
 }
-pub async fn enabled_accounts(pool: &PgPool) -> Result<Vec<Uuid>> {
-    Ok(sqlx::query_scalar("SELECT account_id FROM account_event_sources WHERE enabled=TRUE ORDER BY next_poll_at, account_id").fetch_all(pool).await?)
+/// Mark gaps even for disabled or cooling accounts, then return only due accounts.
+/// Library requests settle their own links. Only legacy runs need reaping here.
+pub async fn prepare_poll(pool: &PgPool) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "WITH gaps AS (
+            UPDATE account_event_sources SET coverage_gap=TRUE,coverage_alert_after=NULL,updated_at=NOW()
+            WHERE NOT coverage_gap AND coverage_checked_at<NOW()-INTERVAL '24 hours'
+        )
+        SELECT s.account_id FROM account_event_sources s JOIN accounts a ON a.id=s.account_id
+        LEFT JOIN account_quota_states q ON q.account_id=s.account_id
+        WHERE s.enabled AND a.status='ACTIVE' AND (q.sync_cooldown_until IS NULL OR q.sync_cooldown_until<=now())
+        AND (s.next_poll_at<=now() OR EXISTS (
+            SELECT 1 FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id
+            WHERE t.account_id=s.account_id AND (
+                (j.run_generation IS NOT NULL AND j.library_request_id IS NULL AND EXISTS (
+                    SELECT FROM sync_runs r WHERE r.id=j.last_run_id AND r.status<>ALL($1::varchar[])))
+                OR (t.enabled AND j.pending AND j.run_generation IS NULL AND j.next_attempt_at<=now()))))
+        ORDER BY s.next_poll_at,s.account_id",
+    )
+    .bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()])
+    .fetch_all(pool)
+    .await?)
 }
 /// Caller holds AccountEvents lock. Rotation invalidates in-flight snapshots.
 pub async fn save_cookie(pool: &PgPool, account: AccountId, envelope: &[u8]) -> Result<()> {
@@ -88,6 +154,14 @@ pub async fn set_enabled(pool: &PgPool, account: AccountId, enabled: bool) -> Re
     sqlx::query("UPDATE account_event_sources SET enabled=$2,generation=generation+1,next_poll_at=NOW(),updated_at=NOW() WHERE account_id=$1").bind(account.as_uuid()).bind(enabled).execute(pool).await?;
     Ok(())
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observation {
+    Partial,
+    Complete,
+    Quiet,
+    Idle,
+}
+
 /// Complete snapshot and all affected tasks' hints are committed atomically.
 pub async fn commit_snapshot(
     pool: &PgPool,
@@ -96,7 +170,16 @@ pub async fn commit_snapshot(
     snapshot: &Value,
     hints: &[(String, Value)],
 ) -> Result<bool> {
-    commit_observation(pool, account, generation, snapshot, hints, true).await
+    commit_observation(
+        pool,
+        account,
+        generation,
+        snapshot,
+        hints,
+        Observation::Complete,
+        &[],
+    )
+    .await
 }
 
 /// A bounded prefix may enqueue new hints without advancing the complete snapshot.
@@ -107,40 +190,72 @@ pub async fn commit_partial(
     snapshot: &Value,
     hints: &[(String, Value)],
 ) -> Result<bool> {
-    commit_observation(pool, account, generation, snapshot, hints, false).await
+    commit_observation(
+        pool,
+        account,
+        generation,
+        snapshot,
+        hints,
+        Observation::Partial,
+        &[],
+    )
+    .await
 }
-async fn commit_observation(
+pub async fn commit_observation(
     pool: &PgPool,
     account: AccountId,
     generation: i64,
     snapshot: &Value,
     hints: &[(String, Value)],
-    complete: bool,
+    observation: Observation,
+    inbox_parents: &[String],
 ) -> Result<bool> {
+    let complete = observation != Observation::Partial;
+    let delay = match observation {
+        Observation::Partial | Observation::Complete => 60.0,
+        Observation::Quiet => 120.0,
+        Observation::Idle => 300.0,
+    };
     let mut tx = pool.begin().await?;
     let valid:Option<i64>=sqlx::query_scalar("SELECT generation FROM account_event_sources WHERE account_id=$1 AND generation=$2 AND enabled=TRUE FOR UPDATE").bind(account.as_uuid()).bind(generation).fetch_optional(&mut *tx).await?;
     if valid.is_none() {
         return Ok(false);
     }
-    let (ids, values): (Vec<_>, Vec<_>) = hints
-        .iter()
-        .cloned()
-        .collect::<std::collections::BTreeMap<_, _>>()
-        .into_iter()
-        .unzip();
-    sqlx::query("INSERT INTO task_event_jobs(task_id,file_id,hint)
+    let inboxes = super::organizer::wake_inboxes(&mut tx, account.as_uuid(), inbox_parents).await?;
+    if !hints.is_empty() {
+        // A disappearing event, a partial snapshot or a previously managed
+        // object still needs independent reconciliation. Only direct arrivals
+        // in an inbox actually woken by this transaction bypass library work.
+        let (ids, values): (Vec<_>, Vec<_>) = hints
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeMap<_, _>>()
+            .into_iter()
+            .unzip();
+        sqlx::query("INSERT INTO task_event_jobs(task_id,file_id,hint)
         SELECT t.id,h.file_id,h.hint FROM sync_tasks t CROSS JOIN UNNEST($2::varchar[],$3::jsonb[]) AS h(file_id,hint) WHERE t.account_id=$1 AND t.source_task_id IS NULL
-        ON CONFLICT(task_id,file_id) DO UPDATE SET hint=EXCLUDED.hint,generation=task_event_jobs.generation+1,pending=TRUE,needs_review=FALSE,issue_code=NULL,next_attempt_at=NOW(),
+        AND (h.hint->>'parent_id'=ANY($4::text[]) AND h.hint->>'file_id'=h.file_id
+            AND ((h.hint->>'kind'='2' AND h.hint->'is_dir'='false'::jsonb)
+                OR (h.hint->>'kind'='17' AND h.hint->'is_dir'='true'::jsonb))
+            AND $5::jsonb @> jsonb_build_array(h.hint)
+            AND NOT EXISTS (SELECT FROM media_files WHERE task_id=t.id AND file_id=h.file_id)
+            AND NOT EXISTS (SELECT FROM cloud_dirs WHERE task_id=t.id AND dir_id=h.file_id)
+            AND NOT EXISTS (SELECT FROM task_event_jobs WHERE task_id=t.id AND file_id=h.file_id
+                AND (pending OR needs_review OR run_generation IS NOT NULL))) IS NOT TRUE
+        ON CONFLICT(task_id,file_id) DO UPDATE SET hint=EXCLUDED.hint,generation=task_event_jobs.generation+1,pending=NOT task_event_jobs.needs_review,
+        issue_code=CASE WHEN task_event_jobs.needs_review THEN task_event_jobs.issue_code END,next_attempt_at=NOW(),
         pending_since=CASE WHEN task_event_jobs.pending THEN task_event_jobs.pending_since ELSE NOW() END,observed_at=NOW(),updated_at=NOW()")
-        .bind(account.as_uuid()).bind(ids).bind(values).execute(&mut *tx).await?;
+        .bind(account.as_uuid()).bind(ids).bind(values).bind(if complete {inboxes} else {Vec::new()}).bind(snapshot).execute(&mut *tx).await?;
+    }
     sqlx::query("UPDATE account_event_sources SET
-        snapshot=CASE WHEN $3 THEN $2 ELSE snapshot END,
-        partial_snapshot=CASE WHEN $3 THEN '[]'::jsonb ELSE $2 END,
+        snapshot=CASE WHEN $3 AND snapshot IS DISTINCT FROM $2 THEN $2 ELSE snapshot END,
+        partial_snapshot=CASE WHEN $3 THEN '[]'::jsonb
+            WHEN partial_snapshot IS DISTINCT FROM $2 THEN $2 ELSE partial_snapshot END,
         coverage_gap=coverage_gap OR coverage_checked_at<NOW()-INTERVAL '24 hours',
         coverage_checked_at=CASE WHEN $3 THEN NOW() ELSE coverage_checked_at END,
         last_poll_at=NOW(),last_success_at=CASE WHEN $3 THEN NOW() ELSE last_success_at END,
-        next_poll_at=NOW()+INTERVAL '60 seconds',issue_code=$4,updated_at=NOW() WHERE account_id=$1")
-        .bind(account.as_uuid()).bind(snapshot).bind(complete).bind((!complete).then_some(EventIssue::Coverage.as_str())).execute(&mut *tx).await?;
+        next_poll_at=NOW()+make_interval(secs=>$5),issue_code=$4,updated_at=NOW() WHERE account_id=$1")
+        .bind(account.as_uuid()).bind(snapshot).bind(complete).bind((!complete).then_some(EventIssue::Coverage.as_str())).bind(delay).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -167,7 +282,7 @@ pub async fn due_jobs(pool: &PgPool, account: AccountId) -> Result<Vec<Job>> {
             ELSE COALESCE(j.hint->>'parent_id',j.file_id) END AS target
         FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id
         WHERE t.account_id=$1 AND t.enabled=TRUE AND j.pending=TRUE AND j.run_generation IS NULL
-            AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=t.id AND q.source='event_batch' AND q.status NOT IN ('succeeded','failed','cancelled'))
+            AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=t.id AND q.source='event_batch' AND q.status IN ('waiting','running'))
     ), ready AS (
         SELECT task_id,target,MIN(pending_since) AS oldest FROM waiting GROUP BY task_id,target
         HAVING MIN(next_attempt_at)<=NOW() AND
@@ -181,6 +296,74 @@ pub async fn due_jobs(pool: &PgPool, account: AccountId) -> Result<Vec<Job>> {
       WHERE j.next_attempt_at<=NOW() ORDER BY t.oldest,j.pending_since,j.id LIMIT 64")
       .bind(account.as_uuid()).fetch_all(pool).await?)
 }
+/// Only consume the exact generation still visible in a complete snapshot.
+/// A disappeared hint (notably a restore) must always take the normal path.
+/// An in-progress handoff may delay a lookup, never acknowledge it.
+pub async fn organizer_coverage(
+    pool: &PgPool,
+    account: AccountId,
+    revision: &str,
+    jobs: &[Job],
+) -> Result<Vec<Uuid>> {
+    if jobs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<_> = jobs.iter().map(|j| j.id).collect();
+    let generations: Vec<_> = jobs.iter().map(|j| j.generation).collect();
+    Ok(sqlx::query_scalar(
+        "WITH candidates AS (
+            SELECT j.id,j.generation,j.file_id,j.hint,j.task_id,q.id AS request_id,
+                q.status,q.created_at,q.issue,q.target->>'relative_path' AS path,j.pending_since
+            FROM unnest($1::uuid[],$2::bigint[]) AS batch(id,generation)
+            JOIN task_event_jobs j USING(id,generation)
+            JOIN sync_tasks t ON t.id=j.task_id AND t.enabled AND t.account_id=$3
+            JOIN account_event_sources s ON s.account_id=t.account_id AND s.enabled
+            JOIN library_requests q ON q.task_id=t.id AND q.source='organizer'
+                AND q.target->>'directory_id'=CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id ELSE j.hint->>'parent_id' END
+            WHERE j.pending AND j.run_generation IS NULL AND NOT j.needs_review
+              AND j.hint->>'file_id'=j.file_id AND j.hint->>'updated' ~ '^[0-9]{10}$'
+              AND strpos(j.hint->>'name','/')=0
+              AND ((j.hint->'is_dir'='true'::jsonb AND j.hint->>'kind'='17')
+                OR (j.hint->'is_dir'='false'::jsonb AND j.hint->>'kind' IN ('6','24')
+                  AND j.hint->>'sha1' ~ '^[0-9A-Fa-f]{40}$' AND j.hint->>'size' ~ '^[1-9][0-9]*$'))
+              AND NOT s.coverage_gap AND s.issue_code IS NULL AND s.partial_snapshot='[]'::jsonb AND s.snapshot @> jsonb_build_array(j.hint)
+              AND NOT q.cancel_requested AND q.created_at >= now()-interval '1 day'
+              AND q.target#>>'{binding,generation}'=t.library_generation::text
+              AND q.target#>>'{binding,revision}'=$4
+              AND q.target#>>'{binding,account_id}'=t.account_id::text
+              AND q.target#>>'{binding,root_id}'=t.remote_root_id
+              AND q.target#>>'{binding,root_path}'=t.remote_root_path
+        ), covered AS (
+            UPDATE task_event_jobs j SET pending=false,issue_code=NULL,updated_at=now()
+            FROM candidates c JOIN organizer_sync_requests h ON h.id=c.request_id AND h.task_id=c.task_id AND h.status='ACCEPTED' AND h.sync_run_id=h.id
+            JOIN sync_runs r ON r.id=c.request_id AND r.task_id=c.task_id
+            WHERE c.status='succeeded' AND r.status='COMPLETED'
+              AND r.stats->>'materialization_incomplete'='false'
+              AND CASE WHEN c.hint->>'updated' ~ '^[0-9]{10}$' THEN (c.hint->>'updated')::bigint END
+                  BETWEEN extract(epoch FROM r.started_at)-86400 AND floor(extract(epoch FROM r.started_at))-1
+              AND ((c.hint->>'is_dir'='false' AND EXISTS (
+                  SELECT FROM media_files m WHERE m.task_id=c.task_id AND m.file_id=c.file_id AND m.account_id=$3
+                    AND m.last_seen_run_seq=r.run_seq AND m.status='ACTIVE' AND m.local_rel_path IS NOT NULL
+                    AND m.remote_rel_path=c.path||'/'||(c.hint->>'name')
+                    AND m.size_bytes>0 AND m.size_bytes::text=c.hint->>'size'
+                    AND lower(m.sha1)=lower(c.hint->>'sha1')))
+                OR (c.hint->>'is_dir'='true' AND EXISTS (
+                  SELECT FROM organizer_executions e JOIN cloud_dirs d ON d.task_id=c.task_id AND d.dir_id=c.file_id
+                  WHERE e.id=h.execution_id AND e.status='COMPLETED'
+                    AND e.state_json->'steps'->h.directory_step->>'created_id'=c.file_id
+                    AND d.last_seen_run_seq=r.run_seq AND d.remote_rel_path=c.path
+                    AND d.parent_dir_id=c.hint->>'parent_id' AND split_part(c.path,'/',-1)=c.hint->>'name')))
+              AND j.id=c.id AND j.generation=c.generation AND j.pending AND j.run_generation IS NULL
+            RETURNING j.id
+        )
+        SELECT id FROM covered UNION SELECT id FROM candidates
+        WHERE status IN ('waiting','running') AND (issue IS NULL OR issue='busy')
+          AND pending_since>now()-interval '120 seconds'
+          AND CASE WHEN hint->>'updated' ~ '^[0-9]{10}$' THEN (hint->>'updated')::bigint END
+              BETWEEN extract(epoch FROM created_at)-86400 AND floor(extract(epoch FROM created_at))",
+    ).bind(ids).bind(generations).bind(account.as_uuid()).bind(revision).fetch_all(pool).await?)
+}
+
 pub async fn jobs(pool: &PgPool, task: TaskId) -> Result<Vec<Job>> {
     Ok(sqlx::query_as("SELECT id,task_id,file_id,hint,generation,pending,needs_review,issue_code,last_run_id,pending_since,observed_at FROM task_event_jobs WHERE task_id=$1 AND (pending OR needs_review) ORDER BY updated_at DESC,id DESC LIMIT 100").bind(task.as_uuid()).fetch_all(pool).await?)
 }
@@ -236,12 +419,6 @@ pub async fn cleanup(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
-/// Detect lost observation windows even when polling is disabled, throttled or failing.
-/// Acknowledgment starts a new window; no successful HTTP request is required here.
-pub async fn mark_coverage_gaps(pool: &PgPool) -> Result<u64> {
-    Ok(sqlx::query("UPDATE account_event_sources SET coverage_gap=TRUE,coverage_alert_after=NULL,updated_at=NOW() WHERE NOT coverage_gap AND coverage_checked_at<NOW()-INTERVAL '24 hours'")
-        .execute(pool).await?.rows_affected())
-}
 pub fn invalid_snapshot() -> DbError {
     DbError::invariant("invalid normalized event snapshot")
 }

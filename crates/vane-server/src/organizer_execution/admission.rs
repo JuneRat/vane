@@ -1,5 +1,5 @@
 //! Session, registry and storage adapters for organizer admission.
-use super::{App, ExecutionError, Result, binding, claim_locks, live, locks, world};
+use super::{App, ExecutionError, Result, checked_binding, claim_locks, live, locks, world};
 use uuid::Uuid;
 use vane_db::{
     PgAdvisoryLockGuard,
@@ -103,7 +103,7 @@ impl ExecutionAdmissionStore for Store<'_> {
         Ok(())
     }
     async fn insert(&self, lease: &Lease, execution: &ExecutionRun) -> Result<()> {
-        repo::insert_bounded(
+        repo::insert_for_admission(
             &self.0.pool,
             execution.plan(),
             execution.journal(),
@@ -115,6 +115,7 @@ impl ExecutionAdmissionStore for Store<'_> {
                 .resources
                 .params()
                 .organizer_unfinished,
+            self.1,
         )
         .await?;
         Ok(())
@@ -137,9 +138,21 @@ impl ExecutionAdmissionStore for Store<'_> {
 impl ExecutionAdmissionObserver for Store<'_> {
     type Error = ExecutionError;
     async fn baseline(&self, plan: &OrganizerPlan) -> Result<ExecutionWorld> {
-        let info = binding(self.0, plan).await?;
-        let actual = world(self.0, &info, plan, None, false, None).await?;
-        binding(self.0, plan).await?;
+        if self.1 {
+            return crate::organizer_workflow::confirm(self.0, plan)
+                .await
+                .map_err(|_| ExecutionError::Scan);
+        }
+        let (info, _) = checked_binding(self.0, plan, None).await?;
+        let reads = crate::organizer::Reads::new(
+            plan.snapshot()
+                .binding
+                .as_ref()
+                .ok_or(ExecutionError::BindingChanged)?,
+        );
+        let actual = world(self.0, &info, plan, None, false, &reads).await?;
+        let paths = reads.finish().map_err(|_| ExecutionError::BindingChanged)?;
+        checked_binding(self.0, plan, Some(paths)).await?;
         Ok(actual)
     }
 }

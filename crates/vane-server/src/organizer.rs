@@ -22,13 +22,9 @@ use vane_organizer::{
 pub(crate) const READ_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) type ScanError = vane_organizer::ObservationError<OrchestrationError>;
 
-/// Private to one serial execution. Replay pages through the original
-/// pagination, identity and work-budget checks even on a cache hit.
+/// Per-execution request counters and path evidence from the current scan only.
 #[derive(Default)]
-pub(crate) struct Pages {
-    pages: std::sync::Mutex<std::collections::BTreeMap<(String, u64), ListPage>>,
-    pub hits: AtomicU64,
-    pub paths_supported: std::sync::atomic::AtomicBool,
+pub(crate) struct Reads {
     pub source_reads: AtomicU64,
     pub target_reads: AtomicU64,
     pub child_reads: AtomicU64,
@@ -40,11 +36,10 @@ pub(crate) struct Pages {
 }
 #[derive(Default)]
 struct Fresh {
-    child: Option<String>,
     paths: Paths,
     conflict: bool,
 }
-impl Pages {
+impl Reads {
     pub fn new(b: &vane_organizer::PlanBinding) -> Self {
         Self {
             source: b.source_dir_id.clone(),
@@ -53,11 +48,12 @@ impl Pages {
             ..Default::default()
         }
     }
-    pub fn begin(&self, child: Option<&str>) {
-        *self.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Fresh {
-            child: child.map(str::to_owned),
-            ..Default::default()
-        };
+    pub fn finish(&self) -> Result<Paths, crate::directory_path::DirectoryError> {
+        let fresh = std::mem::take(&mut *self.fresh.lock().unwrap_or_else(|e| e.into_inner()));
+        if fresh.conflict {
+            return Err(crate::directory_path::DirectoryError::Invalid);
+        }
+        Ok(fresh.paths)
     }
     fn record(&self, id: &str, reads: u64, path: Vec<PathNode>) {
         let mut fresh = self.fresh.lock().unwrap_or_else(|e| e.into_inner());
@@ -71,68 +67,16 @@ impl Pages {
             &self.child_reads
         };
         count.fetch_add(reads, Ordering::Relaxed);
-        if id == self.target {
-            self.paths_supported
-                .store(!path.is_empty(), Ordering::Relaxed);
-        }
-        if path.is_empty() {
-            fresh.paths.remove(id);
-            return;
-        }
-        if id != self.source
-            && id != self.target
-            && self.trash.as_deref() != Some(id)
-            && fresh.child.as_deref() != Some(id)
-        {
-            return;
-        }
         if path.len() > 128 || fresh.paths.get(id).is_some_and(|prev| prev != &path) {
             fresh.conflict = true;
-        } else {
+        } else if !path.is_empty() {
             fresh.paths.insert(id.into(), path);
         }
-    }
-    /// Never use a cached page as evidence of a current ancestor chain.
-    /// Missing child evidence requests a cold scan. Contradictions stop execution.
-    pub fn finish(
-        &self,
-        witness: Option<(&str, &str)>,
-    ) -> Result<Option<Paths>, crate::directory_path::DirectoryError> {
-        use crate::directory_path::DirectoryError::Invalid;
-        let Fresh {
-            mut paths,
-            conflict,
-            ..
-        } = std::mem::take(&mut *self.fresh.lock().unwrap_or_else(|e| e.into_inner()));
-        if conflict {
-            return Err(Invalid);
-        }
-        if let Some((id, name)) = witness {
-            let Some(mut chain) = paths.remove(id) else {
-                return Ok(None);
-            };
-            let child = chain.pop().ok_or(Invalid)?;
-            if child.cid != id
-                || child.name != name
-                || chain.last().is_none_or(|parent| parent.cid != self.target)
-                || chain.iter().any(|p| p.cid == id)
-            {
-                return Err(Invalid);
-            }
-            paths.insert(self.target.clone(), chain);
-        }
-        Ok(Some(paths))
-    }
-
-    pub fn retain(&self, dirs: &std::collections::BTreeSet<String>) -> bool {
-        let mut pages = self.pages.lock().unwrap_or_else(|e| e.into_inner());
-        pages.retain(|(id, _), _| dirs.contains(id));
-        !pages.is_empty()
     }
 }
 
 struct P1Reader<'a> {
-    cache: Option<&'a Pages>,
+    reads: Option<&'a Reads>,
     app: &'a App,
     info: &'a AccountInfo,
     driver: Arc<dyn StorageDriver>,
@@ -141,20 +85,6 @@ struct P1Reader<'a> {
 impl DirectoryReader for P1Reader<'_> {
     type Error = OrchestrationError;
     async fn list(&self, id: &FileId, offset: u64, limit: u64) -> Result<ListPage, Self::Error> {
-        let key = (id.to_string(), offset);
-        if let Some(cache) = self.cache
-            && let Some(page) = cache
-                .pages
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&key)
-                .cloned()
-        {
-            cache
-                .hits
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return Ok(page);
-        }
         let start = read_count();
         let result = self
             .app
@@ -172,20 +102,15 @@ impl DirectoryReader for P1Reader<'_> {
                 },
             )
             .await;
-        let reads = read_count().saturating_sub(start);
-        if let Some(cache) = self.cache
+        let reads_count = read_count().saturating_sub(start);
+        if let Some(reads) = self.reads
             && result.is_err()
         {
-            cache.record(id.as_str(), reads, Vec::new());
+            reads.record(id.as_str(), reads_count, Vec::new());
         }
         let (page, path) = result?;
-        if let Some(cache) = self.cache {
-            cache.record(id.as_str(), reads, path);
-            cache
-                .pages
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key, page.clone());
+        if let Some(reads) = self.reads {
+            reads.record(id.as_str(), reads_count, path);
         }
         Ok(page)
     }
@@ -200,46 +125,49 @@ fn reader<'a>(app: &'a App, info: &'a AccountInfo) -> Result<P1Reader<'a>, ScanE
         app,
         info,
         driver,
-        cache: None,
+        reads: None,
     })
-}
-
-pub(crate) async fn scan(
-    app: &App,
-    info: &AccountInfo,
-    source: &FileId,
-    target: &FileId,
-    trash: Option<&FileId>,
-    engine: &vane_organizer::OrganizerEngine,
-    selected: Option<&[String]>,
-) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ScanError> {
-    if info.status() != AccountStatus::Active {
-        return Err(ScanError::Upstream(OrchestrationError::AccountUnavailable(
-            info.id(),
-        )));
-    }
-    let mut scan = vane_organizer::CompleteScan::new(reader(app, info)?);
-    if let Some(ids) = selected {
-        scan.select(ids)?;
-    }
-    scan.preview_for_engine(source, target, trash, engine).await
 }
 
 pub(crate) struct CompleteScan<'a>(vane_organizer::CompleteScan<P1Reader<'a>>);
 impl<'a> CompleteScan<'a> {
-    pub(crate) fn new(app: &'a App, info: &'a AccountInfo) -> Result<Self, ScanError> {
-        Self::with_cache(app, info, None)
+    pub(crate) fn capture_baseline(&mut self) {
+        self.0.capture_baseline();
     }
-    pub(crate) fn with_cache(
+    pub(crate) fn into_baseline(self) -> Option<ExecutionWorld> {
+        self.0.into_baseline()
+    }
+    pub(crate) async fn preview(
+        &mut self,
+        source: &FileId,
+        target: &FileId,
+        trash: Option<&FileId>,
+        engine: &vane_organizer::OrganizerEngine,
+        selected: Option<&[String]>,
+    ) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ScanError> {
+        if let Some(ids) = selected {
+            self.0.select(ids)?;
+        }
+        self.0
+            .preview_for_engine(source, target, trash, engine)
+            .await
+    }
+    pub(crate) async fn list_pages(
+        &mut self,
+        id: &FileId,
+    ) -> Result<BTreeMap<u64, ListPage>, ScanError> {
+        self.0.list_pages(id).await
+    }
+    pub(crate) fn with_reads(
         app: &'a App,
         info: &'a AccountInfo,
-        cache: Option<&'a Pages>,
+        reads: Option<&'a Reads>,
     ) -> Result<Self, ScanError> {
         if info.status() != AccountStatus::Active {
             return Err(ScanError::Incomplete);
         }
         let mut r = reader(app, info)?;
-        r.cache = cache;
+        r.reads = reads;
         Ok(Self(vane_organizer::CompleteScan::new(r)))
     }
     pub(crate) async fn list(&mut self, id: &FileId) -> Result<Vec<FileEntry>, ScanError> {
@@ -267,46 +195,23 @@ mod tests {
             .collect()
     }
     #[test]
-    fn fresh_paths_prove_the_immediate_parent_only_for_this_observation() {
-        let pages = Pages {
-            target: "20".into(),
-            source: "10".into(),
-            trash: Some("30".into()),
-            ..Default::default()
-        };
-        let expected = Some(("50", "d50"));
-        pages.begin(Some("50"));
-        pages.record("10", 2, chain(&["0", "10"]));
-        pages.record("50", 1, chain(&["0", "20", "50"]));
-        pages.record("30", 1, chain(&["0", "30"]));
-        let paths = pages.finish(expected).unwrap().unwrap();
-        assert_eq!(paths["20"], chain(&["0", "20"]));
-        assert_eq!(paths["10"], chain(&["0", "10"]));
-        assert_eq!(pages.source_reads.load(Ordering::Relaxed), 2);
-        assert_eq!(pages.child_reads.load(Ordering::Relaxed), 1);
-        assert_eq!(pages.trash_reads.load(Ordering::Relaxed), 1);
-        pages.begin(Some("50"));
-        assert!(pages.finish(expected).unwrap().is_none());
-        for ids in [&["0", "99", "50"], &["0", "20", "51"], &["50", "20", "50"]] {
-            pages.begin(Some("50"));
-            pages.record("50", 1, chain(ids));
-            assert!(pages.finish(expected).is_err());
-        }
-        pages.begin(Some("50"));
-        pages.record("50", 1, chain(&["0", "20", "50"]));
-        assert!(pages.finish(Some(("50", "renamed"))).is_err());
+    fn paths_are_scoped_to_one_observation() {
+        let reads = Reads::default();
+        reads.record("50", 1, chain(&["0", "20", "50"]));
+        assert_eq!(reads.finish().unwrap()["50"], chain(&["0", "20", "50"]));
+        assert!(reads.finish().unwrap().is_empty());
     }
 
     #[test]
     fn inconsistent_page_paths_stop_verification() {
-        let pages = Pages {
+        let pages = Reads {
             target: "20".into(),
             ..Default::default()
         };
-        pages.begin(None);
+
         pages.record("20", 1, chain(&["0", "20"]));
         pages.record("20", 1, chain(&["0", "30", "20"]));
-        assert!(pages.finish(None).is_err());
+        assert!(pages.finish().is_err());
         assert_eq!(pages.target_reads.load(Ordering::Relaxed), 2);
     }
 }

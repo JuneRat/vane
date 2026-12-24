@@ -195,8 +195,8 @@ enum Fault {
     MissingReceipt,
     LostReply,
     Unchanged,
-    AutomaticName,
-    ContentChanged,
+    AutomaticName(Option<&'static str>),
+    ContentChanged(Option<&'static str>),
     Foreign,
     RateLimit,
     Refusal,
@@ -280,11 +280,13 @@ impl Respond for Provider {
                         let rows = dirs.get_mut(&source).unwrap();
                         let i = rows.iter().position(|e| e.id == id).unwrap();
                         let mut moved = rows.remove(i);
-                        if matches!(fault, Fault::AutomaticName) {
+                        if matches!(fault, Fault::AutomaticName(target) if target.is_none_or(|t| t == id))
+                        {
                             let (stem, ext) = moved.name.rsplit_once('.').unwrap();
                             moved.name = format!("{stem}(1).{ext}");
                         }
-                        if matches!(fault, Fault::ContentChanged) {
+                        if matches!(fault, Fault::ContentChanged(target) if target.is_none_or(|t| t == id))
+                        {
                             moved.sha1 = Some("b".repeat(40));
                         }
                         dirs.entry(target.clone()).or_default().push(moved);
@@ -770,10 +772,17 @@ async fn offline_organizer_completes_custom_pipeline_keep_and_http_execute_stays
             .await
             .unwrap();
         assert_eq!(stored.journal.snapshot().status, Status::Pending);
+        fx.storage.listing_paths.store(true, SeqCst);
+        fx.storage.ancestor_calls.lock().unwrap().clear();
+        fx.storage.listing_calls.lock().unwrap().clear();
         let result = resume_offline(&fx.app, execution_id(&stored), cancel)
             .await
             .unwrap();
         assert_eq!(result.journal.snapshot().status, Status::Completed);
+        // Resuming a released reservation still performs a cold scan. Only
+        // the two destination listings follow the six ordinary writes.
+        assert_eq!(fx.storage.ancestor_calls.lock().unwrap().len(), 4);
+        assert_eq!(fx.storage.listing_calls.lock().unwrap().len(), 4);
         assert_eq!(p.calls.load(SeqCst), 6);
         assert_eq!(fx.storage.dirs.lock().unwrap()["10"][0].id, "102");
         {
@@ -904,8 +913,7 @@ async fn offline_organizer_uncertain_mkdir_is_never_claimed_or_replayed() {
 
 #[tokio::test]
 #[ignore]
-async fn offline_organizer_lost_file_reply_reconciles_but_unchanged_unknown_result_does_not_replay()
-{
+async fn offline_organizer_lost_reply_and_false_success_never_replay_the_move() {
     for fault in [Fault::LostReply, Fault::Unchanged] {
         event_cases::with_event_database(move |pool| async move {
             let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
@@ -919,16 +927,29 @@ async fn offline_organizer_lost_file_reply_reconciles_but_unchanged_unknown_resu
                 .await
                 .unwrap();
             assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
-            assert_eq!(p.calls.load(SeqCst), 2);
+            // A missing response stops at once. A successful response with
+            // no effect is discovered only at final verification.
+            let lost = matches!(fault, Fault::LostReply);
+            assert_eq!(p.calls.load(SeqCst), if lost { 2 } else { 6 });
+            assert!(
+                sync_request_ids(&pool, execution_id(&stored))
+                    .await
+                    .is_empty()
+            );
             let result = resume_offline(&fx.app, execution_id(&stored), cancel)
                 .await
                 .unwrap();
-            if matches!(fault, Fault::LostReply) {
+            if lost {
                 assert_eq!(result.journal.snapshot().status, Status::Completed);
                 assert_eq!(p.calls.load(SeqCst), 6);
             } else {
                 assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
-                assert_eq!(p.calls.load(SeqCst), 2);
+                assert_eq!(p.calls.load(SeqCst), 6);
+                assert!(
+                    sync_request_ids(&pool, execution_id(&stored))
+                        .await
+                        .is_empty()
+                );
             }
             fx.app.shutdown(Duration::from_secs(1)).await;
         })
@@ -938,15 +959,17 @@ async fn offline_organizer_lost_file_reply_reconciles_but_unchanged_unknown_resu
 
 #[tokio::test]
 #[ignore]
-async fn offline_organizer_automatic_names_foreign_content_and_moved_roots_stop_following_writes() {
+async fn offline_organizer_final_observation_rejects_wrong_content_and_moved_roots_without_replay()
+{
     for fault in [
-        Fault::AutomaticName,
-        Fault::ContentChanged,
+        Fault::AutomaticName(None),
+        Fault::ContentChanged(None),
         Fault::Foreign,
         Fault::RootMoved,
     ] {
         event_cases::with_event_database(move |pool| async move {
             let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+            fx.storage.listing_paths.store(true, SeqCst);
             let (_, _, preview, hash, selected) = setup(&fx).await;
             let cancel = Arc::new(AtomicBool::new(false));
             let p = provider(&fx, &wire, fault, 2, cancel.clone(), 0).await;
@@ -956,13 +979,19 @@ async fn offline_organizer_automatic_names_foreign_content_and_moved_roots_stop_
             let result = resume_offline(&fx.app, execution_id(&stored), cancel.clone())
                 .await
                 .unwrap();
-            assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
-            assert_eq!(p.calls.load(SeqCst), 2);
+            let expected = if matches!(fault, Fault::AutomaticName(_)) {
+                // The planned ID-based rename corrects the intermediate name.
+                Status::Completed
+            } else {
+                Status::NeedsReview
+            };
+            assert_eq!(result.journal.snapshot().status, expected);
+            assert_eq!(p.calls.load(SeqCst), 6);
             let result = resume_offline(&fx.app, execution_id(&stored), cancel)
                 .await
                 .unwrap();
-            assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
-            assert_eq!(p.calls.load(SeqCst), 2);
+            assert_eq!(result.journal.snapshot().status, expected);
+            assert_eq!(p.calls.load(SeqCst), 6);
             assert!(
                 fx.storage.dirs.lock().unwrap()["10"]
                     .iter()
@@ -1178,6 +1207,9 @@ async fn organizer_execution_api_consumes_preview_once_and_commits_an_ordered_au
         )
         .await;
         enable_live(&fx, true).await;
+        fx.storage.listing_paths.store(true, SeqCst);
+        fx.storage.ancestor_calls.lock().unwrap().clear();
+        fx.storage.listing_calls.lock().unwrap().clear();
         let id = start_live(&fx, preview, &hash, selected.clone()).await;
         let (status, _) = admin_call(
             fx.app.clone(),
@@ -1191,6 +1223,17 @@ async fn organizer_execution_api_consumes_preview_once_and_commits_an_ordered_au
         let result = wait_execution(&fx, id).await;
         assert_eq!(result.journal.snapshot().status, Status::Completed);
         assert_eq!(p.calls.load(SeqCst), 6);
+        assert!(fx.storage.ancestor_calls.lock().unwrap().is_empty());
+        assert_eq!(
+            fx.storage
+                .listing_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(id, _, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["10", "20", "900", "901"]
+        );
         let (status, value) = admin_call(
             fx.app.clone(),
             "GET",
@@ -1695,6 +1738,19 @@ async fn organizer_waiting_is_bounded_times_out_and_cancellation_releases_capaci
     }).await;
 }
 
+async fn tick_organizer(fx: &Fixture) {
+    vane_server::Scheduler::new(fx.app.clone(), Default::default())
+        .tick()
+        .await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while fx.app.runs.active() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 #[ignore]
 async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
@@ -1727,18 +1783,7 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
             .execute(&pool)
             .await
             .unwrap();
-        let tick = || async {
-            vane_server::Scheduler::new(fx.app.clone(), Default::default())
-                .tick()
-                .await;
-            tokio::time::timeout(Duration::from_secs(30), async {
-                while fx.app.runs.active() > 0 {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .unwrap();
-        };
+        let tick = || tick_organizer(&fx);
         // A due observation while organizer writes are disabled cannot be
         // reused as the first stable observation after re-enabling writes.
         enable_live(&fx, false).await;
@@ -1792,6 +1837,191 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
                 .unwrap()
                 .is_empty()
         );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn scheduled_organizer_coalesces_events_and_falls_back_when_disabled() {
+    use vane_db::repos::{events, organizer};
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (account, rule, _, _, _) = setup(&fx).await;
+        let p = provider(
+            &fx,
+            &wire,
+            Fault::None,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        sqlx::query("UPDATE organizer_rules SET config_json=config_json || $2 WHERE id=$1")
+            .bind(rule)
+            .bind(json!({"check_minutes":5,"auto_execute":true}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let tick = || tick_organizer(&fx);
+
+        enable_live(&fx, true).await;
+        let cookie = fx
+            .app
+            .key
+            .seal(
+                b"UID=42_A1; CID=c; SEID=s; KID=k",
+                &vane_core::crypto::RowAad::EventCookie(account),
+            )
+            .unwrap();
+        events::save_cookie(&pool, account, &cookie).await.unwrap();
+        let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        Mock::given(path("/android/behavior/detail"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "state":true,"data":{"list":[{
+                    "id":"123","type":2,"file_id":"100","parent_id":"10",
+                    "file_category":1,"file_name":"a.mkv","update_time":stamp
+                }]}
+            })))
+            .expect(2)
+            .mount(&wire)
+            .await;
+        fx.app.events.tick(&fx.app).await.unwrap();
+        assert!(organizer::due_checks(&pool).await.unwrap().is_empty());
+        let advance = || async {
+            assert_eq!(
+                sqlx::query(
+                    "UPDATE organizer_checks SET event_due=now() WHERE event_due IS NOT NULL"
+                )
+                .execute(&pool)
+                .await
+                .unwrap()
+                .rows_affected(),
+                1
+            );
+        };
+        advance().await;
+        tick().await;
+        assert_eq!(p.calls.load(SeqCst), 0);
+        assert!(organizer::due_checks(&pool).await.unwrap().is_empty());
+
+        // A second upload during the confirmation window invalidates the observation.
+        let source = events::source(&pool, account).await.unwrap().unwrap();
+        assert!(events::poll_context(&pool, account).await.unwrap().unwrap().automatic);
+        let wake = |generation, parent: &'static str| {
+            let snapshot = &source.snapshot;
+            let pool = &pool;
+            async move {
+                events::commit_observation(
+                    pool,
+                    account,
+                    generation,
+                    snapshot,
+                    &[],
+                    events::Observation::Complete,
+                    &[parent.into()],
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let stable = || async {
+            sqlx::query_scalar::<_, bool>("SELECT stable_hash IS NOT NULL FROM organizer_checks")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        assert!(stable().await);
+        assert!(!wake(source.generation + 1, "10").await);
+        assert!(wake(source.generation, "20").await);
+        assert!(stable().await);
+        assert!(wake(source.generation, "10").await);
+        assert!(!stable().await);
+        let row = organizer::get(&pool, rule).await.unwrap().unwrap();
+        assert!(
+            organizer::begin_check(&pool, &row, 5)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        advance().await;
+        let check = organizer::begin_check(&pool, &row, 5)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(check.event && check.previous.is_none());
+        assert!(wake(source.generation, "10").await);
+        assert!(
+            !organizer::finish_check(&pool, &row, 5, None, true)
+                .await
+                .unwrap()
+        );
+        advance().await;
+        tick().await;
+        assert_eq!(p.calls.load(SeqCst), 0);
+        assert!(stable().await);
+        // Replayed snapshots must not postpone confirmation.
+        sqlx::query("UPDATE account_event_sources SET next_poll_at=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        fx.app.events.tick(&fx.app).await.unwrap();
+        assert!(stable().await);
+        // A changed inbox without a corresponding hint must invalidate the
+        // confirmation before any write, even on a healthy event source.
+        fx.storage.dirs.lock().unwrap().get_mut("10").unwrap().push(hashed("103","XYZ-789.mp4"));
+        advance().await;
+        tick().await;
+        assert_eq!(p.calls.load(SeqCst), 0);
+        assert!(!stable().await);
+        let retry_due=sqlx::query_scalar::<_,bool>(
+            "SELECT checked_at IS NULL AND next_check<=now()+interval '1 minute' FROM organizer_checks"
+        ).fetch_one(&pool).await.unwrap();
+        assert!(retry_due);
+        fx.storage.dirs.lock().unwrap().get_mut("10").unwrap().pop();
+        sqlx::query("UPDATE organizer_checks SET next_check=now()").execute(&pool).await.unwrap();
+        assert_eq!(organizer::due_checks(&pool).await.unwrap(),vec![rule]);
+        // Inline paths avoid the independent parent lookup during final
+        // verification, so each root is read exactly once per observation.
+        fx.storage.listing_paths.store(true,SeqCst);
+        fx.storage.listing_calls.lock().unwrap().clear();
+        tick().await;
+        assert!(stable().await);
+        assert_eq!(p.calls.load(SeqCst),0);
+        sqlx::query("UPDATE organizer_checks SET next_check=now()").execute(&pool).await.unwrap();
+        tick().await;
+        assert_eq!(p.calls.load(SeqCst), 6);
+        assert_eq!(
+            fx.storage.listing_calls.lock().unwrap().iter()
+                .map(|(id,_,_)|id.as_str()).collect::<Vec<_>>(),
+            ["20","10","20","10","900","901"]
+        );
+        sqlx::query("UPDATE organizer_checks SET next_check=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(organizer::due_checks(&pool).await.unwrap().is_empty());
+        sqlx::query("UPDATE account_event_sources SET last_success_at=now()-interval '4 minutes'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(organizer::due_checks(&pool).await.unwrap(), vec![rule]);
+        sqlx::query("UPDATE account_event_sources SET last_success_at=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE organizer_checks SET checked_at=now()-interval '6 hours'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(organizer::due_checks(&pool).await.unwrap(), vec![rule]);
+        sqlx::query("UPDATE organizer_checks SET checked_at=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        events::set_enabled(&pool, account, false).await.unwrap();
+        assert_eq!(organizer::due_checks(&pool).await.unwrap(), vec![rule]);
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

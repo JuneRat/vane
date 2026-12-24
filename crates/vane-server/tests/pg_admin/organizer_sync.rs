@@ -111,6 +111,180 @@ async fn run_count(fx: &Fixture, task: TaskId) -> i64 {
 
 #[tokio::test]
 #[ignore]
+async fn organizer_event_only_consumes_the_exact_materialized_generation() {
+    use vane_db::repos::events;
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (task, stored, ids) = completed_model(&fx).await;
+        let account = task.account_id();
+        let revision = vane_server::library::revision_for_test(&fx.app);
+        let saved = handoffs::get(&pool, ids[0]).await.unwrap().unwrap();
+        let dir = &saved.handoff.directory().directory_id;
+        let (file, fact) = stored
+            .journal
+            .expected(false)
+            .unwrap()
+            .into_iter()
+            .find(|(_, f)| !f.is_dir && &f.parent_id == dir)
+            .unwrap();
+        let hint = json!({"id":"123","file_id":file,"is_dir":false,"parent_id":dir,"kind":6,
+            "name":fact.name,"size":fact.size_bytes,"sha1":fact.sha1,
+            "updated":(time::OffsetDateTime::now_utc().unix_timestamp()-10).to_string()});
+        let encrypted = fx
+            .app
+            .key
+            .seal(
+                b"UID=42_A1; CID=fixture; SEID=fixture; KID=fixture",
+                &vane_core::crypto::RowAad::EventCookie(account),
+            )
+            .unwrap();
+        events::save_cookie(&pool, account, &encrypted)
+            .await
+            .unwrap();
+        let task_id = task.id();
+        let submit = |value: serde_json::Value| {
+            let file = file.clone();
+            let pool = pool.clone();
+            async move {
+                assert!(
+                    events::commit_snapshot(&pool, account, 1, &json!([value]), &[(file, value)])
+                        .await
+                        .unwrap()
+                );
+                events::jobs(&pool, task_id).await.unwrap()
+            }
+        };
+        assert_eq!(
+            vane_db::repos::library_requests::next_delay(&pool)
+                .await
+                .unwrap(),
+            Duration::ZERO
+        );
+        assert_eq!(
+            vane_db::repos::media_refresh::next_delay(&pool)
+                .await
+                .unwrap(),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            vane_db::repos::prewarm::next_delay(&pool).await.unwrap(),
+            Duration::from_secs(60)
+        );
+        let first = submit(hint.clone()).await;
+        assert_eq!(
+            events::organizer_coverage(&pool, account, &revision, &first)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(events::jobs(&pool, task.id()).await.unwrap()[0].pending);
+        sqlx::query("UPDATE task_event_jobs SET pending_since=now()-interval '121 seconds'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            events::organizer_coverage(&pool, account, &revision, &first)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        dispatch_for_test(&fx.app, ids[0]).await.unwrap();
+        settle(&fx).await;
+        dispatch_for_test(&fx.app, ids[0]).await.unwrap();
+        for (key, value) in [
+            ("name", json!("changed.mkv")),
+            ("kind", json!(22)),
+            ("is_dir", json!(true)),
+            ("sha1", json!("")),
+            ("size", json!("0")),
+            ("updated", json!("9999999999")),
+        ] {
+            let mut changed = hint.clone();
+            changed[key] = value;
+            let jobs = submit(changed).await;
+            assert!(
+                events::organizer_coverage(&pool, account, &revision, &jobs)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let latest = submit(hint.clone()).await;
+        assert!(
+            events::organizer_coverage(&pool, account, &revision, &first)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            events::organizer_coverage(&pool, account, "other", &latest)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            events::organizer_coverage(&pool, account, &revision, &latest)
+                .await
+                .unwrap(),
+            vec![latest[0].id]
+        );
+        assert!(events::jobs(&pool, task.id()).await.unwrap().is_empty());
+        // A late rename equivalent to the already imported state must not
+        // reach either the current-position endpoint or directory listing.
+        let mut rename = hint.clone();
+        rename["kind"] = json!(24);
+        submit(rename).await;
+        sqlx::query("UPDATE task_event_jobs SET observed_at=now()-interval '16 seconds'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        Mock::given(path("/files/get_info"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&wire)
+            .await;
+        fx.storage.listing_calls.lock().unwrap().clear();
+        fx.app.events.tick(&fx.app).await.unwrap();
+        assert!(events::jobs(&pool, task_id).await.unwrap().is_empty());
+        assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
+        assert_eq!(run_count(&fx, task_id).await, 1);
+        let mut created = json!({"id":"124","file_id":dir,"is_dir":true,"parent_id":"20","kind":17,
+            "name":saved.handoff.directory().name,"updated":hint["updated"]});
+        for parent in ["999", "20"] {
+            created["parent_id"] = json!(parent);
+            events::commit_snapshot(
+                &pool,
+                account,
+                1,
+                &json!([created]),
+                &[(dir.clone(), created.clone())],
+            )
+            .await
+            .unwrap();
+            let jobs = events::jobs(&pool, task_id).await.unwrap();
+            let covered = events::organizer_coverage(&pool, account, &revision, &jobs)
+                .await
+                .unwrap();
+            assert_eq!(covered.len(), usize::from(parent == "20"));
+        }
+        events::commit_snapshot(&pool, account, 1, &json!([]), &[(file, hint)])
+            .await
+            .unwrap();
+        let missing = events::jobs(&pool, task.id()).await.unwrap();
+        assert!(
+            events::organizer_coverage(&pool, account, &revision, &missing)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn library_handoff_rolls_back_with_completion_and_recovers_exact_requests() {
     use vane_library::Store;
     event_cases::with_event_database(|pool| async move {
@@ -264,14 +438,23 @@ async fn verified_keep_dispatches_fixed_runs_and_readonly_pagination_separates_s
         );
         assert_eq!(p.calls.load(SeqCst), 6);
         archive_chains(&fx, &stored);
+        fx.storage.listing_paths.store(true, SeqCst);
+        fx.storage.listing_calls.lock().unwrap().clear();
+        fx.storage.ancestor_calls.lock().unwrap().clear();
         enable_live(&fx, false).await; // Normal sync is independent of the organizer write gate.
         fx.app.reload_servers().await.unwrap();
         let ids = sync_request_ids(&pool, id).await;
         assert_eq!(ids.len(), 2);
+        // One sibling was deferred while the task was busy.
+        sqlx::query("UPDATE library_requests SET issue='busy',retry_after=now()+interval '1 hour' WHERE id=$1")
+            .bind(ids[1]).execute(&pool).await.unwrap();
         for request in &ids {
+            assert!(vane_db::repos::library_requests::due(&pool, 16).await.unwrap().contains(request));
             dispatch_for_test(&fx.app, *request).await.unwrap();
             settle(&fx).await;
         }
+        assert!(fx.storage.ancestor_calls.lock().unwrap().is_empty());
+        assert_eq!(fx.storage.listing_calls.lock().unwrap().len(), 2);
         for request in &ids {
             let saved = handoffs::get(&pool, *request).await.unwrap().unwrap();
             assert_eq!(saved.status, HandoffStatus::Accepted);
@@ -481,7 +664,13 @@ async fn disabled_busy_cooling_and_failed_reads_wait_without_consuming_other_run
                     let other=sync_runs::start(&pool,task.id(),SyncRunMode::Incremental,0,0).await.unwrap();
                     sync_runs::set_status(&pool,other.id,SyncRunStatus::PausedCooldown,None).await.unwrap();
                 }}
+            fx.storage.listing_calls.lock().unwrap().clear();
+            fx.storage.ancestor_calls.lock().unwrap().clear();
             dispatch_for_test(&fx.app,id).await.unwrap();
+            if reason != 3 {
+                assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
+                assert!(fx.storage.ancestor_calls.lock().unwrap().is_empty());
+            }
             let saved=handoffs::get(&pool,id).await.unwrap().unwrap();
             assert_eq!(saved.status,HandoffStatus::Pending);
             assert_eq!(saved.issue_code.as_deref(),Some(match reason {0=>"task_disabled",1|4=>"task_busy",2=>"rate_limited",_=>"upstream_unavailable"}));
@@ -846,6 +1035,85 @@ async fn manual_selection_mixes_files_and_folders_and_hands_off_only_selected_me
 async fn manual_selection_recycles_only_confirmed_leftovers() {
     manual_batch("DELETE").await;
 }
+async fn check_recycled_events(pool: &sqlx::PgPool, task: &SyncTask, execution: Uuid) {
+    use vane_db::repos::events;
+    let account = task.account_id();
+    let at: i64 = sqlx::query_scalar("SELECT floor(extract(epoch FROM updated_at))::bigint FROM organizer_executions WHERE id=$1")
+        .bind(execution).fetch_one(pool).await.unwrap();
+    events::save_cookie(pool, account, b"fixture")
+        .await
+        .unwrap();
+    let deletion = |id: &str, name: &str, dir: bool| {
+        json!({
+            "id":id,"kind":22,"file_id":id,"name":name,"is_dir":dir,"parent_id":"0","updated":at.to_string()
+        })
+    };
+    let mut snapshot = vec![
+        deletion("105", "ad.txt", false),
+        deletion("106", "ad2.txt", false),
+        deletion("50", "collection", true),
+        deletion("53", "ads", true),
+        deletion("102", "MUKD-586.mp4", false),
+    ];
+    let mut hints: Vec<_> = snapshot
+        .iter()
+        .map(|h| (h["file_id"].as_str().unwrap().to_owned(), h.clone()))
+        .collect();
+    hints[2].1 = json!({"id":"1","kind":6,"file_id":"50","is_dir":true,"name":"collection","parent_id":"10","updated":(at-60).to_string()});
+    // The second file has conflicting evidence. The nested directory is managed.
+    snapshot.push(json!({"kind":6,"file_id":"106","updated":(at+1).to_string()}));
+    sqlx::query("INSERT INTO cloud_dirs(task_id,dir_id,parent_dir_id,remote_rel_path,last_seen_run_seq) VALUES ($1,'53','20','ads',1)")
+        .bind(task.id().as_uuid()).execute(pool).await.unwrap();
+    let full = json!(snapshot);
+    events::commit_snapshot(pool, account, 1, &full, &hints)
+        .await
+        .unwrap();
+    let jobs = events::jobs(pool, task.id()).await.unwrap();
+    assert_eq!(jobs.len(), 5);
+    let check = || events::settle_recycled(pool, account, 1, &jobs);
+    assert!(
+        events::settle_recycled(pool, account, 2, &jobs)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    events::commit_partial(pool, account, 1, &full, &[])
+        .await
+        .unwrap();
+    assert!(check().await.unwrap().is_empty());
+    events::commit_snapshot(pool, account, 1, &json!([]), &[])
+        .await
+        .unwrap();
+    assert!(check().await.unwrap().is_empty());
+    events::commit_snapshot(pool, account, 1, &full, &[])
+        .await
+        .unwrap();
+    for root in ["/Inbox/child", "/Inbox"] {
+        sqlx::query("UPDATE sync_tasks SET remote_root_path=$1 WHERE id=$2")
+            .bind(root)
+            .bind(task.id().as_uuid())
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(check().await.unwrap().is_empty());
+    }
+    sqlx::query("UPDATE sync_tasks SET remote_root_path='/Archive' WHERE id=$1")
+        .bind(task.id().as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(check().await.unwrap().len(), 2);
+    let mut remaining: Vec<_> = events::jobs(pool, task.id())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|j| j.file_id)
+        .collect();
+    remaining.sort();
+    assert_eq!(remaining, ["102", "106", "53"]);
+    assert!(check().await.unwrap().is_empty());
+}
+
 async fn manual_batch(mode: &'static str) {
     event_cases::with_event_database(move |pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
@@ -858,7 +1126,7 @@ async fn manual_batch(mode: &'static str) {
             .execute(&pool)
             .await
             .unwrap();
-        archive_task(&fx, account).await;
+        let task = archive_task(&fx, account).await;
         let folder = |id, name: &str| SimpleEntry {
             id,
             name: name.into(),
@@ -884,6 +1152,9 @@ async fn manual_batch(mode: &'static str) {
         );
         set_dir(&fx.storage, "53", vec![hashed("105", "ad.txt"),hashed("106","ad2.txt")]);
         set_dir(&fx.storage, "51", vec![hashed("103", "unrelated.mkv")]);
+        let inline_path = mode == "KEEP";
+        fx.storage.listing_paths.store(inline_path, std::sync::atomic::Ordering::Relaxed);
+        fx.storage.ancestor_calls.lock().unwrap().clear();
         let (status, listing) = admin_call(
             fx.app.clone(),
             "GET",
@@ -893,6 +1164,8 @@ async fn manual_batch(mode: &'static str) {
         )
         .await;
         assert_eq!(status, 200, "{listing}");
+        assert_eq!(fx.storage.ancestor_calls.lock().unwrap().len(), usize::from(!inline_path));
+        fx.storage.listing_paths.store(false, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(listing["files"].as_array().unwrap().len(), 2);
         assert!(!listing.to_string().contains("pickcode-never-expose"));
         let body = json!({"name":"manual","manual":true,"account_id":account.to_string(),
@@ -966,6 +1239,8 @@ async fn manual_batch(mode: &'static str) {
                 200
             );
         }
+        fx.storage.listing_paths.store(inline_path, SeqCst);
+        fx.storage.ancestor_calls.lock().unwrap().clear();
         let (code, plan) = admin_call(
             fx.app.clone(),
             "POST",
@@ -975,6 +1250,7 @@ async fn manual_batch(mode: &'static str) {
         )
         .await;
         assert_eq!(code, 200, "{plan}");
+        assert_eq!(fx.storage.ancestor_calls.lock().unwrap().len(), if inline_path { 0 } else { 2 });
         assert_eq!(plan["source_path"], "/Inbox");
         assert_eq!(plan["addon_order"],json!(["LTX"]));
         for item in plan["items"].as_array().unwrap(){
@@ -1044,16 +1320,16 @@ async fn manual_batch(mode: &'static str) {
         {
             let reads=fx.storage.listing_calls.lock().unwrap();
             let scans=|parent:&str| reads.iter().filter(|(id,_,_)|id==parent).count();
-            // Root is fresh every time. Unaffected nested content is read at
-            // baseline, start and final verification but skipped between writes.
-            assert!(scans("53") < scans("10"));
-            // Both moves have a following rename inside their own new folder.
-            assert_eq!(scans("20")+2,scans("10"));
-            let ancestors=fx.storage.ancestor_calls.lock().unwrap();
-            let checks=ancestors.iter().filter(|id|id.as_str()=="10").count();
-            if mode=="KEEP" {assert!(checks < scans("10"));}
-            eprintln!("mode={mode} source={} target={} source_chains={checks}",scans("10"),scans("20"));
-            if mode=="KEEP" {assert_eq!(scans("53"),3);}
+            if mode == "KEEP" {
+                assert_eq!((scans("10"), scans("20"), scans("53")), (1, 1, 1));
+                assert!(fx.storage.ancestor_calls.lock().unwrap().is_empty());
+            } else {
+                // Real observations before and after cleanup, including the
+                // stale first delete response and checks of empty directories.
+                assert_eq!(scans("10"), scans("20"));
+                assert!(scans("53") >= 3);
+                assert!(scans("10") >= 6);
+            }
             assert_eq!(scans("51"),0);
         }
         let calls=wire.received_requests().await.unwrap();
@@ -1064,6 +1340,7 @@ async fn manual_batch(mode: &'static str) {
             assert_eq!(deletes.len(),3);
             assert!(matches!(deletes[0].as_str(),"105,106"|"106,105"));
             assert_eq!(&deletes[1..],["53","50"]);
+            check_recycled_events(&pool, &task, execution).await;
         }
         {
             let dirs = fx.storage.dirs.lock().unwrap();
@@ -1162,6 +1439,69 @@ async fn organizer_priority_defers_only_same_account_rotations_and_releases_queu
         assert_eq!(after[1].0, "40");
         crate::library_cases::wait_state(&fx.app, queued, State::Succeeded).await;
         assert_eq!(list().await.len(), 3);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_event_routes_new_inbox_items_but_keeps_ambiguous_jobs() {
+    use vane_db::repos::events;
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (account, rule, _, _, _) = setup(&fx).await;
+        let task = archive_task(&fx, account).await;
+        sqlx::query("UPDATE organizer_rules SET config_json=config_json || $2 WHERE id=$1")
+            .bind(rule)
+            .bind(json!({"check_minutes":5,"auto_execute":true}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        events::save_cookie(&pool, account, b"fixture")
+            .await
+            .unwrap();
+        let hints: Vec<_> = [
+            ("111", 2, "10"),
+            ("112", 17, "10"),
+            ("113", 22, "10"),
+            ("114", 2, "20"),
+            ("115", 6, "10"),
+        ]
+        .into_iter()
+        .map(|(file, kind, parent)| {
+            (
+                file.to_string(),
+                json!({"id":file,"kind":kind,"file_id":file,"parent_id":parent,"is_dir":kind==17}),
+            )
+        })
+        .collect();
+        let snapshot = json!(hints.iter().map(|(_, v)| v).collect::<Vec<_>>());
+        events::commit_observation(
+            &pool,
+            account,
+            1,
+            &snapshot,
+            &hints,
+            events::Observation::Complete,
+            &["10".into(), "20".into()],
+        )
+        .await
+        .unwrap();
+        let mut jobs: Vec<_> = events::jobs(&pool, task.id())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|j| j.file_id)
+            .collect();
+        jobs.sort();
+        assert_eq!(jobs, ["113", "114", "115"]);
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT event_due IS NOT NULL FROM organizer_checks")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

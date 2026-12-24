@@ -12,12 +12,10 @@
 use vane_cloud::enums::{AccountStatus, IpScope};
 pub mod admin;
 pub mod app;
-pub mod auth_sessions;
+pub use providers::drive115::{auth_sessions, combined_auth, events};
 mod background;
 #[cfg(feature = "capacity-tests")]
 pub mod capacity_timing;
-pub mod combined_auth;
-pub mod events;
 pub mod library;
 pub mod listeners;
 pub mod logs;
@@ -50,6 +48,7 @@ pub mod organizer_execution;
 pub mod organizer_sync;
 mod organizer_workflow;
 pub mod prewarm;
+mod providers;
 mod quota_flush;
 pub mod recovery;
 pub mod resolver;

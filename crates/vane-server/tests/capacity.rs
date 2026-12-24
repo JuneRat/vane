@@ -24,7 +24,7 @@ use vane_core::{
     ids::{FileId, TaskId},
 };
 use vane_db::repos::{accounts, sync_tasks};
-use vane_drivers::{Open115Driver, open115::Open115Bases};
+use vane_drivers::{Open115Driver, drive115::openapi::Open115Bases};
 use vane_library::entity::SyncTask;
 use vane_server::{App, BootstrapDeps, ReloadSource};
 
@@ -66,7 +66,7 @@ async fn boot(c: &Config) -> Arc<App> {
         BootstrapDeps {
             open115: Arc::new(Open115Driver::with_bases(Open115Bases::all(&c.wire), 1000).unwrap()),
             storage_overrides: vec![],
-            events: None,
+            web115: None,
             combined_auth: None,
             browser_sessions: None,
         },

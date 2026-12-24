@@ -1,5 +1,9 @@
 //! Expanded formats use the ordinary API against a disposable database and loopback HTTP.
 use super::*;
+
+// One mkdir, one batch move and four individual renames. The journal still
+// records each moved file separately, including both subtitle files.
+pub(super) const WRITE_CALLS: usize = 6;
 use vane_organizer::{NamingInput, RenamePipeline};
 
 pub(super) async fn setup_formats(fx: &Fixture) -> (Uuid, Uuid, String, Vec<String>) {
@@ -170,7 +174,7 @@ async fn organizer_formats_execute_configured_video_extensions_without_a_second_
         .await;
         let completed = wait_execution(&fx, id).await;
         assert_eq!(completed.journal.snapshot().status, Status::Completed);
-        assert_eq!(p.calls.load(SeqCst), 9);
+        assert_eq!(p.calls.load(SeqCst), WRITE_CALLS);
         {
             let dirs = fx.storage.dirs.lock().unwrap();
             let files = dirs["900"]
@@ -228,8 +232,9 @@ async fn organizer_formats_api_executes_mkv_subtitles_and_multiple_videos_with_a
         let id = start_live(&fx, preview, &hash, selected).await;
         let result = wait_execution(&fx, id).await;
         assert_eq!(result.journal.snapshot().version, 2);
+        assert_eq!(result.journal.snapshot().steps.len(), 9);
         assert_eq!(result.journal.snapshot().status, Status::Completed);
-        assert_eq!(p.calls.load(SeqCst), 9);
+        assert_eq!(p.calls.load(SeqCst), WRITE_CALLS);
         assert_archived(&fx);
         let loaded = journal::get(&pool, id).await.unwrap().unwrap();
         assert_eq!(loaded.journal.snapshot(), result.journal.snapshot());
@@ -252,7 +257,7 @@ async fn organizer_formats_api_executes_mkv_subtitles_and_multiple_videos_with_a
 #[tokio::test]
 #[ignore]
 async fn organizer_formats_lost_subtitle_move_and_rename_replies_resume_without_replay() {
-    for at in [3, 7] {
+    for (at, step) in [(2, 3), (4, 7)] {
         event_cases::with_event_database(move |pool| async move {
             let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
             let (_, preview, hash, selected) = setup_formats(&fx).await;
@@ -261,8 +266,8 @@ async fn organizer_formats_lost_subtitle_move_and_rename_replies_resume_without_
             let id = start_live(&fx, preview, &hash, selected).await;
             let result = wait_execution(&fx, id).await;
             assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
-            assert_eq!(result.journal.snapshot().steps[at - 1].status, StepStatus::InFlight);
-            assert!(matches!(&result.journal.commands()[at - 1], ExecutionCommand::MoveFile { file_id, .. } | ExecutionCommand::RenameFile { file_id, .. } if file_id == "101"));
+            assert_eq!(result.journal.snapshot().steps[step - 1].status, StepStatus::InFlight);
+            assert!(matches!(&result.journal.commands()[step - 1], ExecutionCommand::MoveFile { file_id, .. } | ExecutionCommand::RenameFile { file_id, .. } if file_id == "101"));
             assert_eq!(p.calls.load(SeqCst), at);
             assert_eq!(journal::get(&pool, id).await.unwrap().unwrap().journal.snapshot(), result.journal.snapshot());
             let (code, handoff) = admin_call(fx.app.clone(), "GET", &format!("/api/v1/organizer/executions/{id}/sync"), Some(TOKEN), None).await;
@@ -270,7 +275,7 @@ async fn organizer_formats_lost_subtitle_move_and_rename_replies_resume_without_
             assert_eq!(handoff["captured"], false);
             assert_eq!(admin_call(fx.app.clone(), "POST", &format!("/api/v1/organizer/executions/{id}/resume"), Some(TOKEN), Some(json!({}))).await.0, 202);
             assert_eq!(wait_execution(&fx, id).await.journal.snapshot().status, Status::Completed);
-            assert_eq!(p.calls.load(SeqCst), 9);
+            assert_eq!(p.calls.load(SeqCst), WRITE_CALLS);
             assert_archived(&fx);
             fx.app.shutdown(Duration::from_secs(1)).await;
         }).await;
@@ -292,20 +297,20 @@ async fn organizer_formats_cancel_between_video_and_subtitle_preserves_original_
         let paused = resume_offline(&fx.app, id, cancel.clone()).await.unwrap();
         assert_eq!(paused.journal.snapshot().status, Status::Cancelled);
         assert_eq!(
-            paused.journal.snapshot().steps[2].status,
+            paused.journal.snapshot().steps[5].status,
             StepStatus::Verified
         );
         assert_eq!(p.calls.load(SeqCst), 3);
         assert!(
-            fx.storage.dirs.lock().unwrap()["50"]
+            fx.storage.dirs.lock().unwrap()["900"]
                 .iter()
-                .any(|e| e.id == "102")
+                .any(|e| e.id == "101" && e.name == "clip-a-old.chs.srt")
         );
         cancel.store(false, SeqCst);
         let result = resume_offline(&fx.app, id, cancel).await.unwrap();
         assert_eq!(result.journal.snapshot().status, Status::Completed);
         assert_eq!(execution_id(&result), id);
-        assert_eq!(p.calls.load(SeqCst), 9);
+        assert_eq!(p.calls.load(SeqCst), WRITE_CALLS);
         assert_archived(&fx);
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
@@ -314,27 +319,31 @@ async fn organizer_formats_cancel_between_video_and_subtitle_preserves_original_
 
 #[tokio::test]
 #[ignore]
-async fn organizer_formats_changed_subtitle_content_or_automatic_name_stops_without_replay() {
-    for fault in [Fault::ContentChanged, Fault::AutomaticName] {
+async fn organizer_formats_final_check_distinguishes_changed_content_from_corrected_names() {
+    for fault in [
+        Fault::ContentChanged(Some("101")),
+        Fault::AutomaticName(Some("101")),
+    ] {
         event_cases::with_event_database(move |pool| async move {
             let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
             let (_, preview, hash, selected) = setup_formats(&fx).await;
             let cancel = Arc::new(AtomicBool::new(false));
-            let p = provider(&fx, &wire, fault, 3, cancel.clone(), 0).await;
+            let p = provider(&fx, &wire, fault, 2, cancel.clone(), 0).await;
             let stored = prepare_offline(&fx.app, preview, &hash, selected)
                 .await
                 .unwrap();
             let id = execution_id(&stored);
             for _ in 0..2 {
                 let result = resume_offline(&fx.app, id, cancel.clone()).await.unwrap();
-                assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
-                assert_eq!(p.calls.load(SeqCst), 3);
+                if matches!(fault, Fault::AutomaticName(_)) {
+                    assert_eq!(result.journal.snapshot().status, Status::Completed);
+                    assert_archived(&fx);
+                } else {
+                    assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+                    assert!(sync_request_ids(&pool, id).await.is_empty());
+                }
+                assert_eq!(p.calls.load(SeqCst), WRITE_CALLS);
             }
-            assert!(
-                fx.storage.dirs.lock().unwrap()["50"]
-                    .iter()
-                    .any(|e| e.id == "103")
-            );
             fx.app.shutdown(Duration::from_secs(1)).await;
         })
         .await;

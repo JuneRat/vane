@@ -211,8 +211,10 @@ pub(super) async fn put(
             serde_json::to_string(rules.rules()).map_err(|_| invalid())?
         }
         PolicyKind::Resources => {
-            let value: vane_core::resources::ResourcePolicy =
+            let params: vane_core::resources::ResourceParams =
                 serde_json::from_value(body.value).map_err(|_| invalid())?;
+            let value =
+                vane_core::resources::ResourcePolicy::try_from(params).map_err(|_| invalid())?;
             serde_json::to_string(&value).map_err(|_| invalid())?
         }
         PolicyKind::Retention => {

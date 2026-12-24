@@ -4,7 +4,7 @@ use crate::{AccountDirectory, AccountInfo, App, PgAccountDirectory, organizer::C
 use std::sync::{Arc, atomic::AtomicBool};
 use uuid::Uuid;
 use vane_cloud::enums::AccountStatus;
-use vane_core::{enums::DriverKind, ids::AccountId};
+use vane_core::ids::AccountId;
 use vane_db::{
     DbError, LockDomain, PgAdvisoryLockGuard,
     repos::{
@@ -89,14 +89,11 @@ async fn claim_locks(app: &App, tasks: &[Uuid]) -> Result<Vec<PgAdvisoryLockGuar
     Ok(guards)
 }
 
-async fn binding(app: &App, plan: &OrganizerPlan) -> Result<AccountInfo> {
-    checked_binding(app, plan, Some(Default::default())).await
-}
 async fn checked_binding(
     app: &App,
     plan: &OrganizerPlan,
     roots: Option<crate::organizer::Paths>,
-) -> Result<AccountInfo> {
+) -> Result<(AccountInfo, String)> {
     let b = plan
         .snapshot()
         .binding
@@ -117,10 +114,18 @@ async fn checked_binding(
         .info(account)
         .await
         .map_err(|_| ExecutionError::BindingChanged)?;
-    if info.status() != AccountStatus::Active || info.driver_kind() != DriverKind::Open115 {
+    if info.status() != AccountStatus::Active
+        || app
+            .provider(info.driver_kind().as_str())
+            .organizer
+            .is_none()
+    {
         return Err(ExecutionError::BindingChanged);
     }
-    let Some(paths) = roots else { return Ok(info) };
+    let target_path = rule.params().target_dir_path.clone();
+    let Some(paths) = roots else {
+        return Ok((info, target_path));
+    };
     let rule = match b.manual_source_path.as_deref() {
         Some(path) => rule.with_source(&b.source_dir_id, path)?,
         None => rule,
@@ -128,7 +133,7 @@ async fn checked_binding(
     crate::organizer_workflow::check_execution_roots(app, &rule, paths)
         .await
         .map_err(|_| ExecutionError::BindingChanged)?;
-    Ok(info)
+    Ok((info, target_path))
 }
 
 async fn world(
@@ -137,9 +142,10 @@ async fn world(
     plan: &OrganizerPlan,
     journal: Option<&ExecutionJournal>,
     after: bool,
-    cache: Option<&crate::organizer::Pages>,
+    reads: &crate::organizer::Reads,
 ) -> Result<ExecutionWorld> {
-    let mut scan = CompleteScan::with_cache(app, info, cache).map_err(|_| ExecutionError::Scan)?;
+    let mut scan =
+        CompleteScan::with_reads(app, info, Some(reads)).map_err(|_| ExecutionError::Scan)?;
     scan.world(plan, journal, after)
         .await
         .map_err(|error| match error {
@@ -175,6 +181,7 @@ pub async fn prepare_offline(
 pub type OfflineExecutionError = ExecutionError;
 
 pub struct ExecutionReservation {
+    prechecked: bool,
     _priority: priority::Priority,
     stored: StoredExecution,
     rule_guard: PgAdvisoryLockGuard,
@@ -210,6 +217,7 @@ impl ExecutionReservation {
         let outcome = run(
             app,
             &mut self.stored,
+            self.prechecked,
             &cancel,
             #[cfg(feature = "test-hooks")]
             self.admission_gate.as_ref(),
@@ -220,6 +228,8 @@ impl ExecutionReservation {
         if stored.environment == Environment::Open115
             && stored.journal.snapshot().status == Status::Completed
         {
+            // Both the completion transaction and the task locks are settled.
+            app.wake_library();
             let moved_files = stored
                 .journal
                 .commands()
@@ -304,9 +314,13 @@ pub async fn prepare_live(
     .await
 }
 
-fn prepared(value: vane_organizer::PreparedExecution<admission::Lease>) -> ExecutionReservation {
+fn prepared(
+    prechecked: bool,
+    value: vane_organizer::PreparedExecution<admission::Lease>,
+) -> ExecutionReservation {
     let (execution, lease, cancel_requested) = value.into_parts();
     ExecutionReservation {
+        prechecked,
         stored: StoredExecution {
             journal: execution.journal().clone(),
             revision: execution.revision(),
@@ -334,7 +348,7 @@ pub(crate) async fn prepare(
     vane_organizer::ExecutionAdmissionService::new(&adapter, &adapter)
         .prepare(preview, plan_hash, selected, environment)
         .await
-        .map(prepared)
+        .map(|value| prepared(true, value))
         .map_err(admission::error)
 }
 
@@ -352,7 +366,7 @@ async fn reserve_resume(
     vane_organizer::ExecutionAdmissionService::new(&adapter, &adapter)
         .resume(id, environment, explicit)
         .await
-        .map(prepared)
+        .map(|value| prepared(false, value))
         .map_err(admission::error)
 }
 /// Local operator disposition; it never enables or sends cloud writes.
@@ -427,6 +441,7 @@ pub async fn resume_offline(
 async fn run(
     app: &App,
     stored: &mut StoredExecution,
+    prechecked: bool,
     cancel: &AtomicBool,
     #[cfg(feature = "test-hooks")] admission_gate: Option<&(
         Arc<tokio::sync::Notify>,
@@ -435,7 +450,8 @@ async fn run(
 ) -> Result<()> {
     let runtime = runtime::Runtime {
         stats: Default::default(),
-        pages: crate::organizer::Pages::new(
+        prechecked,
+        reads: crate::organizer::Reads::new(
             stored
                 .plan
                 .snapshot()

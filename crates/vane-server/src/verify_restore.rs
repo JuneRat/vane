@@ -7,7 +7,7 @@ use vane_core::{
     ids::AccountId,
 };
 use vane_db::repos::{accounts, events, media_servers, settings};
-use vane_drivers::open115::events::EventCookie;
+use vane_drivers::drive115::web::WebCookie;
 use vane_server::operator::Overrides;
 
 pub(super) async fn run() -> Result<(), &'static str> {
@@ -98,7 +98,7 @@ fn verify_event_cookie(
         .open(envelope, &RowAad::EventCookie(account))
         .map_err(|_| invalid)?;
     let cookie = String::from_utf8(bytes).map_err(|_| invalid)?;
-    EventCookie::new(&cookie).map_err(|_| invalid)?;
+    WebCookie::new(&cookie).map_err(|_| invalid)?;
     Ok(())
 }
 

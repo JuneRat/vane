@@ -466,6 +466,31 @@ pub async fn recent_page(
         .bind(task).bind(before).fetch_all(pool).await.map_err(unavailable)?.into_iter().map(decode).collect()
 }
 
+/// Re-enable only the requests waiting for this task to be enabled.
+pub async fn release_disabled(pool: &PgPool, task: Uuid) -> crate::error::Result<()> {
+    sqlx::query(
+        "UPDATE library_requests SET retry_after=now() WHERE task_id=$1
+        AND status='waiting' AND issue='disabled'",
+    )
+    .bind(task)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// A completed owner need not make its queued siblings wait for a busy retry.
+pub async fn release_busy_organizer(pool: &PgPool, task: Uuid) -> Result<bool, Error> {
+    sqlx::query(
+        "UPDATE library_requests SET retry_after=NOW() WHERE task_id=$1
+        AND source='organizer' AND status='waiting' AND issue='busy'",
+    )
+    .bind(task)
+    .execute(pool)
+    .await
+    .map(|r| r.rows_affected() > 0)
+    .map_err(unavailable)
+}
+
 pub async fn due(pool: &PgPool, limit: usize) -> Result<Vec<Uuid>, Error> {
     if !(1..=32).contains(&limit) {
         return Err(Error::Invalid);
@@ -481,7 +506,16 @@ pub async fn update(
     issue: Option<Issue>,
 ) -> Result<(), Error> {
     let mut tx = pool.begin().await.map_err(unavailable)?;
-    sqlx::query("UPDATE library_requests SET status=$2,issue=$3,retry_after=now()+interval '2 seconds',updated_at=now() WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled')")
+    sqlx::query("UPDATE library_requests q SET status=$2,issue=$3,retry_after=CASE
+        WHEN cancel_requested THEN now()
+        WHEN $3='rate_limited' THEN coalesce((SELECT greatest(now()+interval '2 seconds',s.sync_cooldown_until)
+            FROM sync_tasks t JOIN account_quota_states s ON s.account_id=t.account_id
+            WHERE t.id=q.task_id AND s.sync_cooldown_until>now()),now()+interval '30 seconds')
+        WHEN $3='disabled' THEN now()+interval '60 seconds'
+        WHEN $3='cloud_unavailable' THEN now()+interval '15 seconds'
+        WHEN $2='running' THEN now()+interval '10 seconds'
+        ELSE now()+interval '2 seconds' END,updated_at=now()
+        WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled')")
         .bind(id).bind(wire(state)?).bind(issue.map(wire).transpose()?).execute(&mut *tx).await.map_err(unavailable)?;
     super::library_events::settle_in_tx(&mut tx, id, state)
         .await
@@ -490,15 +524,15 @@ pub async fn update(
         .await
         .map_err(unavailable)?;
     tx.commit().await.map_err(unavailable)?;
-    if let Some(saved) = super::organizer_sync::get(pool, id)
-        .await
-        .map_err(unavailable)?
+    if let Some(issue) = issue
+        && let Some(saved) = super::organizer_sync::get(pool, id)
+            .await
+            .map_err(unavailable)?
         && matches!(
             saved.status,
             vane_organizer::enums::OrganizerSyncStatus::Pending
                 | vane_organizer::enums::OrganizerSyncStatus::Accepted
         )
-        && let Some(issue) = issue
     {
         let code = match issue {
             Issue::Capacity => "background_capacity",
@@ -634,4 +668,18 @@ pub async fn organizer_execution(pool: &PgPool, request: Uuid) -> Result<Option<
         .fetch_optional(pool)
         .await
         .map_err(unavailable)
+}
+/// Advisory only. Recheck eligibility on wake, including after clock changes.
+pub async fn next_delay(
+    pool: &sqlx::PgPool,
+) -> std::result::Result<std::time::Duration, crate::DbError> {
+    let seconds: i64 = sqlx::query_scalar(
+        "SELECT least(60,greatest(0,ceil(extract(epoch FROM (coalesce((
+            SELECT min(retry_after) FROM library_requests
+            WHERE status IN ('waiting','running') OR (status='needs_review' AND cancel_requested)
+        ), now()+interval '60 seconds')-now())))))::bigint",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(std::time::Duration::from_secs(seconds as u64))
 }

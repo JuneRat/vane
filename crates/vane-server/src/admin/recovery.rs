@@ -56,7 +56,9 @@ fn is_safe_during_pause(method: &axum::http::Method, path: &str) -> bool {
         || (*method == Method::DELETE
             && matches!(
                 path,
-                "/api/v1/accounts/115/combined-auth/{session}" | "/api/v1/api-keys/{id}"
+                "/api/v1/accounts/115/combined-auth/{session}"
+                    | "/api/v1/accounts/115/device-code/{session}"
+                    | "/api/v1/api-keys/{id}"
             ))
         || (*method == Method::POST
             && matches!(

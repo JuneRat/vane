@@ -499,8 +499,7 @@ pub async fn run(
         );
         assert!(std::env::var("VANE_CAPACITY_PROFILE_PREPARATION").as_deref() != Ok("1"));
     }
-    // A successful incremental run can postpone the pending media refresh up
-    // to 90 seconds. Preserve the original 30 rounds as a separate gate.
+    // Preserve the historical long window and the separate 30-round gate.
     let rounds = if scheduled { 55 } else { rounds };
     if c.full_window {
         let report = full_window::run(c, path, addresses, &pool, seed_secs, db_bytes, videos).await;
@@ -515,9 +514,12 @@ pub async fn run(
     for n in [2, 4].into_iter().filter(|&n| !scheduled || n == 4) {
         for background in [false, true] {
             let (children, ports) = start(c, path, addresses, n).await;
-            // A completed request atomically creates the current durable refresh
-            // intent. A bare prewarm signal without waiting targets does not.
+            // Change one video timestamp in wide-00034 so a no-op scan
+            // cannot silently remove the media refresh from this workload.
             let refresh_setup = if background {
+                calls
+                    .refresh_revision
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 completed_refresh_request(&client, c, n).await
             } else {
                 Value::Null

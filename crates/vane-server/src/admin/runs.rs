@@ -15,6 +15,7 @@ pub(super) async fn run_cancel(
         vane_db::repos::library_requests::cancel(&state.app.pool, id)
             .await
             .map_err(|_| ApiError::internal("request store unavailable"))?;
+        state.app.wake_library();
         return Ok((
             StatusCode::ACCEPTED,
             Json(serde_json::json!({"status":"cancelling", "run_id":id, "request_id":id})),

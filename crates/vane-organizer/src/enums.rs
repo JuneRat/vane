@@ -27,7 +27,7 @@ vane_core::str_enum! {
 vane_core::str_enum! {
     /// A dispatch is durable before HTTP; uncertain writes are never reset blindly.
     pub enum OrganizerStepStatus {
-        Pending => "PENDING", InFlight => "IN_FLIGHT", Verified => "VERIFIED",
+        Pending => "PENDING", InFlight => "IN_FLIGHT", Received => "RECEIVED", Verified => "VERIFIED",
         Refused => "REFUSED",
     }
 }

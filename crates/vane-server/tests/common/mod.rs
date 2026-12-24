@@ -382,7 +382,6 @@ impl StorageDriver for MockDriver {
             paginated_listing: true,
             download_url_ua_bound: true,
             search_by_sha1: true,
-            pick_code_is_play_key: true,
             flat_recent_listing: true,
             ancestor_chain: true,
         }
@@ -944,7 +943,7 @@ pub async fn bootstrap_app_with_services(
     env: MapEnv,
     open115: Arc<vane_drivers::Open115Driver>,
     storage: Arc<MockDriver>,
-    events: Option<Arc<vane_server::events::EventService>>,
+    events: Option<Arc<vane_drivers::drive115::web::WebClient>>,
     combined_auth: Option<vane_server::combined_auth::Sessions>,
 ) -> Arc<vane_server::App> {
     bootstrap_with_quota_clock(env, open115, storage, events, combined_auth, None).await
@@ -954,7 +953,7 @@ pub async fn bootstrap_with_quota_clock(
     env: MapEnv,
     open115: Arc<vane_drivers::Open115Driver>,
     storage: Arc<MockDriver>,
-    events: Option<Arc<vane_server::events::EventService>>,
+    events: Option<Arc<vane_drivers::drive115::web::WebClient>>,
     combined_auth: Option<vane_server::combined_auth::Sessions>,
     clock: Option<Arc<dyn vane_cloud::quota::Clock>>,
 ) -> Arc<vane_server::App> {
@@ -969,7 +968,7 @@ pub async fn bootstrap_with_quota_clock(
     let deps = vane_server::BootstrapDeps {
         open115,
         storage_overrides: vec![storage as Arc<dyn StorageDriver>],
-        events,
+        web115: events,
         combined_auth,
         browser_sessions: None,
     };

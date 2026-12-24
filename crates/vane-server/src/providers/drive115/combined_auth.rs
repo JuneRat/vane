@@ -18,7 +18,7 @@ use vane_db::{
 };
 use vane_drivers::{
     DriverError, ErrorKind, StorageDriver,
-    open115::events::{EventCookie, EventError},
+    drive115::web::{WebCookie, WebError},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -71,17 +71,17 @@ pub enum Failure {
         "115 App ID 无效、已停用或已过期，也可能是应用未获批或开发者资质失效；请在全局设置中更新 App ID，然后重新生成授权二维码"
     )]
     AppId,
-    #[error("OpenAPI 授权未完成，请重试或选择仅 OpenAPI 授权")]
+    #[error("基础授权未完成，请重试或改为仅授权基础功能")]
     OpenApi,
     #[error("保存授权失败，已暂存凭据，可在会话到期前重试保存")]
     Persistence,
 }
-impl From<EventError> for Failure {
-    fn from(e: EventError) -> Self {
+impl From<WebError> for Failure {
+    fn from(e: WebError) -> Self {
         match e {
-            EventError::Auth | EventError::Cookie => Self::Cookie,
-            EventError::RateLimited => Self::Limited,
-            EventError::AppMisconfigured => Self::AppId,
+            WebError::Auth | WebError::Cookie => Self::Cookie,
+            WebError::RateLimited => Self::Limited,
+            WebError::AppMisconfigured => Self::AppId,
             _ => Self::Upstream,
         }
     }
@@ -122,7 +122,7 @@ struct Session {
     state: State,
     error: Option<Failure>,
     qr: Option<String>,
-    cookie: Option<EventCookie>,
+    cookie: Option<WebCookie>,
     credentials: Option<Credentials>,
     verified: bool,
     new_account: Option<Account>,
@@ -445,7 +445,7 @@ async fn prepare(app: &App, session: &Shared) -> Result<(), Failure> {
         .await
         .map_err(|_| Failure::Account)?
         .ok_or(Failure::Account)?;
-    if row.driver_kind != DriverKind::Open115.as_str() {
+    if !app.provider(&row.driver_kind).capabilities().combined_login {
         return Err(Failure::Account);
     }
     let version = row.token_version;
@@ -467,7 +467,7 @@ async fn prepare(app: &App, session: &Shared) -> Result<(), Failure> {
     Ok(())
 }
 async fn receive_cookie(app: &App, session: &Shared, interval: Duration) -> Result<(), Failure> {
-    let ticket = app.events.client.qr_start().await?;
+    let ticket = app.web115.qr_start().await?;
     {
         let mut s = lock(session);
         s.active()?;
@@ -476,7 +476,7 @@ async fn receive_cookie(app: &App, session: &Shared, interval: Duration) -> Resu
     }
     let mut failures = 0;
     loop {
-        match app.events.client.qr_poll(&ticket).await {
+        match app.web115.qr_poll(&ticket).await {
             Ok(2) => break,
             Ok(1) => {
                 let mut s = lock(session);
@@ -485,7 +485,7 @@ async fn receive_cookie(app: &App, session: &Shared, interval: Duration) -> Resu
             }
             Ok(-1 | -2) => return Err(Failure::Missing),
             Ok(0) => {}
-            Err(EventError::Transport) => {
+            Err(WebError::Transport) => {
                 failures += 1;
                 if failures >= 3 {
                     return Err(Failure::Upstream);
@@ -496,7 +496,7 @@ async fn receive_cookie(app: &App, session: &Shared, interval: Duration) -> Resu
         }
         tokio::time::sleep(interval).await;
     }
-    let cookie = app.events.client.qr_finish(&ticket).await?;
+    let cookie = app.web115.qr_finish(&ticket).await?;
     if lock(session)
         .expected_user
         .as_deref()
@@ -504,7 +504,7 @@ async fn receive_cookie(app: &App, session: &Shared, interval: Duration) -> Resu
     {
         return Err(Failure::Identity);
     }
-    app.events.client.page(&cookie, 0).await?;
+    app.web115.page(&cookie, 0).await?;
     let mut s = lock(session);
     s.active()?;
     s.qr = None;
@@ -529,7 +529,7 @@ async fn authorize(app: &App, session: &Shared) -> Result<(), Failure> {
         Some(c) => c,
         None => {
             let (pkce, code) = app.open115.start_device_auth(app_id).await?;
-            app.events.client.confirm_openapi(&cookie, &code).await?;
+            app.web115.confirm_openapi(&cookie, &code).await?;
             let tokens = app.open115.exchange_device_token(&code, &pkce).await?;
             let now = OffsetDateTime::now_utc();
             let lifetime = i64::try_from(tokens.expires_in)

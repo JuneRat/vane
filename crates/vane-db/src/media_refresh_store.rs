@@ -179,7 +179,14 @@ impl RefreshWorkStore for PgRefreshStore {
             WHERE t.enabled AND s.enabled AND {ADMITTED}
             AND NOT(q.id=ANY($1::uuid[]))
             AND ((q.sending_at<=NOW()-interval '2 minutes') OR (q.sending_generation IS NULL
-                AND q.generation IS DISTINCT FROM q.settled_generation AND GREATEST(q.due_at,q.retry_at)<=NOW()))
+                AND q.generation IS DISTINCT FROM q.settled_generation AND GREATEST(q.due_at,q.retry_at)<=NOW()
+                AND (q.first_pending_at<=NOW()-interval '90 seconds' OR NOT EXISTS (
+                    SELECT 1 FROM organizer_sync_requests current_request
+                    JOIN organizer_sync_requests sibling ON sibling.execution_id=current_request.execution_id
+                    JOIN library_requests pending ON pending.id=sibling.id
+                    WHERE current_request.id=q.generation AND pending.task_id=q.task_id
+                    AND pending.id<>q.generation AND pending.status IN ('waiting','running')
+                    AND (pending.issue IS NULL OR pending.issue='busy')))))
             ORDER BY GREATEST(q.due_at,q.retry_at),q.id LIMIT $2"))
             .bind(excluded).bind(limit.clamp(1,16) as i64).fetch_all(&self.pool).await.map_err(|_| RegistryError)?;
         ids.into_iter().map(RefreshId::new).collect()

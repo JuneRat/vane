@@ -78,3 +78,78 @@ pub struct RunStats {
     /// Selected files that could not be safely repaired (see typed issues).
     pub repair_skipped: u64,
 }
+
+impl RunStats {
+    /// Work failures without per-object attribution cannot certify an in-scope member.
+    pub(crate) fn incomplete_work(&self) -> bool {
+        self.materialization_incomplete
+            || [
+                self.truncated_dirs,
+                self.failed_dirs,
+                self.download_failures,
+                self.fs_errors,
+                self.conflicts_create,
+                self.conflicts_move,
+                self.unsupported_renames,
+                self.skipped_no_play_key,
+                self.unknown_parent_skipped,
+                self.repair_skipped,
+            ]
+            .into_iter()
+            .any(|count| count > 0)
+    }
+
+    /// Only for a completed event run. A fallback parent from a failed position
+    /// lookup proves nothing about the object, even when that parent is outside.
+    pub fn event_issue(
+        &self,
+        directory: &str,
+        known: bool,
+        requires_review: bool,
+    ) -> Option<crate::enums::EventIssue> {
+        use crate::enums::EventIssue;
+        if self.truncated_dirs > 0 {
+            return Some(EventIssue::Bound);
+        }
+        if requires_review {
+            return Some(EventIssue::Review);
+        }
+        if self
+            .event_outside_directories
+            .iter()
+            .any(|id| id == directory)
+        {
+            return known.then_some(EventIssue::Review);
+        }
+        self.incomplete_work().then_some(EventIssue::Review)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enums::EventIssue::{Bound, Review};
+
+    #[test]
+    fn independent_event_results_require_reliable_position_and_scope() {
+        let mut stats = RunStats {
+            event_outside_directories: vec!["20".into()],
+            ..RunStats::default()
+        };
+        assert_eq!(stats.event_issue("20", false, false), None);
+        assert_eq!(stats.event_issue("20", true, false), Some(Review));
+        // A deletion or unknown position may use the same fallback directory.
+        assert_eq!(stats.event_issue("20", false, true), Some(Review));
+        assert_eq!(stats.event_issue("10", false, true), Some(Review));
+        assert_eq!(stats.event_issue("10", true, false), None);
+        stats.materialization_incomplete = true;
+        assert_eq!(stats.event_issue("10", false, false), Some(Review));
+        assert_eq!(stats.event_issue("20", false, false), None);
+        stats.materialization_incomplete = false;
+        stats.failed_dirs = 1;
+        assert_eq!(stats.event_issue("10", true, false), Some(Review));
+        stats.truncated_dirs = 1;
+        assert_eq!(stats.event_issue("20", false, false), Some(Bound));
+        assert_eq!(stats.event_issue("10", true, false), Some(Bound));
+    }
+}

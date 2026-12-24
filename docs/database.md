@@ -40,7 +40,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[嵌入迁
 | media | 媒体实例、任务绑定、持久刷新意向、预热策略/进度与逐视频发现目标 |
 | 管理与播放 | 全局 NAS 取源列表、维护暂停与恢复模式开关（`recovery_admission`，区分 `maintenance` 与 `recovery`）、主密钥校验（`master_key_check`）、配置修订、运行历史、告警和有界观测 |
 
-`organizer_checks` 按规则保存规则更新时间、下次检查时间与可选稳定摘要。Web 写入许可存入 `application_settings.organizer_write`（见[定时检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
+`organizer_checks` 按规则保存规则更新时间、下次定时检查时间与可选稳定摘要。生活事件与账号快照在同一事务更新该行，清除稳定摘要并设置事件检查时间 `event_due`。最近完成检查时间 `checked_at` 用于降低事件健康时的兜底频率。Web 写入许可存入 `application_settings.organizer_write`（见[定时检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
 
 持久行经所属域受检构造还原，非法枚举、ID、状态、版本或配额不能变成默认实体。账号状态归 cloud，入库运行和审批状态归 library，SQL 约束与领域 wire 值由测试核对。
 
@@ -59,7 +59,7 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 - 一请求一逻辑运行，同 UUID、固定目标和配置代次，不同请求不得借用暂停运行。
 - 运行分页将文件暂存、该页的 cloud_dirs 目录观察和检查点放入同一短事务，归属和序号取自运行行。并发遍历提交后才公布内存游标，失败或中断可从上一页重试。固定目录观察的分页同样原子提交。物化和外部 HTTP 在事务外进行。
 - 当前子树检查点保存版本 1、固定路径和目录 ID，旧无身份或无版本检查点不再读取。
-- `organizer_executions.state_json.steps` 沿用逐对象步骤及原索引。一次派发将连续可合并的步骤一起标记为 `IN_FLIGHT`，共同保存受理结果，全部通过核验后一次提交逐对象结果。旧的单项派发仍按单项核对。见[执行与核验](features.md#执行与核验)。
+- `organizer_executions.state_json.steps` 沿用逐对象步骤及原索引。一次派发将连续可合并的步骤一起标记为 `IN_FLIGHT`，普通中间批次收到成功回执后记为 `RECEIVED`，可据此继续按 ID 派发，但不能交接入库。核验边界处保留最后一批的 `IN_FLIGHT` 和回执，统一验证成功后把相应步骤一起置为 `VERIFIED`。旧的单项派发仍按单项核对。见[执行与核验](features.md#执行与核验)。
 - 整理完成事实与持久入库请求同事务，入库结算与媒体刷新意向同事务。效果成功和下游结果分别表达。
 - 凭据 CAS、unknown effects、不可变审计、受管文件强指纹与账号状态校验持续受保护。
 - 恢复开放会清空派生缺失进度并保留观察审计，不允许旧观察直接越过新的宽限。
@@ -73,6 +73,10 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 [2026122303_manual_organizer.sql](../crates/vane-db/migrations/2026122303_manual_organizer.sql) 允许 `organizer_rules.source_dir_id` 和 `source_dir_path` 同时为空，表示手动策略，原有收件箱记录保持不变。手动策略的附加命名定义和默认顺序随 `config_json` 保存，预演配置记录本次实际顺序，空列表省略。预演的 `binding.manual_source_path` 与实际来源 ID 和所选条目共同进入计划摘要，规则摘要仍基于未绑定来源的策略。仅迁移入口可从历史校验匹配且来源双列仍为非空约束的 2026122302 基线执行此升级。
 
 [2026122304_organizer_cleanup.sql](../crates/vane-db/migrations/2026122304_organizer_cleanup.sql) 放开手动策略的清理方式，仍禁止定时和自动执行，不改已有配置。允许从历史完整且手动策略约束仍在的 2026122303 升级。升级后的库需要新版本，回退须恢复升级前备份。只读校验仍要求完整当前历史。
+
+[2026122401_organizer_events.sql](../crates/vane-db/migrations/2026122401_organizer_events.sql) 为整理检查增加两个可空时间字段，沿用已有规则与检查记录。允许从迁移历史完整、手动清理约束有效且尚无这两个字段的 2026122304 升级。
+
+[2026122402_event_review.sql](../crates/vane-db/migrations/2026122402_event_review.sql) 将事件批次的任务唯一索引限定为 `waiting` 和 `running`。从上版升级时检查迁移历史、整理时间字段和原索引。保留待复核记录与队列中的事件，不自动确认、取消或重放异常批次。
 
 2026-12-12 用户明确允许旧 Vane 开发数据不保留。新安装/开发切换使用新空库，更早的 schema 自动升级不受支持，迁移器和只读 verify-restore 必须核对嵌入迁移的版本、成功标记和 checksum。不能修改历史期限或状态制造通过，也不能把不完整当前表解释为空库存。
 

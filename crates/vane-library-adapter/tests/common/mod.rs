@@ -368,7 +368,6 @@ impl StorageDriver for MockDriver {
             paginated_listing: true,
             download_url_ua_bound: true,
             search_by_sha1: true,
-            pick_code_is_play_key: true,
             flat_recent_listing: self
                 .flat_listing_enabled
                 .load(std::sync::atomic::Ordering::SeqCst),

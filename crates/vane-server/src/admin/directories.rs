@@ -92,6 +92,7 @@ pub(super) async fn browse(
     if info.status() != AccountStatus::Active {
         return Err(ApiError::conflict("账号不可用，请检查授权或启用状态"));
     }
+    super::tasks::require_sync(&state.app, info.driver_kind().as_str(), false)?;
     let driver = state
         .app
         .drivers
@@ -99,17 +100,40 @@ pub(super) async fn browse(
         .ok_or_else(upstream)?;
     let driver = driver.as_ref();
     let parent = &parent;
+    if parent.as_str() != "0" && !driver.capabilities().ancestor_chain {
+        return Err(ApiError::bad_request(
+            "driver does not support directory paths",
+        ));
+    }
+    let (page, path) = state
+        .app
+        .upstream
+        .call(
+            &info,
+            Channel::List,
+            QuotaClass::Incremental,
+            Duration::from_secs(3),
+            Duration::from_secs(30),
+            |creds| async move {
+                driver
+                    .list_dir_with_path(&creds, parent, q.offset, q.limit)
+                    .await
+            },
+        )
+        .await
+        .map_err(super::upstream_call_error)?;
+    if page.next_offset.is_some_and(|next| next <= q.offset) || page.entries.len() as u64 > q.limit
+    {
+        return Err(upstream());
+    }
     let chain = if parent.as_str() == "0" {
         vec![PathNode {
             cid: "0".into(),
             name: String::new(),
         }]
+    } else if !path.is_empty() {
+        path
     } else {
-        if !driver.capabilities().ancestor_chain {
-            return Err(ApiError::bad_request(
-                "driver does not support directory paths",
-            ));
-        }
         state
             .app
             .upstream
@@ -126,23 +150,6 @@ pub(super) async fn browse(
     };
     let breadcrumbs = breadcrumbs(chain, parent.as_str())?;
     let current = breadcrumbs.last().ok_or_else(upstream)?;
-    let page = state
-        .app
-        .upstream
-        .call(
-            &info,
-            Channel::List,
-            QuotaClass::Incremental,
-            Duration::from_secs(3),
-            Duration::from_secs(30),
-            |creds| async move { driver.list_dir(&creds, parent, q.offset, q.limit).await },
-        )
-        .await
-        .map_err(super::upstream_call_error)?;
-    if page.next_offset.is_some_and(|next| next <= q.offset) || page.entries.len() as u64 > q.limit
-    {
-        return Err(upstream());
-    }
     let mut files = Vec::new();
     let mut directories = Vec::new();
     let mut seen = HashSet::new();

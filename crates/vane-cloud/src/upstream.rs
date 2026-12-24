@@ -4,11 +4,7 @@
 //! refresh replays and transient retries), owns token error handling, and
 //! persists breaker deadlines from the same governor snapshot.
 
-use std::{
-    future::Future,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use crate::credentials::Credentials;
 use crate::driver::{DriverError, ErrorKind};
@@ -119,74 +115,42 @@ impl UpstreamCalls {
         let domain = domain_of(class);
         let governor = Arc::clone(&self.governor);
         let account = info.id();
-        let permit = Arc::new(Mutex::new(None));
-        let operation = |credentials| {
-            let future = op(credentials);
-            let permit = Arc::clone(&permit);
-            async move {
-                let result = tokio::time::timeout(operation_timeout, future)
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(DriverError::Transport("upstream request timed out".into()))
-                    });
-                if matches!(
-                    &result,
-                    Err(DriverError::Upstream {
-                        kind: ErrorKind::RateLimited,
-                        ..
-                    })
-                ) {
-                    self.governor.on_rate_limited(account, domain);
-                }
-                if result.is_err() {
-                    permit.lock().unwrap_or_else(|e| e.into_inner()).take();
-                }
-                result
-            }
-        };
-        let attempt_permit = Arc::clone(&permit);
-        let admission = move || {
-            let governor = Arc::clone(&governor);
-            let permit = Arc::clone(&attempt_permit);
-            async move {
-                // Release an inconclusive/auth-rejected attempt before waiting
-                // for the next slot, including the sole half-open probe.
-                permit.lock().unwrap_or_else(|e| e.into_inner()).take();
-                let start = tokio::time::Instant::now();
-                let acquired = tokio::time::timeout(
-                    admission_timeout,
-                    governor.acquire_owned(account, channel, class),
+        let attempt = || async {
+            let (mut permit, (credentials, version)) = governor
+                .acquire_checked(
+                    account,
+                    channel,
+                    class,
+                    Some(admission_timeout),
+                    || self.tokens.load_stored(account),
+                    |_| OrchestrationError::AdmissionDenied,
                 )
-                .await;
-                crate::traffic::record_wait(start.elapsed());
-                match acquired {
-                    Ok(Ok(owned)) => {
-                        *permit.lock().unwrap_or_else(|e| e.into_inner()) = Some(owned);
-                        true
-                    }
-                    _ => false,
+                .await?;
+            let result = tokio::time::timeout(operation_timeout, permit.send(op(credentials)))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(DriverError::Transport("upstream request timed out".into()))
+                });
+            match &result {
+                Ok(_) => permit.success(),
+                Err(DriverError::Upstream {
+                    kind: ErrorKind::RateLimited,
+                    ..
+                }) => {
+                    governor.on_rate_limited(account, domain);
                 }
+                _ => {}
             }
+            Ok((version, result))
         };
-        let result = crate::traffic::scope(class, async {
-            if retry_transient {
-                self.tokens
-                    .call_with_admission(account, admission, operation)
-                    .await
-            } else {
-                self.tokens
-                    .call_mutation_with_admission(account, admission, operation)
-                    .await
-            }
-        })
+        let result = crate::traffic::scope(
+            class,
+            self.tokens
+                .retry_attempts(account, retry_transient, attempt),
+        )
         .await;
         match result {
-            Ok(value) => {
-                if let Some(owned) = permit.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    owned.success();
-                }
-                Ok(value)
-            }
+            Ok(value) => Ok(value),
             Err(
                 OrchestrationError::AdmissionDenied
                 | OrchestrationError::Driver(DriverError::AdmissionDenied),

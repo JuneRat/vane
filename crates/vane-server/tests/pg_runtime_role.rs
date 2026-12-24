@@ -289,8 +289,8 @@ async fn check_database(
     let mock = wiremock::MockServer::start().await;
 
     let driver = Arc::new(
-        vane_drivers::open115::Open115Driver::with_bases(
-            vane_drivers::open115::Open115Bases::all(&mock.uri()),
+        vane_drivers::drive115::openapi::Open115Driver::with_bases(
+            vane_drivers::drive115::openapi::Open115Bases::all(&mock.uri()),
             1000,
         )
         .unwrap(),
@@ -299,7 +299,12 @@ async fn check_database(
     let app = bootstrap_app(env, driver, MockDriver::shared()).await;
 
     assert_eq!(app.pool.connect_options().get_username(), "vane_runtime");
-    assert_eq!(app.cfg().resources.params().auth_qps, 0.5);
+    assert!(
+        serde_json::to_value(app.cfg().resources)
+            .unwrap()
+            .get("auth_qps")
+            .is_none()
+    );
     assert_eq!(app.cfg().resources.params().organizer_unfinished, 7);
 
     app.governor

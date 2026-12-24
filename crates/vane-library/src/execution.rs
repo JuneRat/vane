@@ -128,36 +128,15 @@ pub fn completion(
         SyncRunStatus::Cancelled => Completion::Cancelled,
         SyncRunStatus::DeleteFrozen => Completion::Incomplete,
         SyncRunStatus::Completed => {
-            let incomplete = [
-                stats.truncated_dirs,
-                stats.failed_dirs,
-                stats.download_failures,
-                stats.fs_errors,
-                stats.conflicts_create,
-                stats.conflicts_move,
-                stats.unsupported_renames,
-                stats.skipped_no_play_key,
-                stats.unknown_parent_skipped,
-                if request.events().is_some() {
-                    0
-                } else {
-                    stats.cross_root_skipped
-                },
-                stats.repair_skipped,
-            ]
-            .into_iter()
-            .any(|count| count > 0);
-            let event_review = request.events().is_some_and(|batch| {
-                batch.members().iter().any(|m| {
-                    m.requires_review()
-                        || (m.known()
-                            && stats
-                                .event_outside_directories
-                                .iter()
-                                .any(|id| id == m.directory_id()))
-                })
-            });
-            if incomplete || event_review || stats.materialization_incomplete {
+            let incomplete = match request.events() {
+                Some(batch) => batch.members().iter().any(|m| {
+                    stats
+                        .event_issue(m.directory_id(), m.known(), m.requires_review())
+                        .is_some()
+                }),
+                None => stats.cross_root_skipped > 0,
+            };
+            if incomplete || stats.incomplete_work() {
                 Completion::Incomplete
             } else {
                 Completion::Complete

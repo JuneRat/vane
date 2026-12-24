@@ -228,6 +228,12 @@ impl vane_jobs::Handler for Source {
                 .map_or(0, |app| app.cfg().resources.params().prewarm_running),
         )
     }
+    async fn next_delay(&self) -> Result<std::time::Duration, vane_jobs::DispatchError> {
+        let app = self.0.upgrade().ok_or(vane_jobs::DispatchError)?;
+        vane_db::repos::prewarm::next_delay(&app.pool)
+            .await
+            .map_err(|_| vane_jobs::DispatchError)
+    }
     async fn select(
         &self,
         limit: usize,
@@ -272,7 +278,8 @@ pub fn spawn(app: Arc<App>, mut shutdown: watch::Receiver<bool>) -> tokio::task:
             tracing::warn!("prewarm dispatcher unavailable");
             return;
         };
-        let worker = vane_jobs::Worker::spawn(source.clone());
+        let worker =
+            vane_jobs::Worker::spawn_with_signal(source.clone(), app.prewarm_signal.clone());
         let _ = shutdown.changed().await;
         worker.stop();
         worker

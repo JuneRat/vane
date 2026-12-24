@@ -77,6 +77,6 @@ Vane 应优先服务已有 115 媒体库、使用 Emby 或 Jellyfin 的家庭 NA
 
 优先评估第二网盘的对象身份、分页、认证和恢复差异，再决定是否接入。115 分享选集追更需处理去重、失效和未知写入。高级分流可扩展路径、编码、码率、分辨率和请求类型，仍受用户授权限制。整理撤销、版本识别、元数据回传和其他媒体服务单独评估。
 
-保留现行模块边界。[文件 ID](../crates/vane-core/src/ids.rs#L91)限定为 1 至 19 位数字，[分页](../crates/vane-cloud/src/driver.rs#L64)使用数字偏移量，[凭据](../crates/vane-cloud/src/credentials.rs#L33)按 115 双令牌建模。候选存储若使用非数字身份、不透明游标或其他认证方式，需联动检查驱动接口、持久化和断点恢复。这些约束尚不足以证明应整体重构。
+保留现行模块边界。[文件 ID](../crates/vane-core/src/ids.rs#L91)限定为 1 至 19 位数字，[分页](../crates/vane-cloud/src/driver.rs#L74)使用数字偏移量，[凭据](../crates/vane-cloud/src/credentials.rs#L33)按 115 双令牌建模。候选存储若使用非数字身份、不透明游标或其他认证方式，需联动检查驱动接口、持久化和断点恢复。这些约束尚不足以证明应整体重构。
 
 默认部署使用 PostgreSQL 18，同时已兼容已有 PostgreSQL 15+ 实例。通用搜索、联动删除网盘源文件和插件市场暂缓。项目边界见[架构](architecture.md)。

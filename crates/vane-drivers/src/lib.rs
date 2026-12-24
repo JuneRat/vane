@@ -1,5 +1,6 @@
 //! HTTP adapters implementing the shared cloud ports.
-pub mod open115;
-pub use open115::Open115Driver;
+pub mod downloads;
+pub mod drive115;
+pub use drive115::openapi::Open115Driver;
 pub use vane_cloud::driver::*;
 pub use vane_cloud::traffic;

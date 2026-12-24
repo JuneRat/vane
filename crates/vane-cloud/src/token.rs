@@ -50,7 +50,7 @@ pub trait RefreshControl: Send + Sync {
 /// Knobs of the state machine (documented defaults).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrchestratorConfig {
-    /// Cooldown written on a *real* `40140117` (version unchanged).
+    /// Cooldown written on a refresh refusal (HTTP 429 or `40140117`) (version unchanged).
     pub refresh_cooldown: Duration,
     /// Retries for `RefreshFailed` / `Retryable` / transport errors (backoff doubles).
     pub retry_attempts: u32,
@@ -82,7 +82,7 @@ pub enum OrchestrationError {
     /// Upstream failure after the state machine ran its course.
     #[error("cloud provider request failed")]
     Driver(DriverError),
-    /// The refresh channel is cooling down (real `40140117`); retry after `until`.
+    /// The refresh channel is cooling down (refresh refusal); retry after `until`.
     #[error("refresh channel cooling down until {until}")]
     InCooldown {
         /// End of the cooldown.
@@ -332,18 +332,36 @@ impl TokenOrchestrator {
         G: Fn() -> GFut,
         GFut: std::future::Future<Output = bool>,
     {
-        self.ensure_usable(account_id).await?;
-        let (creds, mut version_used) = self.load_stored(account_id).await?;
-        let mut last = match gated_attempt(self, account_id, &admission, &op, creds.clone()).await?
-        {
-            Ok(v) => return Ok(v),
-            Err(e) => e,
-        };
+        self.retry_attempts(account_id, retry_transient, || async {
+            if !admission().await {
+                return Err(OrchestrationError::AdmissionDenied);
+            }
+            let (creds, version) = self.load_stored(account_id).await?;
+            Ok((version, op(creds).await))
+        })
+        .await
+    }
+
+    pub(crate) async fn retry_attempts<T, F, Fut>(
+        &self,
+        account_id: AccountId,
+        retry_transient: bool,
+        run: F,
+    ) -> OrchestratorResult<T>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = OrchestratorResult<(u64, Result<T, DriverError>)>>,
+    {
         // One refresh per call, tracked apart from the transient-retry budget:
         // a `Retryable` blip before the `AuthExpired` must not consume it.
         let mut refreshed = false;
         let mut attempt: u32 = 0;
         loop {
+            let (version_used, result) = run().await?;
+            let last = match result {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
             match &last {
                 DriverError::AdmissionDenied => return Err(OrchestrationError::AdmissionDenied),
                 DriverError::Upstream {
@@ -354,12 +372,7 @@ impl TokenOrchestrator {
                     // and exactly one replay — never a second refresh for the
                     // same token_version.
                     refreshed = true;
-                    let (fresh, v) = self.refresh_locked(account_id, version_used).await?;
-                    version_used = v;
-                    match gated_attempt(self, account_id, &admission, &op, fresh).await? {
-                        Ok(v) => return Ok(v),
-                        Err(e) => last = e,
-                    }
+                    self.refresh_locked(account_id, version_used).await?;
                 }
                 DriverError::Upstream {
                     kind: ErrorKind::RefreshThrottled,
@@ -369,19 +382,6 @@ impl TokenOrchestrator {
                     let latest = self.store.load(account_id).await?;
                     if latest.token_version() != version_used {
                         tracing::info!(account = %account_id, "40140117 with advanced token_version: replaying with the winner's tokens, no cooldown");
-                        version_used = latest.token_version();
-                        match gated_attempt(
-                            self,
-                            account_id,
-                            &admission,
-                            &op,
-                            latest.credentials().clone(),
-                        )
-                        .await?
-                        {
-                            Ok(v) => return Ok(v),
-                            Err(e) => last = e,
-                        }
                         continue;
                     }
                     let until = self.record_refresh_refusal(account_id, OffsetDateTime::now_utc());
@@ -439,12 +439,6 @@ impl TokenOrchestrator {
                     attempt += 1;
                     tokio::time::sleep(self.cfg.retry_backoff.saturating_mul(1 << attempt.min(6)))
                         .await;
-                    let (creds, v) = self.load_stored(account_id).await?;
-                    version_used = v;
-                    match gated_attempt(self, account_id, &admission, &op, creds).await? {
-                        Ok(v) => return Ok(v),
-                        Err(e) => last = e,
-                    }
                 }
             }
         }
@@ -706,7 +700,7 @@ impl TokenOrchestrator {
                 return Err(OrchestrationError::AccountUnavailable(account_id));
             }
             Err(DriverError::Upstream {
-                kind: ErrorKind::RefreshThrottled,
+                kind: ErrorKind::RefreshThrottled | ErrorKind::RateLimited,
                 ..
             }) => {
                 let observed = OffsetDateTime::now_utc();
@@ -888,26 +882,6 @@ impl TokenOrchestrator {
             }
         }
     }
-}
-
-async fn gated_attempt<T, F, Fut, G, GFut>(
-    service: &TokenOrchestrator,
-    account: AccountId,
-    admission: &G,
-    op: &F,
-    credentials: Credentials,
-) -> OrchestratorResult<std::result::Result<T, DriverError>>
-where
-    F: Fn(Credentials) -> Fut,
-    Fut: std::future::Future<Output = std::result::Result<T, DriverError>>,
-    G: Fn() -> GFut,
-    GFut: std::future::Future<Output = bool>,
-{
-    if !admission().await {
-        return Err(OrchestrationError::AdmissionDenied);
-    }
-    service.ensure_usable(account).await?;
-    Ok(op(credentials).await)
 }
 
 fn duration(d: Duration) -> time::Duration {

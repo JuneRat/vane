@@ -26,6 +26,9 @@ pub(crate) struct CloudReader<'a> {
     info: AccountInfo,
 }
 impl<'a> CloudReader<'a> {
+    pub(crate) fn driver_kind(&self) -> vane_core::enums::DriverKind {
+        self.info.driver_kind()
+    }
     pub(crate) async fn new(app: &'a App, account: Uuid) -> Result<Self, vane_cloud::Error> {
         let info = PgAccountDirectory::new(app.pool.clone())
             .info(AccountId::from_uuid(account))
@@ -144,12 +147,12 @@ impl vane_cloud::DirectoryReader for CloudReader<'_> {
 pub(crate) struct Source(pub Weak<App>);
 
 /// Admit a bounded, fair rotation pass; the ordinary library worker fulfills it.
-pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
+pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<bool, Error> {
     if !vane_db::repos::recovery::allowed(&app.pool)
         .await
         .map_err(db)?
     {
-        return Ok(());
+        return Ok(false);
     }
     let tasks = vane_db::repos::library_observations::rotation_tasks_except(
         &app.pool,
@@ -158,6 +161,7 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
     )
     .await
     .map_err(db)?;
+    let active = !tasks.is_empty();
     for task in tasks {
         let (binding, enabled) = repo::binding(&app.pool, task, revision(app)).await?;
         if !enabled || app.organizing.contains(binding.account_id) {
@@ -197,7 +201,7 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
             if app.organizing.contains(binding.account_id) {
                 break;
             }
-            vane_db::repos::library_observations::enqueue(
+            if vane_db::repos::library_observations::enqueue(
                 &app.pool,
                 target,
                 if event_hint {
@@ -206,19 +210,29 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
                     Origin::Scheduled
                 },
             )
-            .await?;
+            .await?
+            .is_some()
+            {
+                app.wake_library();
+            }
             break;
         }
     }
-    Ok(())
+    Ok(active)
 }
 
 #[cfg(feature = "test-hooks")]
 pub async fn rotate_for_test(app: &Arc<App>, limit: usize) -> Result<(), Error> {
-    rotate(app, limit).await
+    rotate(app, limit).await.map(|_| ())
 }
 #[async_trait::async_trait]
 impl vane_jobs::WorkSource for Source {
+    async fn next_delay(&self) -> Result<std::time::Duration, vane_jobs::DispatchError> {
+        let app = self.0.upgrade().ok_or(vane_jobs::DispatchError)?;
+        vane_db::repos::library_requests::next_delay(&app.pool)
+            .await
+            .map_err(|_| vane_jobs::DispatchError)
+    }
     async fn tick(&self, limit: usize) -> Result<(), vane_jobs::DispatchError> {
         let Some(app) = self.0.upgrade() else {
             return Ok(());
@@ -307,7 +321,9 @@ impl Materializer for Executor<'_> {
             return Err(VerificationError::Wait(Issue::Busy));
         }
         if request.origin() == Origin::Organizer {
-            return crate::organizer_sync::verify(self.0, request).await;
+            // Organizer verification must precede run creation but follow
+            // capacity and task admission. See reserve below.
+            return Ok(());
         }
         let target = request.target();
         let reader = CloudReader::new(self.0, target.binding.account_id)
@@ -367,14 +383,22 @@ impl workflow::RunExecutor for Executor<'_> {
     async fn reserve(
         &self,
         request: &Request,
-    ) -> Result<workflow::Admission<Self::Reservation>, Issue> {
+    ) -> Result<workflow::Admission<Self::Reservation>, VerificationError> {
         // A baseline may have started during remote verification.
         if self.defer(request) {
-            return Err(Issue::Busy);
+            return Err(VerificationError::Wait(Issue::Busy));
         }
         let start_delay = (request.origin() == Origin::Cron)
             .then(|| crate::scheduler::deterministic_stagger(request.target().binding.task_id));
-        match self.0.engine.try_reserve_library_request(request).await {
+        let verify = async {
+            if request.origin() == Origin::Organizer {
+                return crate::organizer_sync::verify(self.0, request)
+                    .await
+                    .map(Some);
+            }
+            Ok(None)
+        };
+        match self.0.engine.reserve_checked(request, verify).await {
             Ok(PathRequestAdmission::Reserved(run)) => {
                 Ok(workflow::Admission::Reserved(LaunchedRun {
                     run,
@@ -382,7 +406,8 @@ impl workflow::RunExecutor for Executor<'_> {
                 }))
             }
             Ok(PathRequestAdmission::Settled(_)) => Ok(workflow::Admission::Settled),
-            Err(error) => Err(match error {
+            Err(AdapterError::Verification(error)) => Err(error),
+            Err(error) => Err(VerificationError::Wait(match error {
                 AdapterError::Capacity(vane_jobs::capacity::AdmissionError::Closed) => {
                     Issue::Stopping
                 }
@@ -391,7 +416,7 @@ impl workflow::RunExecutor for Executor<'_> {
                 AdapterError::CoolingDown(_) => Issue::RateLimited,
                 AdapterError::TaskDisabled(_) => Issue::Disabled,
                 _ => Issue::CloudUnavailable,
-            }),
+            })),
         }
     }
     async fn bind(&self, request: &Request) -> Result<(), Error> {
@@ -432,6 +457,14 @@ impl workflow::RunExecutor for Executor<'_> {
                         });
                     }
                     let _ = dispatch(&app, id).await;
+                    app.refresh_signal.notify_one();
+                    app.prewarm_signal.notify_one();
+                    if repo::release_busy_organizer(&app.pool, task_id)
+                        .await
+                        .unwrap_or(false)
+                    {
+                        app.wake_library();
+                    }
                 }
             },
         )

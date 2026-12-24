@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use vane_drivers::downloads::CloudDownloads;
 
 #[tokio::test]
 async fn offline_quota_uses_bearer_only_and_decodes_packages_without_precision_loss() {

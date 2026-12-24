@@ -67,6 +67,7 @@ impl ListenerManager {
                 tracing::info!(port, "dedicated media listener stopped");
             }
         }
+        self.listeners.retain(|_, l| !l.handle.is_finished());
         for port in desired {
             if self.listeners.contains_key(&port) {
                 continue;
@@ -112,15 +113,6 @@ impl ListenerManager {
             self.listeners.insert(port, Listener { stop, handle });
             tracing::info!(port, "dedicated media listener bound");
         }
-        let ended: Vec<_> = self
-            .listeners
-            .iter()
-            .filter(|(_, l)| l.handle.is_finished())
-            .map(|(p, _)| *p)
-            .collect();
-        for port in ended {
-            self.listeners.remove(&port);
-        }
     }
     pub fn spawn(mut self, mut shutdown: watch::Receiver<bool>) -> JoinHandle<()> {
         let mut changed = self.proxy.subscribe_routes();
@@ -133,7 +125,10 @@ impl ListenerManager {
                 tokio::select! {
                     _=shutdown.changed()=>break,
                     _=changed.changed()=>{},
-                    _=tokio::time::sleep(Duration::from_secs(5))=>{},
+                    // Route changes wake us directly. Retry failed binds promptly,
+                    // but an empty listener set needs no periodic inspection.
+                    _=tokio::time::sleep(Duration::from_secs(5)),
+                        if !self.listeners.is_empty() || !self.failed.is_empty() => {},
                 }
             }
             let deadline = tokio::time::Instant::now() + Duration::from_secs(5);

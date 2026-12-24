@@ -148,6 +148,13 @@ async fn listing_wait_reloads_shared_credentials_and_rejects_disabled_accounts()
             let result = run.await.unwrap();
             if disabled {
                 assert!(matches!(result, RunOutcome::Aborted(_)), "{result:?}");
+                assert!(
+                    fx.app
+                        .governor
+                        .try_acquire(account, Channel::List, QuotaClass::Incremental)
+                        .is_ok(),
+                    "a disabled account did not spend the next slot"
+                );
                 assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
             } else {
                 assert!(matches!(result, RunOutcome::Completed(_)), "{result:?}");

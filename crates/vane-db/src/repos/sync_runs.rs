@@ -667,6 +667,35 @@ pub async fn finish_cancelled(pool: &PgPool, run: SyncRunId) -> Result<()> {
     Ok(())
 }
 
+// Only suppress a proven no-op. Older/partial counters and recovery work
+// still get a refresh so missing evidence never hides an actual change.
+fn requires_refresh(stats: &Value) -> bool {
+    if stats.get("resumed") == Some(&Value::Bool(true)) {
+        return true;
+    }
+    [
+        "failed_dirs",
+        "truncated_dirs",
+        "created",
+        "adopted",
+        "moved",
+        "updated",
+        "rewritten",
+        "intents_converged",
+        "unfrozen",
+        "deleted",
+        "empty_dirs_removed",
+        "fs_errors",
+        "download_failures",
+    ]
+    .iter()
+    .any(|key| stats.get(key).and_then(Value::as_u64) != Some(0))
+        || stats
+            .get("materialization_incomplete")
+            .and_then(Value::as_bool)
+            != Some(false)
+}
+
 /// Final status, staging cleanup and watermark commit together. Row locking
 /// orders completion against an operator stop: accepted stops always win.
 pub async fn finish(
@@ -716,7 +745,8 @@ pub async fn finish(
     if matches!(
         status,
         SyncRunStatus::Completed | SyncRunStatus::DeleteFrozen
-    ) {
+    ) && (status == SyncRunStatus::DeleteFrozen || requires_refresh(stats))
+    {
         super::media_refresh::enqueue_on(&mut tx, TaskId::from_uuid(task), run.as_uuid()).await?;
     }
     tx.commit().await?;
