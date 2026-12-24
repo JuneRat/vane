@@ -1,4 +1,8 @@
-import { useRef } from "react";
+import { driverOf } from "../../lib/drivers";
+import { useRef, useState } from "react";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
+import { suggestedNasHost, type Nas } from "../settings/NasSettings";
+import { probeOutput } from "../../components/domain/OutputRow";
 import { OutputPicker } from "./OutputPicker";
 import { BindingFields } from "./MediaBindings";
 import {
@@ -7,7 +11,7 @@ import {
   Field,
   Switch,
 } from "../../components/ui/FormControls";
-import type { Task, Account, Server, Binding } from "../../api";
+import type { Task, Account, Server, Binding, DiagnosticCheck } from "../../api";
 import { DirectoryPicker } from "../../components/domain/DirectoryBrowser";
 import { Schedule } from "../../components/domain/SchedulePicker";
 import {
@@ -32,7 +36,7 @@ import { ArrowLeft, Check, Lock } from "lucide-react";
 type Props = {
   call: Call;
   act: Action;
-  onCreated?: (task: Task, bindingFailed: boolean) => void;
+  onCreated?: (task: Task, bindingFailed: boolean, check?: DiagnosticCheck) => void;
 };
 
 type TaskDraft = Pick<
@@ -53,6 +57,7 @@ function taskDraft(task: Task | undefined, accounts: Account[]): TaskDraft {
     account_id:
       task?.account_id ??
       accounts.find((a) => a.id === parseRoute().query.get("account_id"))?.id ??
+      accounts.find(a => a.status === "ACTIVE")?.id ??
       accounts[0]?.id ??
       "",
     remote_root_id: task?.remote_root_id ?? "0",
@@ -100,22 +105,31 @@ function TaskCreateForm({
   servers: Server[];
   call: Call;
   act: Action;
-  onCreated?: (task: Task, bindingFailed: boolean) => void;
+  onCreated?: (task: Task, bindingFailed: boolean, check?: DiagnosticCheck) => void;
 }) {
   const draft = useDraftForm(taskDraft(undefined, accounts));
   const v = draft.value;
+  const { incremental } = driverOf(accounts.find(a => a.id === v.account_id)).capabilities;
   const named = useRef(false);
   const media = useDraftForm({
-    bindings: servers.length === 1 && servers[0].enabled
-      ? [{ media_server_id: servers[0].id, library_id: null }] as Binding[]
-      : [],
+    bindings: [] as Binding[],
+    checkOutput: true,
     prewarmAutoNew: true,
     prewarmScheduled: false,
   });
   const { bindings, prewarmAutoNew, prewarmScheduled } = media.value;
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
 
+  const nas = usePollingQuery<Nas>(call, "/api/v1/settings/nas");
+  const [savedNas, setSavedNas] = useState<Nas>();
+  const current = savedNas ?? nas.data;
+  const firstAddress = current && !current.host && !current.ip && !current.managed_videos;
+  const address = useDraftForm({
+    ip: suggestedNasHost(),
+    port: String(current?.resolver_port ?? 10032),
+  });
   const valid =
+    !!current && !nas.error &&
     v.name.trim().length > 0 &&
     v.account_id.length > 0 &&
     v.remote_root_id.trim().length > 0 &&
@@ -133,11 +147,19 @@ function TaskCreateForm({
         local_root,
         ...settings
       } = v;
+      if (firstAddress && address.value.ip.trim()) {
+        const saved = await call<Nas>("/api/v1/settings/nas", "PUT", {
+          ip: address.value.ip.trim(), resolver_port: Number(address.value.port),
+          version: current.version,
+        });
+        setSavedNas(saved);
+        address.reset(address.value);
+      }
       const saved = await call<Task>(`${base}/sync-tasks`, "POST", {
         ...settings,
         ...taskSettingsValues(v),
         name: v.name.trim(),
-        incremental_cron_expr: v.incremental_cron_expr || null,
+        incremental_cron_expr: incremental ? v.incremental_cron_expr || null : null,
         account_id,
         remote_root_id,
         remote_root_path,
@@ -154,10 +176,19 @@ function TaskCreateForm({
           warnings.push("媒体库绑定未保存，请重新选择并保存绑定");
         }
       }
+      let check: DiagnosticCheck | undefined;
+      if (media.value.checkOutput) {
+        try {
+          check = await probeOutput(call, saved);
+        } catch {
+          warnings.push("目录自检未完成，请重新自检");
+        }
+      }
       draft.reset(taskDraft(saved, accounts));
       media.reset(media.value);
-      onCreated?.(saved, bindingFailed);
-      if (warnings.length) return `任务已创建，但${warnings.join("；")}`;
+      address.reset(address.value);
+      onCreated?.(saved, bindingFailed, check);
+      if (warnings.length) return `同步目录已创建，但${warnings.join("；")}`;
     }, "同步目录已创建，现在可选择目录执行首次扫描");
   }
 
@@ -185,7 +216,8 @@ function TaskCreateForm({
         </div>
 
       </div>
-      <form className="space-y-4" onSubmit={(e) => void submit(e)}>
+      <form onSubmit={(e) => void submit(e)}>
+        <fieldset disabled={busy} className="min-w-0 space-y-4">
         <Card title="同步目录">
           <FieldGrid>
             <DirectoryPicker
@@ -227,11 +259,30 @@ function TaskCreateForm({
             </Field>
           </FieldGrid>
           <OutputPicker call={call} onSelect={local_root => draft.set({...v,local_root})}/>
+          <Switch label="创建后自检输出目录" checked={media.value.checkOutput}
+            description="在已保存的目录内创建临时样本，验证写入、替换和清理。不会启动扫描。"
+            onChange={checkOutput => media.set({...media.value, checkOutput})} />
           {v.remote_root_id === "0" && (
             <p className="mt-3 text-xs text-warn">当前选择整个网盘。只同步部分内容时，请先浏览目录。</p>
           )}
         </Card>
 
+        {nas.error ? <p role="alert" className="text-sm text-warn">无法读取 NAS 地址。{nas.error}
+          <Button type="button" variant="ghost" onClick={() => void nas.reload()}>重试</Button></p>
+        : !current ? <p role="status">正在读取 NAS 地址…</p>
+        : firstAddress ? <Card title="NAS 地址" description="创建时先保存全局地址，写入今后的 STRM 文件。请确认 Emby 或 Jellyfin 可以访问。">
+          <FieldGrid>
+            <Field><span>NAS IP 或内网主机名</span>
+              <Input value={address.value.ip} placeholder="192.168.1.10 或 vane"
+                onChange={e => address.set({...address.value, ip:e.target.value})} />
+            </Field>
+            <Field><span>STRM 解析端口</span>
+              <Input required disabled={!address.value.ip.trim()} type="number" min={1} max={65535} value={address.value.port}
+                onChange={e => address.set({...address.value, port:e.target.value})} />
+            </Field>
+          </FieldGrid>
+          <p className="text-xs text-muted wrap-anywhere">主机名留空则沿用当前地址 {current.base}。默认仅允许本机回环。跨容器或设备取源时，请在「系统设置 → NAS 地址」添加媒体服务器的直连 IP。</p>
+        </Card> : <p className="text-xs text-muted wrap-anywhere">STRM 解析地址 {current.base} · <a href="#/settings/nas">管理地址与取源权限</a></p>}
         <Card title="输出内容" description="只下载网盘已有的附属文件，不刮削或改写原文件。可在自定义过滤中逐项调整。">
           <MetadataPreset value={v.sync_options} onChange={options => draft.set({
             ...v, sync_options: {...v.sync_options, ...options},
@@ -249,17 +300,17 @@ function TaskCreateForm({
           <div className="space-y-4">
             <details className="space-y-3" onInvalidCapture={(e) => { e.currentTarget.open = true; }}>
               <summary className="cursor-pointer text-sm font-medium text-ink">
-                同步计划 · {v.enabled ? "创建后启用" : "创建后停用"}，{v.incremental_cron_expr ? "已定时" : "未定时"}
+                同步计划 · {v.enabled ? "创建后启用" : "创建后停用"}，{incremental && v.incremental_cron_expr ? "已定时" : "未定时"}
               </summary>
               <div className="grid grid-cols-1 gap-4 border-t border-line pt-4 md:grid-cols-2">
-                <Schedule
+                {incremental && <Schedule
                   name="inc_cron"
                   label="定时增量同步（可选）"
                   value={v.incremental_cron_expr || ""}
                   onChange={(incremental_cron_expr) =>
                     draft.set({ ...v, incremental_cron_expr })
                   }
-                />
+                />}
                 <div className="rounded-xl border border-line bg-subtle/25 p-3.5">
                   <Switch
                     checked={v.enabled}
@@ -308,6 +359,7 @@ function TaskCreateForm({
             创建同步目录
           </Button>
         </div>
+        </fieldset>
       </form>
     </div>
   );
@@ -327,6 +379,7 @@ function TaskEditForm({
   const initial = taskDraft(task, accounts);
   const draft = useDraftForm(initial);
   const v = draft.value;
+  const { incremental } = driverOf(accounts.find(a => a.id === v.account_id)).capabilities;
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   const multiOutput = task.summary?.multi_output || !!task.source_task_id;
   const canMove = !multiOutput && task.has_records === false;
@@ -349,7 +402,7 @@ function TaskEditForm({
               ...settings,
               ...taskSettingsValues(v),
               name: v.name.trim(),
-              incremental_cron_expr: v.incremental_cron_expr || null,
+              incremental_cron_expr: incremental || account_id === task.account_id ? v.incremental_cron_expr || null : null,
               ...(canMove
                 ? {
                     account_id,
@@ -423,7 +476,7 @@ function TaskEditForm({
             </FieldGrid>
 
             <div className="border-t border-line pt-4">
-              {task.source_task_id ? <p className="text-sm text-muted">定时增量同步由来源同步目录统一安排。</p> : <div className="max-w-md">
+              {task.source_task_id ? <p className="text-sm text-muted">定时增量同步由来源同步目录统一安排。</p> : incremental && <div className="max-w-md">
                 <Schedule
                   name="inc_cron"
                   label="定时增量同步"

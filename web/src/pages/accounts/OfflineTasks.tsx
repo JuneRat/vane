@@ -47,8 +47,8 @@ export function OfflineTasks({
   account: Account;
   syncTasks?: Task[];
 }) {
-  const { call, seconds } = useConsole();
-  const driver = driverOf(account.driver_kind);
+  const { call, seconds, idlePaused } = useConsole();
+  const driver = driverOf(account);
   const path = `/api/v1/accounts/${account.id}/offline-tasks`;
   const [auto, setAuto] = useState(true);
   const [filter, setFilter] = useState("全部");
@@ -83,8 +83,8 @@ export function OfflineTasks({
   const destinations = inboxes.data?.rules.filter(rule =>
     !rule.manual && rule.account_id === account.id && rule.enabled !== false && !rule.retired_at
   );
-  const polling = active && auto && !!seconds;
-  const feed = useDownloadFeed(account, call, polling && !busy);
+  const feed = useDownloadFeed(account, call, active && auto && !busy && (!!seconds || idlePaused), idlePaused);
+  const polling = active && auto && (!!seconds || (idlePaused && feed.downloading));
   const query = feed.list;
   const snapshot = query.data;
   const loaded = snapshot?.tasks ?? [];
@@ -278,11 +278,11 @@ export function OfflineTasks({
       </Card>
       <Card
         flush
-        title="115 云下载任务"
+        title={driver.shortName + " 云下载任务"}
         description={
           snapshot?.updated_at
             ? `共 ${snapshot.count ?? loaded.length} 项 · 更新于 ${date(snapshot.updated_at)}（删除仅清记录，保留网盘源文件）`
-            : "添加磁力或 ed2k 链接到 115 云下载，删除记录不删除网盘源文件"
+            : "添加磁力或 ed2k 链接到网盘，删除记录不删除网盘源文件"
         }
         actions={
           <>
@@ -390,7 +390,7 @@ export function OfflineTasks({
           <EmptyState
             icon={DownloadCloud}
             title="账号不可用"
-            description="请先恢复该 115 账号的 OpenAPI 授权后再管理云下载任务。"
+            description="请先恢复该账号的授权后再管理云下载任务。"
           />
         ) : query.loading && !snapshot ? (
           <p className="px-4 py-8 text-center text-xs text-muted">

@@ -1,7 +1,6 @@
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { useEffect, useState } from "react";
 import { useConsole } from "../../lib/console";
-import { navigate, useRoute } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
@@ -10,7 +9,7 @@ import { Field, Input, Textarea } from "../../components/ui/FormControls";
 import { Button } from "../../components/ui/Button";
 import { Progress } from "../../components/ui/Progress";
 
-type Nas = { resolver_sources?: string[]; resolver_port?: number; managed_videos?: number; ip: string | null; host?: string | null; base: string; version: string | null };
+export type Nas = { resolver_sources?: string[]; resolver_port?: number; managed_videos?: number; ip: string | null; host?: string | null; base: string; version: string | null };
 type TaskMigration = {
   task_id: string;
   task_name: string;
@@ -66,9 +65,14 @@ const endpoint = "/api/v1/settings/nas";
 const migrationJobsEndpoint = "/api/v1/settings/nas/strm-migration/jobs";
 const migrationLatestEndpoint = "/api/v1/settings/nas/strm-migration/jobs/latest";
 
+export function suggestedNasHost() {
+  const host = window.location.hostname;
+  return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)\d/.test(host) &&
+    /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host : "";
+}
+
 export function NasSettings() {
   const { call } = useConsole();
-  const fromSetup = useRoute().query.get("from") === "setup";
   const { data, error, reload } = usePollingQuery<Nas>(call, endpoint);
   const { act, busy } = useAsyncAction(reload);
   const [draft, setDraft] = useState<{ ip: string; port: string; sources: string; version: string | null } | null>(null);
@@ -87,9 +91,7 @@ export function NasSettings() {
     }
   }, [latestQuery.data]);
 
-  const host = window.location.hostname;
-  const suggestion = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)\d/.test(host) &&
-    /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host : "";
+  const suggestion = suggestedNasHost();
   const currentSavedHost = data?.host ?? data?.ip ?? null;
   const ip = draft?.ip ?? currentSavedHost ?? suggestion;
   const savedPort = data?.resolver_port ?? 10032;
@@ -122,7 +124,6 @@ export function NasSettings() {
           await call(endpoint, "PUT", { ip: ip.trim(), resolver_port: Number(port), resolver_sources: entries, version: data.version, ...(count ? {confirmed_videos:count} : {}) });
           setDraft(null);
           setJob(null);
-          if (fromSetup) navigate("overview");
         }, "NAS 地址已保存");
       }}>
         <div className="space-y-2">

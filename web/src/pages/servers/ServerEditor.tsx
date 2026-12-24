@@ -10,7 +10,7 @@ import {
 import { useState, type ReactNode } from "react";
 import type { Server, Library } from "../../api";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
-import { navigate } from "../../lib/router";
+import { href, navigate } from "../../lib/router";
 import { portValue } from "../../lib/forms";
 import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { base, type Action, type Call } from "../../api";
@@ -19,11 +19,12 @@ import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
-import { Button } from "../../components/ui/Button";
+import { toast } from "../../components/ui/Toast";
+import { Button, ButtonLink } from "../../components/ui/Button";
 import { StickySaveBar } from "../../components/ui/StickySaveBar";
 import { ArrowLeft, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 
-type Props = { peers: Server[]; setup?: boolean; call: Call; act: Action; onCreated?: (server: Server) => void };
+type Props = { peers: Server[]; call: Call; act: Action; onCreated?: (server: Server) => void };
 
 const newServer: Server = {
   id: "",
@@ -39,7 +40,6 @@ const newServer: Server = {
 export function ServerEditor({
   server,
   peers,
-  setup,
   call,
   act: after,
   onCreated,
@@ -54,7 +54,7 @@ export function ServerEditor({
     path_prefix_map: s.path_prefix_map,
     enabled: s.enabled,
   });
-  const nas = usePollingQuery<{ip:string|null;proxy_port:number}>(call, "/api/v1/settings/nas");
+  const nas = usePollingQuery<{resolver_sources?:string[];proxy_port:number}>(call, "/api/v1/settings/nas");
   const initial = fields(server || newServer);
   const draft = useDraftForm(initial),
     v = draft.value;
@@ -147,6 +147,7 @@ export function ServerEditor({
         )}
       </div>
 
+      {server?.enabled && <PlaybackEntry server={server} peers={peers} sources={nas.data?.resolver_sources} />}
       {libraries.length > 0 && (
         <Card title="已发现的媒体库" description="在「同步目录 → 输出与绑定」中选择这个实例和对应的媒体库">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -171,10 +172,6 @@ export function ServerEditor({
           void act(async () => {
             const listenPort = portValue(v.listen_port) ?? defaultPort ?? null;
             if (!v.route_host.trim() && !listenPort) throw new Error("请填写访问域名或监听端口");
-            if (setup && !server) {
-              if (!nas.data) throw new Error("请先检查 NAS 地址设置");
-              await call("/api/v1/media-servers/test","POST",{server_kind:v.server_kind,upstream_url:v.upstream_url,api_key:secret});
-            }
             const saved = await call<Server>(
               endpoint,
               server ? "PATCH" : "POST",
@@ -431,4 +428,25 @@ export function ServerEditor({
       )}
     </div>
   );
+}
+
+function PlaybackEntry({ server, peers, sources }: { server: Server; peers: Server[]; sources?: string[] }) {
+  const host = server.route_host || window.location.hostname;
+  const shadowed = !server.route_host && peers.some(s => s.enabled && s.route_host === host);
+  const port = server.listen_port;
+  const url = !shadowed && port ? `http://${host}:${port}` : null;
+  const task = server.bound_tasks?.[0];
+  return <Card title="客户端播放地址" description="在手机或电视上添加此服务器。使用反向代理或修改过端口映射时，请改用实际对外地址。">
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      {url ? <>
+        <code className="select-all wrap-anywhere">{url}</code>
+        <Button size="sm" variant="secondary" type="button" onClick={async () => {
+          try { await navigator.clipboard.writeText(url); toast("已复制播放入口"); }
+          catch { toast("请选中地址手动复制。", true); }
+        }}>复制播放入口</Button>
+      </> : <span className="text-muted">{shadowed ? "当前域名已指向其他服务器，请核对播放域名。" : "请使用反向代理对外提供的域名和端口。"}</span>}
+      {task && <ButtonLink size="sm" variant="ghost" href={href("settings/diagnostics", {task_id:task,media_server_id:server.id})}>检查播放连接</ButtonLink>}
+    </div>
+    {sources?.length === 0 && <p className="mt-2 text-xs text-warn">内部取源仅允许本机回环。跨容器或跨设备访问时，请在<a href={href("settings/nas")}>NAS 地址</a>中允许媒体服务器的直连 IP。</p>}
+  </Card>;
 }

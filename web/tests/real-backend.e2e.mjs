@@ -171,9 +171,14 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
       200,
     );
     assert.ok(login.data.csrf_token, "real session provides CSRF metadata");
-    await page.getByRole("heading", { name: "近期同步运行", exact: true }).waitFor();
+    await page.getByText("创建第一个同步目录").waitFor();
+    const catalog = (await browserApi(page, "/api/v1/drivers")).data;
+    const connected = (await browserApi(page, "/api/v1/accounts")).data.find(a => a.id === fixture.account_id);
+    const driver = catalog.find(d => d.driver_kind === connected.driver_kind);
+    assert.equal(driver.capabilities.sync, true);
+    assert.deepEqual(connected.capabilities, driver.capabilities);
 
-    await page.getByLabel("初始化向导").getByRole("link", { name: "新建同步目录" }).click();
+    await page.getByRole("link", { name: "新建同步目录" }).click();
     await page.getByLabel("同步目录名称", { exact: true }).fill("浏览器贯通电影");
     await page.getByLabel("账号", { exact: true }).selectOption(fixture.account_id);
     await page.getByRole("button", { name: "浏览目录", exact: true }).click();
@@ -183,7 +188,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill(fixture.media_root);
     assert.equal(await page.getByLabel("同步目录名称", { exact: true }).inputValue(), "浏览器贯通电影");
     assert.equal(await page.getByLabel("同步内容", {exact:true}).inputValue(), "subtitles");
-    assert.equal(await page.getByRole("switch", {name:new RegExp(fixture.server_name)}).count(), 0);
+    assert.equal(await page.getByRole("switch", {name:new RegExp(fixture.server_name)}).isChecked(), false);
     await page.locator("summary").filter({ hasText: "自定义过滤" }).click();
     await page.getByRole("button", { name: "创建同步目录", exact: true }).waitFor();
     assert.deepEqual((await browserApi(page, "/api/v1/sync-tasks")).data, [], "opening filter options must not submit the task");
@@ -221,13 +226,11 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal(created.data.sync_options.download_subtitles,true);
     assert.deepEqual((await browserApi(page,"/api/v1/sync-tasks/"+taskId+"/servers")).data,[]);
     await go(page, `tasks/${taskId}/sync`);
-    await page.getByRole("button", { name: "选用任务根目录" }).click();
-    assert.equal(await page.getByLabel("相对目录路径", { exact: true }).inputValue(), "/");
     const started = await submitted(
       page,
       "POST",
       `/api/v1/sync-tasks/${taskId}/run`,
-      page.getByRole("button", { name: "扫描所选目录" }),
+      page.getByRole("button", { name: "立即扫描整个目录" }),
       202,
     );
     assert.equal(started.request.postDataJSON().mode, "FULL");

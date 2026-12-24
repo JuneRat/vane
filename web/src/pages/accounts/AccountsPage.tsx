@@ -7,7 +7,7 @@ import { resolveRoute } from "../../lib/navigation";
 import { expiry, expiryTone } from "../../lib/format";
 import { accountStatuses, accountTones } from "../../lib/labels";
 import {
-  driverOf,
+  driverOf, eventLogin, open115,
   supportsOfflineDownload,
 } from "../../lib/drivers";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -17,11 +17,11 @@ import { CombinedAuthFlow } from "../../components/domain/CombinedAuthFlow";
 import { EventAuthorization } from "../../components/domain/EventSync";
 import { QuotaMeter } from "../../components/domain/QuotaMeter";
 import { Modal } from "../../components/ui/Modal";
-import { Tabs, SegmentedControl } from "../../components/ui/Tabs";
+import { Tabs } from "../../components/ui/Tabs";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
 import { EmptyState } from "../../components/ui/EmptyState";
-import type { Account, Task } from "../../api";
+import type { Account, Task, RegisteredDriver } from "../../api";
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -47,17 +47,34 @@ export function AccountsPage() {
     );
   const { act } = usePageAction(query.reload);
   const add = !accountId && route.query.get("add");
-  const destination = add === "setup" ? "overview" : add === "task" ? "tasks/new"
+  const destination = add === "overview" ? "overview" : add === "task" ? "tasks/new"
     : add === "downloads" || add === "organizer" ? `storage/${add}` : null;
-  const guided = !!destination;
   const [modal, setModal] = useState(false);
-  const [authMode, setAuthMode] = useState("combined"),
+  const [includeEvents, setIncludeEvents] = useState(true),
+    [authName, setAuthName] = useState(""),
+    [authActive, setAuthActive] = useState(false),
     [authSaving, setAuthSaving] = useState(false);
 
   const list = Array.isArray(query.data) ? query.data : [];
   const account =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
-  const activeDriver = driverOf(account?.driver_kind);
+  const catalog = usePollingQuery<RegisteredDriver[]>(call, accountId ? null : "/api/v1/drivers");
+  const activeDriver = driverOf(accountId ? account : catalog.data?.find(d => d.driver_kind === open115.id));
+  const canLogin = activeDriver.capabilities.deviceLogin;
+
+  const canCombine = activeDriver.capabilities.combinedLogin && activeDriver.capabilities.events;
+  const combined = canCombine && includeEvents;
+  function openAuthorization() {
+    setIncludeEvents(!account || !!account.events?.enabled);
+    setAuthName(account?.name ?? "");
+    setModal(true);
+  }
+  function resetAuthorization() {
+    setIncludeEvents(true);
+    setAuthName("");
+    setAuthActive(false);
+  }
+
   const section =
     resolved.accountSection === "auth" || resolved.accountSection === "settings"
       ? resolved.accountSection
@@ -66,7 +83,7 @@ export function AccountsPage() {
   const closeModal = () => {
     if (!authSaving) {
       setModal(false);
-      setAuthMode("combined");
+      resetAuthorization();
       if (destination) navigate(destination);
     }
   };
@@ -74,7 +91,7 @@ export function AccountsPage() {
   const completeAuthorization = () => {
     setAuthSaving(false);
     setModal(false);
-    setAuthMode("combined");
+    resetAuthorization();
     if (destination) navigate(destination);
     else void query.reload();
   };
@@ -120,15 +137,9 @@ export function AccountsPage() {
                     </Badge>
                   </div>
                   <p className={`text-xs ${expiryTone(account.refresh_token_expires_at)}`}>
-                    OpenAPI 授权 {expiry(account.refresh_token_expires_at)}
+                    网盘授权 {expiry(account.refresh_token_expires_at)}
                     {activeDriver.capabilities.events
-                      ? ` · 事件同步${
-                          account.events?.enabled
-                            ? "运行中"
-                            : account.events?.configured
-                              ? "已暂停"
-                              : "未授权"
-                        }`
+                      ? ` · 事件同步${eventLogin(account.events).label}`
                       : ""}
                   </p>
                 </div>
@@ -144,10 +155,10 @@ export function AccountsPage() {
                     前往云下载
                   </ButtonLink>
                 )}
-                <Button size="sm" onClick={() => setModal(true)}>
+                {canLogin && section !== "auth" && <Button size="sm" onClick={openAuthorization}>
                   <QrCode size={13} />
                   扫码更新登录
-                </Button>
+                </Button>}
               </div>
             </div>
 
@@ -178,7 +189,7 @@ export function AccountsPage() {
                   <Card
                     title="关联同步目录"
                     flush
-                    actions={
+                    actions={activeDriver.capabilities.sync &&
                       <ButtonLink
                         size="sm"
                         href={href("tasks/new", { account_id: account.id })}
@@ -229,8 +240,8 @@ export function AccountsPage() {
             ) : section === "auth" ? (
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                 <Card
-                  title={`${activeDriver.name} 登录凭据`}
-                  description={`接入方式：${activeDriver.authLabel}；承担目录扫描、增量同步与 302 播放取链`}
+                  title="基础授权"
+                  description={canLogin ? `接入方式：${activeDriver.authLabel}` : "当前驱动未提供扫码登录。"}
                 >
                   <div className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-subtle/40 px-3.5 py-2.5 text-xs">
@@ -240,10 +251,10 @@ export function AccountsPage() {
                         {expiry(account.refresh_token_expires_at)}
                       </span>
                     </div>
-                    <Button onClick={() => setModal(true)}>
+                    {canLogin && <Button onClick={openAuthorization}>
                       <QrCode size={14} />
-                      扫码更新登录（推荐双凭据）
-                    </Button>
+                      扫码更新登录
+                    </Button>}
                   </div>
                 </Card>
                 {activeDriver.capabilities.events && (
@@ -267,22 +278,24 @@ export function AccountsPage() {
         <Card
           title="已连接的网盘账号"
           description="登录后，可用同一网盘账号同步、整理和下载文件。"
-          actions={list.length > 0 &&
-            <Button size="sm" onClick={() => setModal(true)}>
+          actions={canLogin && list.length > 0 &&
+            <Button size="sm" onClick={openAuthorization}>
               <Plus size={14} />
               添加网盘账号
             </Button>
           }
         >
+          {catalog.error && <p role="alert">无法读取驱动列表，请刷新重试。</p>}
+          {catalog.data && !canLogin && <p role="status">暂无可用的扫码登录驱动。</p>}
           {!query.data ? (
             <p className="text-sm text-muted">{query.error ? "请刷新重试" : "正在读取网盘账号…"}</p>
           ) : list.length === 0 ? (
             <EmptyState
               icon={Cloud}
               title="尚未接入任何网盘账号"
-              description="添加 115 账号时，可在弹窗内填写 App ID，再扫码授权。"
-              action={
-                <Button onClick={() => setModal(true)}>
+              description={canLogin ? "添加 115 账号时，可在弹窗内填写 App ID，再扫码授权。" : undefined}
+              action={canLogin &&
+                <Button onClick={openAuthorization}>
                   <Plus size={14} />
                   添加网盘账号
                 </Button>
@@ -291,7 +304,8 @@ export function AccountsPage() {
           ) : (
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               {list.map((a) => {
-                const drv = driverOf(a.driver_kind);
+                const drv = driverOf(a);
+                const eventStatus = eventLogin(a.events);
                 const expiresIn = Date.parse(a.refresh_token_expires_at) - Date.now();
                 const limited = Object.values(a.quota_state.window_snapshot?.breakers || {})
                   .some((b) => ["open", "half_open"].includes(b.state.toLowerCase()));
@@ -333,22 +347,8 @@ export function AccountsPage() {
                         )}
                         {limited && <Badge tone="warn">部分请求受限</Badge>}
                         {drv.capabilities.events && (
-                          <Badge
-                            tone={
-                              !a.events?.configured
-                                ? "neutral"
-                                : a.events.enabled
-                                  ? "good"
-                                  : "warn"
-                            }
-                            dot
-                          >
-                            事件监听
-                            {a.events?.configured
-                              ? a.events.enabled
-                                ? "已启用"
-                                : "已暂停"
-                              : "未授权"}
+                          <Badge tone={eventStatus.tone} dot>
+                            事件同步{eventStatus.label}
                           </Badge>
                         )}
                         {a.events?.coverage_gap && (
@@ -386,31 +386,38 @@ export function AccountsPage() {
         </Card>
       )}
 
-      {(modal || guided) && (
+      {canLogin && (modal || destination) && (
         <Modal
           title={account ? `更新登录 · ${account.name}` : "添加网盘账号"}
           description={
             account
               ? `当前驱动：${activeDriver.name}（${activeDriver.authLabel}）`
-              : "使用 115 手机客户端扫码。若此 UID 已添加，请在原账号详情中选择「扫码更新登录」。"
+              : "请用 115 手机客户端扫码。已添加的账号请在详情页更新登录。"
           }
           size="md"
           onClose={closeModal}
         >
           <div className="space-y-4">
-            <SegmentedControl
-              label="登录方式"
-              value={authMode}
-              onChange={(v) => {
-                if (!authSaving) setAuthMode(v);
-              }}
-              items={[
-                ["combined", "一次扫码（含事件）"],
-                ["openapi", "仅 OpenAPI"],
-              ]}
-            />
-            {authMode === "combined" ? (
+            {canCombine && (
+              <label className="flex items-start gap-2 text-sm text-ink">
+                <input type="checkbox" className="mt-1" checked={combined}
+                  disabled={authSaving || authActive}
+                  onChange={e => setIncludeEvents(e.target.checked)} />
+                <span>{account ? "同时更新并开启事件同步" : "开启事件同步（推荐）"}
+                  <span className="block text-xs text-muted">
+                    {combined ? "自动发现网盘文件变化，一次扫码即可完成两项授权。"
+                      : account ? "仅更新基础授权，保留现有事件同步设置。"
+                      : "可正常播放、手动扫描和定时增量同步，稍后也能单独开启事件同步。"}
+                  </span>
+                </span>
+              </label>
+            )}
+            {combined ? (
               <CombinedAuthFlow
+                name={authName}
+                onNameChange={setAuthName}
+                onActiveChange={setAuthActive}
+                onBasic={() => setIncludeEvents(false)}
                 account={account}
                 call={call}
                 act={act}
@@ -420,6 +427,9 @@ export function AccountsPage() {
               />
             ) : (
               <QrAuthFlow
+                name={authName}
+                onNameChange={setAuthName}
+                onActiveChange={setAuthActive}
                 account={account}
                 call={call}
                 act={act}

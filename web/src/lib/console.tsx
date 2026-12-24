@@ -8,6 +8,7 @@ export const ConsoleContext = createContext<{
   updateSession: (session: BrowserSession) => void;
   signal: AbortSignal;
   seconds: number;
+  idlePaused: boolean;
   overview?: Overview;
   refresh: () => Promise<unknown>;
 } | null>(null);

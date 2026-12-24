@@ -68,7 +68,49 @@ function applyTheme(theme: Theme) {
 
 applyTheme(savedTheme());
 
-const pollSteps = [10, 30, 60, 0] as const;
+const pollSteps = [null, 10, 30, 60, 0] as const;
+function autoRefresh(overview?: Overview) {
+  const counts = overview?.counts;
+  return Number(counts?.active_runs) > 0 || Number(counts?.events_pending) > 0 ? 10 : 30;
+}
+
+function useConsoleIdle() {
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    let timer: number | undefined;
+    let deadline = 0;
+    const check = () => {
+      const remaining = deadline - performance.now();
+      if (remaining > 0) {
+        timer = window.setTimeout(check, remaining);
+        return;
+      }
+      timer = undefined;
+      setIdle(true);
+    };
+    const activity = () => {
+      if (document.visibilityState !== "visible") {
+        window.clearTimeout(timer);
+        timer = undefined;
+        return;
+      }
+      // Pointer movement only advances the deadline, without restarting a timer per pixel.
+      deadline = performance.now() + 120_000;
+      if (timer !== undefined) return;
+      setIdle(false);
+      timer = window.setTimeout(check, 120_000);
+    };
+    const events = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "visibilitychange"];
+    for (const event of events)
+      document.addEventListener(event, activity, { capture: true, passive: true });
+    activity();
+    return () => {
+      window.clearTimeout(timer);
+      for (const event of events) document.removeEventListener(event, activity, true);
+    };
+  }, []);
+  return idle;
+}
 
 function Console({
   session,
@@ -84,7 +126,7 @@ function Console({
   const route = useRoute();
   const resolved = resolveRoute(route);
   const destination = currentDestination(resolved);
-  const [seconds, setSeconds] = useState<number>(10);
+  const [poll, setPoll] = useState<(typeof pollSteps)[number]>(null);
   const [theme, setTheme] = useState<Theme>(savedTheme);
   const [drawer, setDrawer] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -102,7 +144,13 @@ function Console({
     [session, controller, unauthorized],
   );
 
-  const query = usePollingQuery<Overview>(call, "/api/v1/overview", seconds);
+  const idle = useConsoleIdle();
+  const query = usePollingQuery<Overview>(call, "/api/v1/overview", overview => {
+    if (idle && Number(overview?.counts?.active_runs ?? 0) === 0) return 0;
+    return poll ?? autoRefresh(overview);
+  });
+  const seconds = query.seconds;
+  const idlePaused = !seconds && poll !== 0;
   const quickTasks = usePollingQuery<Task[]>(
     call,
     cmdOpen ? "/api/v1/sync-tasks" : null,
@@ -222,7 +270,7 @@ function Console({
       });
     }
     for (const a of quickAccounts.data || []) {
-      const drv = driverOf(a.driver_kind);
+      const drv = driverOf(a);
       out.push({
         id: `account-${a.id}`,
         group: "网盘账号",
@@ -246,15 +294,15 @@ function Console({
       updateSession,
       signal: controller.signal,
       seconds,
+      idlePaused,
       overview: query.data,
       refresh: query.reload,
     }),
-    [call, session, updateSession, controller, seconds, query.data, query.reload],
+    [call, session, updateSession, controller, seconds, idlePaused, query.data, query.reload],
   );
 
   const cyclePolling = () => {
-    const idx = pollSteps.indexOf(seconds as (typeof pollSteps)[number]);
-    setSeconds(pollSteps[(idx + 1) % pollSteps.length]);
+    setPoll(pollSteps[(pollSteps.indexOf(poll) + 1) % pollSteps.length]);
   };
 
   return (
@@ -484,7 +532,7 @@ function Console({
                   aria-hidden="true"
                 />
                 <span className="font-mono tabular-nums">
-                  {seconds > 0 ? `${seconds}s` : "已暂停"}
+                  {idlePaused ? "空闲暂停" : poll === null ? `自动 ${seconds}s` : seconds > 0 ? `${seconds}s` : "已暂停"}
                 </span>
               </button>
               <Button
@@ -512,8 +560,8 @@ function Console({
             <div
               className="min-w-0"
               key={
-                resolved.nav === "settings"
-                  ? "settings"
+                resolved.nav === "settings" || resolved.nav === "tasks"
+                  ? resolved.nav
                   : `${resolved.nav}:${resolved.sub}:${resolved.itemId || ""}`
               }
             >

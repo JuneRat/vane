@@ -1,3 +1,4 @@
+import { supportsSync } from "../lib/drivers";
 import { playbackAdvice, reasons, stages } from "../lib/playbackAdvice";
 import { RecoveryAdmission } from "../components/domain/RecoveryAdmission";
 import { Badge } from "../components/ui/Badge";
@@ -19,9 +20,8 @@ import { Runs } from "../components/domain/RunDetailPanel";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { Card } from "../components/ui/Card";
 import { date, type PlaybackFailurePage } from "../api";
-import type { Account, Overview, Task, Server as MediaServer } from "../api";
-import type { Open115Settings } from "../components/domain/Open115AppIdInline";
-import { InitializationChecklist } from "../components/domain/InitializationChecklist";
+import type { Account, Overview, Task } from "../api";
+import { EmptyState } from "../components/ui/EmptyState";
 
 const attentionKinds = [
   ["organizer_needs_review", "organizer_needs_review", "查看核验记录"],
@@ -113,27 +113,13 @@ function Attention({ overview }: { overview: Overview }) {
 
 export function OverviewPage() {
   const { overview, call, seconds } = useConsole();
-  const accounts = usePollingQuery<Account[]>(
-      call,
-      "/api/v1/accounts",
-      seconds,
-    ),
-    tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks", seconds),
-    nas = usePollingQuery<{ip:string|null; base:string; resolver_sources?:string[]; proxy_port:number}>(call, "/api/v1/settings/nas"),
-    settings = usePollingQuery<Open115Settings>(
-      call,
-      "/api/v1/settings/115",
-    ),
-    servers = usePollingQuery<MediaServer[]>(
-      call,
-      "/api/v1/media-servers",
-    );
-  const { act } = usePageAction(accounts.reload);
-
+  const tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks", seconds);
+  const accounts = usePollingQuery<Account[]>(call, tasks.data?.length === 0 ? "/api/v1/accounts" : null, seconds);
+  const { act } = usePageAction(tasks.reload);
   if (!overview)
     return <p className="py-6 text-xs text-muted">正在加载首页…</p>;
 
-  const hasTasks = overview.counts.tasks_total !== "0";
+  const hasTasks = (tasks.data?.length ?? Number(overview.counts.tasks_total)) > 0;
   const held = overview.recovery?.held;
   const hasAborted = overview.recent_runs.some(run => run.status === "ABORTED_ERROR");
   const running = overview.counts.active_runs;
@@ -144,13 +130,20 @@ export function OverviewPage() {
       {overview.recovery?.held && (
         <RecoveryAdmission mode={overview.recovery.mode} />
       )}
-      {!held && <InitializationChecklist
-        accounts={accounts.data}
-        servers={servers.data}
-        nas={nas.data} settings={settings.data}
-        tasks={tasks.data}
-        error={nas.error || settings.error || accounts.error || tasks.error}
-      />}
+      {!held && !hasTasks && !tasks.error && (
+        accounts.error ? <p role="alert">无法读取网盘账号，请刷新重试。{accounts.error}</p>
+        : !accounts.data ? <p role="status">正在读取网盘账号…</p>
+        : <div className="rounded-xl border border-line bg-surface">
+          {!accounts.data.length ? <EmptyState icon={CloudDownload} title="连接你的 115 网盘"
+            description="连接后即可同步影片、管理网盘文件和使用云下载。"
+            action={<ButtonLink variant="primary" href={href("storage/sources", {add:"overview"})}>添加网盘账号</ButtonLink>} />
+          : accounts.data.some(a => a.status === "ACTIVE" && supportsSync(a)) ? <EmptyState icon={FolderSync} title="创建第一个同步目录"
+            description="选择网盘目录，生成 Emby 和 Jellyfin 可读取的 STRM 文件。"
+            action={<ButtonLink variant="primary" href={href("tasks/new")}>新建同步目录</ButtonLink>} />
+          : <EmptyState title="暂无可用的网盘账号" description="请选择支持同步的驱动，并确认账号已启用且授权有效。"
+            action={<ButtonLink variant="primary" href={href("storage/sources")}>管理网盘账号</ButtonLink>} />}
+        </div>
+      )}
 
       {hasTasks && !held && (
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -177,7 +170,7 @@ export function OverviewPage() {
           {hasTasks && !held && <RecentVideos />}
         </div>
 
-        <Card
+        {(hasTasks || tasks.error || overview.recent_runs.length > 0) && <Card
           title="近期同步运行"
           flush
           actions={
@@ -206,7 +199,7 @@ export function OverviewPage() {
             act={act}
             pollSeconds={seconds ? 2 : 0}
           />
-        </Card>
+        </Card>}
       </div>
     </div>
   );

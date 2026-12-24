@@ -4,7 +4,7 @@ import type { Call } from "../api";
 export function usePollingQuery<T>(
   call: Call,
   path: string | null,
-  seconds = 0,
+  interval: number | ((data: T | undefined) => number) = 0,
   revision?: string | number,
   stopWhen?: (value: T) => boolean,
 ) {
@@ -54,18 +54,33 @@ export function usePollingQuery<T>(
     };
   }, [reload]);
   const data = snapshot?.identity === identity ? snapshot.data : undefined;
+  const seconds = typeof interval === "function" ? interval(data) : interval;
   const stopped = data !== undefined && !!stopWhen?.(data);
+  const pausedQuery = useRef<typeof reload | null>(null);
   useEffect(() => {
+    const resumed = pausedQuery.current === reload;
+    pausedQuery.current = !seconds && path && !stopped ? reload : null;
     if (!seconds || !path || stopped) return;
     const refresh = () => {
       if (document.visibilityState === "visible" && !inflight.current)
         void reload();
     };
-    const timer = setInterval(refresh, seconds * 1000);
-    document.addEventListener("visibilitychange", refresh);
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearInterval(timer);
+      if (document.visibilityState === "visible")
+        timer = window.setInterval(refresh, seconds * 1000);
+    };
+    const visibility = () => {
+      schedule();
+      refresh();
+    };
+    schedule();
+    if (resumed) refresh();
+    document.addEventListener("visibilitychange", visibility);
     return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", visibility);
     };
   }, [reload, seconds, path, stopped]);
   const invalidate = useCallback(() => {
@@ -75,6 +90,7 @@ export function usePollingQuery<T>(
     setLoadingPath(null);
   }, []);
   return {
+    seconds,
     data,
     at: snapshot?.identity === identity ? snapshot.at : null,
     error: failure?.identity === identity ? failure.message : "",

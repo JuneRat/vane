@@ -1,6 +1,7 @@
 import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
-import { DRIVERS } from "../../lib/drivers";
+import type { RegisteredDriver } from "../../api";
+import { driverOf, open115 } from "../../lib/drivers";
 import { href } from "../../lib/router";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
@@ -13,12 +14,17 @@ import { ArrowUpRight } from "lucide-react";
 
 export function DriversSettings() {
   const { call, seconds } = useConsole();
+  const catalog = usePollingQuery<RegisteredDriver[]>(call, "/api/v1/drivers");
+  const registered = catalog.data?.find(d => d.driver_kind === open115.id);
+  const driver115 = driverOf(registered);
   const app115 = usePollingQuery<Open115Settings>(
     call,
-    "/api/v1/settings/115",
+    driver115.capabilities.deviceLogin ? "/api/v1/settings/115" : null,
     seconds,
   );
-  const driver115 = DRIVERS[0];
+  if (catalog.error) return <p role="alert">无法读取驱动列表，请刷新重试。</p>;
+  if (!catalog.data) return <p role="status">正在读取存储驱动…</p>;
+  if (!driver115.capabilities.deviceLogin) return <p>暂无可配置的扫码登录驱动。</p>;
   const configured = !!app115.data?.app_id;
 
   return (
@@ -69,7 +75,7 @@ export function DriversSettings() {
                     </Badge>
                   </div>
                   <p className="mt-1 text-xs leading-relaxed text-muted">
-                    {driver115.summary}
+                    {open115.summary}
                   </p>
                 </div>
               </div>
@@ -77,7 +83,7 @@ export function DriversSettings() {
 
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               <Badge tone="neutral">接入方式：{driver115.authLabel}</Badge>
-              <Badge tone="neutral">能力：目录同步 · 302 直链</Badge>
+              {driver115.capabilities.sync && <Badge tone="neutral">能力：目录同步 · 302 直链</Badge>}
               {driver115.capabilities.events && (
                 <Badge tone="info">实时事件监听</Badge>
               )}

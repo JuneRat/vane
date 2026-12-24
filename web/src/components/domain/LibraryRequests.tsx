@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Call, LibraryRequest, Run } from "../../api";
 import { retryLibraryRequest } from "../../api/libraryRetry";
+import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { href, navigate, useRoute } from "../../lib/router";
@@ -42,12 +43,14 @@ export function LibraryRequests(props: Props) {
   return <RequestList key={props.taskId} {...props} />;
 }
 function RequestList({ taskId, call, seconds, revision }: Props) {
+  const { idlePaused } = useConsole();
   const route = useRoute();
   const selected = route.query.get("request_id");
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const cursor = cursors[cursors.length - 1];
   const endpoint = `/api/v1/sync-tasks/${taskId}/library-requests`;
-  const query = usePollingQuery<{ items: LibraryRequest[]; next_cursor: string | null }>(call, `${endpoint}?newest_first=true${cursor ? `&after=${cursor}` : ""}`, cursor ? 0 : seconds);
+  const query = usePollingQuery<{ items: LibraryRequest[]; next_cursor: string | null }>(call, `${endpoint}?newest_first=true${cursor ? `&after=${cursor}` : ""}`, data =>
+    cursor ? 0 : seconds || (idlePaused && data?.items.some(item => item.state === "running") ? 10 : 0));
   const { reload } = query;
   useEffect(() => { if (revision) void reload(); }, [revision, reload]);
   return <>
@@ -78,7 +81,11 @@ function RequestList({ taskId, call, seconds, revision }: Props) {
 }
 
 function RequestDetail({ endpoint, call, seconds, onChanged }: { endpoint: string; call: Call; seconds: number; onChanged: () => Promise<unknown> }) {
-  const query = usePollingQuery<{ request: LibraryRequest; run: Run | null; retry_of?: string | null; organizer_execution_id?: string | null }>(call, endpoint, seconds, undefined, value => terminal(value.request));
+  const { idlePaused } = useConsole();
+  const query = usePollingQuery<{ request: LibraryRequest; run: Run | null; retry_of?: string | null; organizer_execution_id?: string | null }>(
+    call, endpoint, data => seconds || (idlePaused && (data?.request.state === "running" || data?.request.state === "waiting") ? 2 : 0),
+    undefined, value => terminal(value.request),
+  );
   const { act, busy } = useAsyncAction(async () => { await query.reload(); await onChanged(); });
   const request = query.data?.request;
   const blocked = busy || !!query.error || query.loading;

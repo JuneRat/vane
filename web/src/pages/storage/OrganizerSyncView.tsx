@@ -44,9 +44,11 @@ function Reminder({ page }: { page: OrganizerSyncPage }) {
 
 export function OrganizerSyncView({ id, call, completed }: { id: string; call: Call; completed: boolean }) {
   const [after, setAfter] = useState(-1);
-  const { seconds } = useConsole();
+  const { seconds, idlePaused } = useConsole();
   const sync = usePollingQuery<OrganizerSyncPage>(
-    call, `/api/v1/organizer/executions/${id}/sync?after_step=${after}&limit=50`, seconds ? 3 : 0, undefined,
+    call, `/api/v1/organizer/executions/${id}/sync?after_step=${after}&limit=50`,
+    page => seconds || (idlePaused && (page?.notification?.active || page?.items.some(item =>
+      item.status === "PENDING" || item.library_request?.state === "running" || item.library_request?.state === "waiting"))) ? 3 : 0, undefined,
     page => completed && !page.notification?.active && page.items.every(item =>
       item.library_request ? ["failed", "succeeded", "cancelled"].includes(item.library_request.state)
         : ["SKIPPED", "NO_MATCH"].includes(item.status)),

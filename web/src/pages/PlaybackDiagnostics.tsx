@@ -57,11 +57,13 @@ function download(rows: Trace[]) {
 }
 
 export function PlaybackDiagnostics({servers}: {servers?: Server[]}) {
-  const {call} = useConsole();
+  const {call, seconds} = useConsole();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
-  const query = usePollingQuery<Snapshot>(call, path, 5);
+  const query = usePollingQuery<Snapshot>(call, path, snapshot =>
+    seconds && snapshot?.remaining_secs ? 5 : seconds,
+  );
   const data = query.data;
   const active = !!data?.remaining_secs;
   const rows = data?.rows ?? [];

@@ -60,12 +60,12 @@ export function OfflineQuota({ query, refresh, active, interval }: {
 
   return (
     <section
-      aria-label="115 云下载配额"
+      aria-label="云下载配额"
       className="space-y-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-xs font-semibold text-ink">115 云下载配额</h3>
+          <h3 className="text-xs font-semibold text-ink">云下载配额</h3>
           <p className="text-[11px] text-muted">
             {query.data?.updated_at
               ? `更新于 ${date(query.data.updated_at)}`

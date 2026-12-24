@@ -28,7 +28,7 @@ function watchDownloads(call: Call, base: string, publish: (state: Feed) => void
     if (pending.size >= 1024) pending.delete(pending.values().next().value!);
     pending.add(hash);
   }
-  let state = empty(), enabled = false, disposed = false;
+  let state = empty(), enabled = false, idle = false, disposed = false;
   let timer: number | undefined;
   let listAt = 0, quotaAt = 0, refreshAt = Infinity;
   let list: AbortController | undefined, quota: AbortController | undefined;
@@ -41,6 +41,7 @@ function watchDownloads(call: Call, base: string, publish: (state: Feed) => void
     window.clearTimeout(timer);
     if (!visible()) return;
     const fast = state.downloading;
+    if (idle && !fast) return;
     const listDelay = fast && !state.list.error && !state.list.data?.error ? 30_000 : 5 * minute;
     const listDue = list || (!enabled && listAt) ? Infinity : listAt + listDelay;
     const quotaDeadline = Number.isFinite(refreshAt) ? refreshAt : quotaAt + (fast ? 5 : 10) * minute;
@@ -135,7 +136,13 @@ function watchDownloads(call: Call, base: string, publish: (state: Feed) => void
   window.addEventListener("vane:refresh", refresh);
   document.addEventListener("visibilitychange", visibility);
   return {
-    enable(auto: boolean) { enabled = auto; schedule(); },
+    enable(auto: boolean, paused: boolean) {
+      const resume = idle && !paused && !state.downloading && auto;
+      enabled = auto;
+      idle = paused;
+      if (resume) void readList();
+      schedule();
+    },
     reload(page = currentPage) {
       if (!visible()) {
         currentPage = page;
@@ -161,7 +168,7 @@ function watchDownloads(call: Call, base: string, publish: (state: Feed) => void
   };
 }
 
-export function useDownloadFeed(account: Account, call: Call, auto: boolean) {
+export function useDownloadFeed(account: Account, call: Call, auto: boolean, idle: boolean) {
   const watcher = useRef<ReturnType<typeof watchDownloads> | null>(null);
   const [state, setState] = useState(empty);
   const active = account.status === "ACTIVE";
@@ -176,7 +183,7 @@ export function useDownloadFeed(account: Account, call: Call, auto: boolean) {
       watcher.current = null;
     };
   }, [active, account.id, call, version]);
-  useEffect(() => { watcher.current?.enable(auto); }, [active, account.id, call, version, auto]);
+  useEffect(() => { watcher.current?.enable(auto, idle); }, [active, account.id, call, version, auto, idle]);
   return {
     ...state,
     reload: (page?: number) => watcher.current?.reload(page),

@@ -1,3 +1,4 @@
+import { eventLogin } from "../../lib/drivers";
 import { submitManual } from "../../api/manual";
 import { DataList } from "../ui/DataList";
 import { Input, Field, HelpTip } from "../ui/FormControls";
@@ -26,12 +27,6 @@ import {
 import { CheckCheck, FolderSearch, Play, RotateCcw } from "lucide-react";
 
 function EventTelemetry({ metrics }: { metrics?: EventMetrics }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!metrics?.oldest_pending_at) return;
-    const timer = setInterval(() => tick((n) => n + 1), 15000);
-    return () => clearInterval(timer);
-  }, [metrics?.oldest_pending_at]);
   if (!metrics) return null;
   const seconds = metrics.oldest_pending_at
     ? Math.max(
@@ -85,29 +80,19 @@ export function EventAuthorization({
   act: Action;
 }) {
   const status = account.events;
+  const { label, tone, expired } = eventLogin(status);
   const endpoint = base + "/accounts/" + account.id + "/events";
   return (
     <Card
       title={
         <span className="inline-flex items-center gap-2">
           事件同步授权
-          <Badge
-            tone={
-              !status?.configured
-                ? "neutral"
-                : status.enabled
-                  ? "good"
-                  : "warn"
-            }
-            dot
-          >
-            {status?.configured ? (status.enabled ? "已启用" : "已暂停") : "未授权"}
-          </Badge>
+          <Badge tone={tone} dot>{label}</Badge>
         </span>
       }
       description={`最近完整采集：${date(status?.last_success_at ?? null)}`}
       actions={
-        status?.configured ? (
+        status?.configured && !expired ? (
           <Button
             variant="secondary"
             size="sm"
@@ -168,11 +153,13 @@ export function EventAuthorization({
 }
 
 export function TaskEventScan({
+  events,
   task,
   call,
   act,
   revision,
 }: {
+  events: boolean;
   task: Task;
   call: Call;
   act: Action;
@@ -188,7 +175,7 @@ export function TaskEventScan({
         directory={directory}
         setDirectory={setDirectory}
       />
-      <EventJobs
+      {events && <EventJobs
         task={task}
         call={call}
         act={act}
@@ -199,7 +186,7 @@ export function TaskEventScan({
           input?.scrollIntoView({ behavior: "smooth", block: "center" });
           input?.focus();
         }}
-      />
+      />}
     </div>
   );
 }
@@ -220,6 +207,26 @@ export function ScopedScan({
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   const [open, setOpen] = useState(false);
 
+  const firstScan = !task.has_records && !task.summary?.active_run;
+  async function scan(target: string) {
+    if (
+      busy ||
+      !target ||
+      (!task.enabled &&
+        !(await confirmAction(
+          "任务已停用，仍要手动扫描一次？定时调度保持停用。",
+        )))
+    )
+      return;
+    void act(async () => {
+      const r = await submitManual(call, task.id, {
+        mode: "FULL", directory: target,
+        ...(!task.enabled ? { force: true } : {}),
+      });
+      navigate(`tasks/${task.id}/sync`, { request_id: r.request_id });
+    }, "指定目录扫描已受理");
+  }
+
   return (
     <Card
       title={
@@ -228,30 +235,15 @@ export function ScopedScan({
           <HelpTip text="递归扫描选中目录，新增、更新与安全物化文件；当前不推进缺失计数或自动删除。首次入库建议先选一个测试子目录，/ 代表整个任务根目录。" />
         </span>
       }
-      description={!task.has_records && !task.summary?.active_run
+      description={firstScan
         ? "首次入库建议先扫描一个子目录。输入 / 可扫描整个任务目录。"
         : undefined}
     >
       <form
         className="flex flex-wrap items-end gap-2.5 sm:flex-nowrap"
-        onSubmit={async (e) => {
+        onSubmit={e => {
           e.preventDefault();
-          if (
-            busy ||
-            !directory ||
-            (!task.enabled &&
-              !(await confirmAction(
-                "任务已停用，仍要手动扫描一次？定时调度保持停用。",
-              )))
-          )
-            return;
-          void act(async () => {
-            const r = await submitManual(call, task.id, {
-              mode: "FULL", directory,
-              ...(!task.enabled ? { force: true } : {}),
-            });
-            navigate(`tasks/${task.id}/sync`, { request_id: r.request_id });
-          }, "指定目录扫描已受理");
+          void scan(directory);
         }}
       >
         <Field className="w-full flex-1">
@@ -273,13 +265,15 @@ export function ScopedScan({
           <FolderSearch size={14} />
           选择目录
         </Button>
-        {!directory && <Button type="button" variant="secondary" onClick={() => setDirectory("/")}>
+        {!firstScan && !directory && <Button type="button" variant="secondary" onClick={() => setDirectory("/")}>
           选用任务根目录
         </Button>}
-        <Button disabled={busy || !directory} loading={busy}>
+        {firstScan && !directory ?
+          <Button type="button" onClick={() => void scan("/")} disabled={busy} loading={busy}>立即扫描整个目录</Button>
+        : <Button disabled={busy || !directory} loading={busy}>
           <Play size={14} />
           扫描所选目录
-        </Button>
+        </Button>}
       </form>
 
       {open && (

@@ -80,7 +80,7 @@ export function OutputPicker({call, onSelect, disabled}: {
           </div>
           {createError && <p role="alert" className="text-xs text-danger wrap-anywhere">{createError}</p>}
         </>}
-        <p className="text-xs text-muted">浏览只检查目录是否可见。保存并绑定后，在首页运行「检查目录与连接」验证实际读写。</p>
+        <p className="text-xs text-muted">浏览只检查目录是否可见。保存同步目录后可运行「目录自检」验证实际读写。</p>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={close}>取消</Button>
           <Button type="button" disabled={!path || !data || !!error} onClick={() => {onSelect(absolute);close();}}>选用当前目录</Button>

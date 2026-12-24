@@ -6,16 +6,27 @@ import { href } from "../../lib/router";
 import { Badge } from "../ui/Badge";
 import { Button, ButtonLink } from "../ui/Button";
 
-export function OutputRow({ task, current, call }: { task: Task; current: boolean; call: Call }) {
-  const [check, setCheck] = useState<DiagnosticCheck | null>(null);
+export function probeOutput(call: Call, task: Task) {
+  return call<DiagnosticCheck>(
+    "/api/v1/sync-tasks/" + task.id + "/diagnostics/filesystem", "POST",
+    { expected_local_root: task.local_root },
+  );
+}
+
+export function OutputRow({ task, current, call, initialCheck, onRetry }: {
+  task: Task;
+  current: boolean;
+  call: Call;
+  initialCheck?: DiagnosticCheck;
+  onRetry?: () => void;
+}) {
+  const [check, setCheck] = useState<DiagnosticCheck | null>(initialCheck ?? null);
   const { act, busy } = useAsyncAction(async () => {});
   function probe() {
     void act(async () => {
+      onRetry?.();
       setCheck(null);
-      setCheck(await call<DiagnosticCheck>(
-        "/api/v1/sync-tasks/" + task.id + "/diagnostics/filesystem", "POST",
-        { expected_local_root: task.local_root },
-      ));
+      setCheck(await probeOutput(call, task));
     }, "");
   }
   return <div className="space-y-2 border-t border-line pt-3">

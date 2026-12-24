@@ -509,6 +509,7 @@ export function RunDetail({
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     if (!call) return;
+    let timer: number | undefined;
     let active = true,
       pending = false,
       terminal = false;
@@ -522,23 +523,25 @@ export function RunDetail({
           setError("");
         }
         terminal = !["RUNNING", "PAUSED_COOLDOWN"].includes(value.status);
+        if (terminal) window.clearInterval(timer);
       } catch (e) {
         if (active) setError(formatError(e));
       } finally {
         pending = false;
       }
     };
-    void read();
-    const timer = pollSeconds
-      ? setInterval(() => {
-          void read();
-        }, pollSeconds * 1000)
-      : undefined;
-    if (pollSeconds) document.addEventListener("visibilitychange", read);
+    const schedule = () => {
+      window.clearInterval(timer);
+      if (terminal || document.visibilityState !== "visible") return;
+      void read();
+      if (pollSeconds) timer = window.setInterval(read, pollSeconds * 1000);
+    };
+    schedule();
+    if (pollSeconds) document.addEventListener("visibilitychange", schedule);
     return () => {
       active = false;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", read);
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", schedule);
     };
   }, [call, run.id, pollSeconds, refresh, onUpdate]);
 

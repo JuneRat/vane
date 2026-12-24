@@ -48,10 +48,10 @@ export function DownloadsPage() {
   const eligible = accounts.filter(supportsOfflineDownload);
   const requestedId = route.query.get("account_id") || resolved.itemId || "";
   const selected =
-    eligible.find((a) => a.id === requestedId) ||
+    requestedId ? eligible.find((a) => a.id === requestedId) :
     eligible.find((a) => a.status === "ACTIVE") ||
     eligible[0];
-  const selectedDriver = selected ? driverOf(selected.driver_kind) : undefined;
+  const selectedDriver = selected ? driverOf(selected) : undefined;
   const syncTasks = (tasksQuery.data || []).filter(
     (t) => selected && t.account_id === selected.id,
   );
@@ -97,9 +97,9 @@ export function DownloadsPage() {
         <Card title="云下载工作台">
           <EmptyState
             icon={DownloadCloud}
-            title="暂无支持云下载的网盘账号"
-            description="添加 115 账号后，可将磁力或 ed2k 链接下载到网盘目录。"
-            action={
+            title={requestedId ? "所选账号不支持云下载或已不可用" : "暂无支持云下载的网盘账号"}
+            description="添加支持云下载的账号后，可将磁力或 ed2k 链接下载到网盘目录。"
+            action={requestedId ? <ButtonLink href={href("storage/downloads")}>重新选择账号</ButtonLink> :
               <ButtonLink variant="primary" href={href("storage/sources", { add: "downloads" })}>
                 <Plus size={14} />
                 添加网盘账号
@@ -144,7 +144,7 @@ export function DownloadsPage() {
                     }
                   >
                     {eligible.map((a) => {
-                      const d = driverOf(a.driver_kind);
+                      const d = driverOf(a);
                       return (
                         <option key={a.id} value={a.id}>
                           [{d.shortName}] {a.name}（
@@ -190,7 +190,7 @@ export function DownloadsPage() {
           {apiDrawer && (
             <Drawer
               title="云下载 API / 脚本接入参数"
-              description={`下载账号：${selected.name}（${selectedDriver?.name || "115"}）`}
+              description={`下载账号：${selected.name}（${driverOf(selected).name}）`}
               size="md"
               onClose={() => setApiDrawer(false)}
             >

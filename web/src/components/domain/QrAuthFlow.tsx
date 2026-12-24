@@ -19,6 +19,7 @@ type Session = { id: string; qr?: string; expires: number; state: string };
 const stateLabels: Record<string, string> = {
   pending: "等待 115 手机端扫码…",
   scanned: "已扫码，请在手机端确认授权",
+  confirmed: "正在保存授权…",
   authorized: "授权成功",
   exchanged: "授权成功",
   expired: "二维码已过期，请重新生成",
@@ -31,12 +32,16 @@ export function QrAuthFlow({
   act,
   onCreated,
   kind = "openapi",
+  name, onNameChange, onActiveChange,
   onNavigateSettings,
 }: {
   account?: Account;
   call: Call;
   act: Action;
   onCreated?: () => void;
+  name?: string;
+  onNameChange?: (name: string) => void;
+  onActiveChange?: (active: boolean) => void;
   kind?: "openapi" | "events";
   onNavigateSettings?: () => void;
 }) {
@@ -47,16 +52,17 @@ export function QrAuthFlow({
   const [session, setSession] = useState<Session | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [remaining, setRemaining] = useState(0),
-    [name, setName] = useState(account?.name || "");
+    [remaining, setRemaining] = useState(0);
   const canvas = useRef<HTMLCanvasElement>(null),
     generation = useRef(0),
+    cancelPending = useRef<(() => Promise<unknown>) | null>(null),
     complete = useRef({ act, onCreated });
   complete.current = { act, onCreated };
 
   useEffect(
     () => () => {
       ++generation.current;
+      void cancelPending.current?.().catch(() => {});
     },
     [],
   );
@@ -82,6 +88,12 @@ export function QrAuthFlow({
     return () => clearInterval(timer);
   }, [session]);
 
+  const activeSession = busy || !!session?.qr;
+  useEffect(() => {
+    onActiveChange?.(activeSession);
+    return () => onActiveChange?.(false);
+  }, [activeSession, onActiveChange]);
+
   const id = session?.id,
     deadline = session?.expires;
   useEffect(() => {
@@ -91,6 +103,7 @@ export function QrAuthFlow({
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       if (Date.now() >= deadline) {
+        cancelPending.current = null;
         if (active)
           setSession((s) => s && { ...s, state: "expired", qr: undefined });
         return;
@@ -109,6 +122,8 @@ export function QrAuthFlow({
               );
         if (!active) return;
         const state = "status" in data ? data.status : data.state;
+        if (["confirmed", "exchanged", "failed", "expired"].includes(state))
+          cancelPending.current = null;
         setSession(
           (s) =>
             s && {
@@ -139,6 +154,7 @@ export function QrAuthFlow({
           ![408, 429].includes(e.status)
         ) {
           setError(formatError(e));
+          setSession(null);
           return;
         }
         setError("轮询暂时中断，正在重试…");
@@ -159,10 +175,15 @@ export function QrAuthFlow({
 
   async function start() {
     const seq = ++generation.current;
-    setSession(null);
     setError("");
     setBusy(true);
     try {
+      if (cancelPending.current) {
+        await cancelPending.current();
+        if (seq !== generation.current) return;
+        cancelPending.current = null;
+      }
+      setSession(null);
       let next: Session;
       if (kind === "events") {
         const s = await call<{
@@ -185,6 +206,12 @@ export function QrAuthFlow({
           account_name: name,
           target_account_id: account?.id,
         });
+        const cancel = () => call(`${base}/accounts/115/device-code/${s.session_id}`, "DELETE");
+        if (seq !== generation.current) {
+          await cancel();
+          return;
+        }
+        cancelPending.current = cancel;
         next = {
           id: s.session_id,
           qr: s.qrcode_content,
@@ -232,21 +259,21 @@ export function QrAuthFlow({
               maxLength={255}
               value={name}
               placeholder="例如：主 115 网盘"
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => onNameChange?.(e.target.value)}
             />
           </Field>
         )}
         <Button
           type="submit"
           loading={busy}
-          disabled={kind === "openapi" && !settings.data?.app_id}
+          disabled={session?.state === "confirmed" || (kind === "openapi" && !settings.data?.app_id)}
         >
           {session ? <RefreshCw size={14} /> : <QrCode size={14} />}
           {session
             ? "重新生成二维码"
             : kind === "events"
               ? "扫码授权事件同步"
-              : "生成 OpenAPI 二维码"}
+              : "生成授权二维码"}
         </Button>
       </form>
 

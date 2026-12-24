@@ -123,14 +123,12 @@ export function ServersPage({ serverId }: { serverId?: string }) {
         creating || server ? (
           <ServerEditor
             peers={peers.data ?? list}
-            setup={params.get("from") === "setup"}
             key={serverId}
             server={server}
             call={call}
             act={act}
             onCreated={(saved) => {
               if (returnTask && /^[a-zA-Z0-9_-]+$/.test(returnTask)) navigate(`tasks/${returnTask}/media`);
-              else if (params.get("from") === "setup") navigate("overview");
               else navigate(`media/servers/${saved.id}`);
             }}
           >
@@ -160,7 +158,7 @@ export function ServersPage({ serverId }: { serverId?: string }) {
                     </ul>
                   ) : (
                     <p className="px-4 py-6 text-center text-xs text-muted">
-                      尚未绑定同步目录，请前往「同步目录 → 输出与绑定」。
+                      如需自动刷库，请在<a href={href("tasks")}>同步目录</a>的「输出与绑定」中选择此服务器。
                     </p>
                   )}
                 </Card>

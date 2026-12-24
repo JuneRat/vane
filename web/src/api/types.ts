@@ -7,11 +7,23 @@ export type Runtime = {
     breakers: Record<string, { state: string; effective_factor: number }>;
   } | null;
 };
-export type Account = {
+export type RegisteredDriver = {
+  driver_kind: string;
+  capabilities: {
+    sync: boolean;
+    incremental: boolean;
+    profile: boolean;
+    device_login: boolean;
+    combined_login: boolean;
+    events: boolean;
+    offline_download: boolean;
+    organizer: boolean;
+  };
+};
+export type Account = RegisteredDriver & {
   token_version: number;
   id: string;
   name: string;
-  driver_kind?: string;
   status: string;
   ip_scope: string;
   limits: Record<string, number>;

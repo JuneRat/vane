@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { base, date, type Call, type MediaRefreshPage } from "../../api";
+import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { href } from "../../lib/router";
 import { Badge } from "../../components/ui/Badge";
@@ -13,7 +14,10 @@ export function MediaRefreshStatus({ taskId, call, seconds, revision = 0 }: { ta
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const after = cursors[cursors.length - 1];
   const endpoint = `${base}/sync-tasks/${taskId}/media-refresh${after ? `?after=${encodeURIComponent(after)}` : ""}`;
-  const query = usePollingQuery<MediaRefreshPage>(call, endpoint, cursors.length === 1 ? seconds : 0);
+  const { idlePaused } = useConsole();
+  const query = usePollingQuery<MediaRefreshPage>(call, endpoint, page =>
+    cursors.length > 1 ? 0 : seconds || (idlePaused && page?.items.some(item => item.state === "sending") ? 10 : 0),
+  );
   const { reload } = query;
   useEffect(() => {
     if (revision) void reload();

@@ -230,7 +230,7 @@ export function DirectoryPicker({
     <div className="space-y-3.5 md:col-span-2">
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
         <Field>
-          <span>115 账号</span>
+          <span>网盘账号</span>
           <Select
             aria-label="账号"
             name="account"

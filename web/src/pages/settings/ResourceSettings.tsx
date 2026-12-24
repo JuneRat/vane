@@ -7,18 +7,6 @@ import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { PolicySyncBanner, usePoliciesQuery, type Policies } from "./PolicySettings";
 import type { Call } from "../../api";
 
-const sharedLimits = [
-  ["cloud_qps", "全部网盘请求上限（次/秒）", 0.01, 100, 0.01],
-  ["playback_reserve", "播放预留比例（0.35–0.90）", 0.35, 0.9, 0.01],
-] as const;
-const requestRates = [
-  ["read_qps", "列表、详情、资料查询（次/秒）", 0.01, 100, 0.01],
-  ["downurl_qps", "获取直链（次/秒）", 0.01, 100, 0.01],
-  ["write_qps", "移动、改名、云下载写入（次/秒）", 0.01, 100, 0.01],
-  ["auth_qps", "扫码、授权轮询、凭据刷新（次/秒）", 0.01, 100, 0.01],
-  ["event_qps", "事件与当前位置查询（次/秒）", 0.01, 100, 0.01],
-  ["content_qps", "附属文件下载（次/秒）", 0.01, 100, 0.01],
-] as const;
 const concurrency = [
   ["cloud_background_in_flight", "后台网盘在途请求上限", 1, 16, 1],
   ["cloud_playback_in_flight", "播放网盘在途请求上限", 1, 16, 1],
@@ -32,12 +20,7 @@ const queueLimits = [
   ["organizer_waiting", "整理等待队列上限", 0, 64, 1],
   ["organizer_wait_secs", "整理最长等待（秒）", 1, 30, 1],
 ] as const;
-const groups = [
-  { title: "各类网盘请求频率", fields: requestRates },
-  { title: "同时运行的请求和任务", fields: concurrency },
-  { title: "整理队列与等待时间", fields: queueLimits },
-];
-const fields = [...sharedLimits, ...groups.map(group => group.fields).flat()];
+const fields = [...concurrency, ...queueLimits];
 export type Resources = Record<(typeof fields)[number][0], number>;
 type LaneUsage = { running: number; waiting: number; limit: number; waiting_limit: number; closed: boolean };
 export type ResourceUsage = Record<"sync" | "organizer" | "prewarm" | "refresh", LaneUsage>;
@@ -67,13 +50,13 @@ function ResourceEditor({ data, call, reload }: { data: Policies; call: Call; re
     </Field>)}</FieldGrid>
   );
   return <>
-    <Card title="网盘请求与后台容量">
+    <Card title="网盘并发与后台容量">
       <details className="space-y-4">
         <summary className="cursor-pointer text-sm font-medium">
-          调整限流与并发 · 每秒最多 {data.resources.value.cloud_qps} 次请求，播放预留 {Math.round(data.resources.value.playback_reserve * 100)}%
+          调整并发与容量 · 后台 {data.resources.value.cloud_background_in_flight}，播放 {data.resources.value.cloud_playback_in_flight}
           {draft.dirty && " · 未保存"}
         </summary>
-        <p className="text-xs text-muted">当前使用{data.resources.source === "database" ? "自定义配置" : "启动配置"}。所有账号共享上限，各账号限额同时生效。修改仅影响后续请求，不限制播放器直连流量。</p>
+        <p className="text-xs text-muted">当前使用{data.resources.source === "database" ? "自定义配置" : "启动配置"}。并发上限由所有账号共享。请求速率请在「网盘账号 → 限流与参数」中按账号设置。</p>
       <form className="space-y-4" onInvalid={event => {
         if (!(event.target instanceof HTMLInputElement)) return;
         const section = event.target.closest("details");
@@ -88,26 +71,20 @@ function ResourceEditor({ data, call, reload }: { data: Policies; call: Call; re
             values[key] = value;
           }
           reset(await call<Policies>("/api/v1/settings/policies/resources", "PUT", { expected_version: draft.value.version, value: values }));
-        }, "网盘限流与后台容量已保存");
+        }, "并发与容量已保存");
       }}>
-        {inputs(sharedLimits)}
-        {groups.map(group => (
-          <details key={group.title} className="space-y-3 border-t border-line">
-            <summary className="cursor-pointer py-3 text-sm font-medium">
-              {group.title}
-            </summary>
-            {inputs(group.fields)}
-            {group.fields === queueLimits && (
-              <p className="text-xs text-muted">队列已满或等待超时会拒绝请求。等待中的请求在重启后需重新提交，已创建的执行记录会保留，云端写入仍需手动恢复。</p>
-            )}
-          </details>
-        ))}
+        {inputs(concurrency)}
+        <details className="space-y-3 border-t border-line">
+          <summary className="cursor-pointer py-3 text-sm font-medium">整理队列与等待时间</summary>
+          {inputs(queueLimits)}
+          <p className="text-xs text-muted">队列已满或等待超时会拒绝请求。等待中的请求在重启后需重新提交，已创建的执行记录会保留，云端写入仍需手动恢复。</p>
+        </details>
         <div className="flex flex-wrap justify-end gap-2">
           {data.resources.source === "database" && <Button type="button" variant="secondary" disabled={busy} onClick={() => void act(async () => {
             if (!(await confirmAction("恢复启动配置将删除这组数据库覆盖，并立即使用当前加载的启动配置。"))) return "";
             reset(await call<Policies>("/api/v1/settings/policies/resources", "DELETE", { expected_version: draft.value.version }));
           }, "已恢复启动配置")}>恢复启动配置</Button>}
-          <Button loading={busy} disabled={!draft.dirty}>保存限流与容量</Button>
+          <Button loading={busy} disabled={!draft.dirty}>保存并发与容量</Button>
         </div>
       </form>
       </details>

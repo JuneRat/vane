@@ -1,3 +1,4 @@
+import { driverOf } from "../../lib/drivers";
 import { formatError } from "../../lib/format";
 import { useState } from "react";
 import type { Account } from "../../api";
@@ -39,13 +40,13 @@ export function AccountProfile({ account }: { account: Account }) {
             aria-hidden="true"
             className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-accent-line bg-accent-soft font-mono text-sm font-bold text-accent"
           >
-            115
+            {driverOf(account).shortName}
           </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-sm font-semibold text-ink wrap-anywhere">
                 {user?.nickname ||
-                  (query.loading ? "正在读取 115 资料…" : "115 未返回昵称")}
+                  (query.loading ? "正在读取账号资料…" : "未返回昵称")}
               </p>
               <Badge tone={user?.is_vip ? "good" : "neutral"}>
                 {user?.vip_label ||

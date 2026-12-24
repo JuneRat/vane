@@ -17,7 +17,7 @@ React、TypeScript、Tailwind CSS v4 和 Vite，产物嵌入 `vane-server`。页
 
 ## 状态与模块
 
-- `api/` 负责协议类型和请求，`lib/drivers.ts` 描述存储驱动能力元数据，`hooks/` 负责查询、提交和草稿。`components/domain/` 放目录、授权、配额、运行详情等共享业务结构。页面按工作区归入 `pages/storage`、`pages/accounts`、`pages/downloads`、`pages/media`、`pages/servers`、`pages/settings`、`pages/tasks` 目录。
+- `api/` 负责协议类型和请求，`lib/drivers.ts` 根据 `/api/v1/drivers` 和账号响应中的能力控制操作入口，未知驱动或缺失能力默认关闭对应入口，`hooks/` 负责查询、提交和草稿。`components/domain/` 放目录、授权、配额、运行详情等共享业务结构。页面按工作区归入 `pages/storage`、`pages/accounts`、`pages/downloads`、`pages/media`、`pages/servers`、`pages/settings`、`pages/tasks` 目录。
 - 自动刷新为 0 时停止数据周期查询。扫码流程与纯展示计时器独立。写操作仍刷新受影响资源。页面卸载和查询参数变化必须隔离旧响应。
 - 查询错误与快照均绑定请求路径。关闭查询或切换筛选后不显示旧路径的错误。运行记录、托管文件和删除审批的历史页暂停自动刷新，顶栏手动刷新仍可用。云下载的局部自动刷新同时受全局开关约束，周期取全局间隔与 15 秒中的较大值。
 - 写操作用 `useAsyncAction` 保证同步防重入和局部禁用。父页面 `usePageAction` 只负责刷新与反馈，不承担全局互斥。

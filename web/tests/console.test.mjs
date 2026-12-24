@@ -80,7 +80,12 @@ const task = (id, name, fields = {}) => ({
   ...fields,
 });
 
+const registeredDriver = {
+  driver_kind:"115",
+  capabilities:{sync:true,incremental:true,events:true,device_login:true,combined_login:true,profile:true,offline_download:true,organizer:true},
+};
 const account = (id, name, fields = {}) => ({
+  ...registeredDriver,
   id,
   name,
   status: "ACTIVE",
@@ -174,7 +179,6 @@ const policySettings = (fields = {}) => ({
   direct_link_rewrites: { source: "startup", version: null, value: [] },
   retention: { source: "startup", version: null, value: { days: 0, count: 0 } },
   resources: { source: "startup", version: null, value: {
-    cloud_qps: 8, playback_reserve: 0.35, read_qps: 2, downurl_qps: 4, write_qps: 1, auth_qps: 2, event_qps: 0.2, content_qps: 2,
     cloud_background_in_flight: 4, cloud_playback_in_flight: 2, sync_running: 2, organizer_running: 1, organizer_waiting: 8,
     organizer_unfinished: 32, organizer_wait_secs: 10, prewarm_running: 2, refresh_running: 1,
   } },
@@ -281,6 +285,7 @@ async function consolePage(
   const tasks = [task("a", "电影"), task("b", "剧集")];
   const data = {
     "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.5", uptime_secs: 3661 },
+    "/api/v1/drivers": [registeredDriver],
     "/api/v1/accounts": [account("acct", "主 115")],
     "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
     "/api/v1/settings/nas": {ip:"192.168.1.10",base:"http://192.168.1.10:19798",strict:false,proxy_port:8097},
@@ -463,7 +468,7 @@ async function consolePage(
   if (autoLogin) {
     await page.getByLabel("管理员令牌", { exact: true }).fill("test");
     await page.getByRole("button", { name: "进入控制台" }).click();
-    await page.getByRole("heading", { name: "近期同步运行", exact: true }).waitFor();
+    await page.getByText(/^(近期同步运行|创建第一个同步目录|连接你的 115 网盘|暂无可用的网盘账号|备份恢复暂停保护)$/).first().waitFor();
   }
   return page;
 }
@@ -567,6 +572,10 @@ test("single-page task form chains task creation, media bindings and prewarm", a
   await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
   await page.getByText(/当前选择整个网盘/).waitFor();
   await page.getByLabel("同步内容",{exact:true}).selectOption("all");
+  const binding = page.getByRole("switch",{name:/nas-emby/});
+  assert.equal(await binding.isChecked(), false);
+  await binding.click();
+  await page.getByRole("switch",{name:/创建后自检/}).click();
   await page.locator("summary").filter({hasText:"播放预热"}).click();
   assert.equal(await page.getByRole("switch",{name:/开启新入库视频自动预热/}).isChecked(), true);
   await page.getByRole("button", { name: "创建同步目录" }).click();
@@ -585,14 +594,14 @@ test("mobile task form keeps binding changes when leaving is cancelled", async (
   await go(page, "tasks/new");
   const toggle = page.getByRole("switch", { name: /nas-emby/ });
   await toggle.waitFor();
-  assert.equal(await toggle.isChecked(), true);
+  assert.equal(await toggle.isChecked(), false);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
   await page.screenshot({ path: new URL("../../target/web-console-review/create-390.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
   await toggle.click();
   await page.getByRole("button", { name: "返回同步目录列表" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
-  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await toggle.isChecked(), true);
 });
 
 test("disabled sole server is not preselected for new tasks", async (t) => {
@@ -1322,7 +1331,7 @@ test("organizer KEEP execution confirms only selected items, persists cancel, re
     execution_id: "exec1", preview_run_id: "op1", rule_id: "org1", environment: "OPEN115", revision: "3", status: "RUNNING",
     plan_hash: "a".repeat(64), selected_item_ids: ["ready"], cancel_requested: false, failure: null, write_enabled: true,
     commands: [{ kind: "CREATE_DIRECTORY", parent_id: "20", name: "ABP-123" }, { kind: "MOVE_FILE", file_id: "100", directory_step: 0 }, { kind: "RENAME_FILE", file_id: "100", directory_step: 0, name: "ABP-123-C.mp4" }],
-    steps: [{ status: "VERIFIED", accepted: true, created_id: "9007199254740993", observed_mtime: null }, { status: "PENDING", accepted: false, created_id: null, observed_mtime: null }, { status: "PENDING", accepted: false, created_id: null, observed_mtime: null }],
+    steps: [{ status: "RECEIVED", accepted: true, created_id: "9007199254740993", observed_mtime: null }, { status: "PENDING", accepted: false, created_id: null, observed_mtime: null }, { status: "PENDING", accepted: false, created_id: null, observed_mtime: null }],
   };
   const page = await consolePage(t, {
     extra: { "/api/v1/organizer/rules": { rules: [{ ...organizerRule, config: organizerConfig }], write_enabled: true } },
@@ -1354,7 +1363,7 @@ test("organizer KEEP execution confirms only selected items, persists cancel, re
   dialog=page.getByRole("dialog",{name:"确认操作"});
   await dialog.getByRole("button",{name:"确认",exact:true}).click();
   await page.getByRole("heading",{name:"整理执行记录",exact:true}).waitFor();
-  await page.getByText("已核验 1 / 3 步 · 修订 3",{exact:true}).waitFor();
+  await page.getByText("已核验 0 / 3 步 · 已受理待核验 1 步 · 修订 3",{exact:true}).waitFor();
   assert.deepEqual(requests.find((r)=>r.path.endsWith("/execute")).body,{plan_hash:"a".repeat(64),selected_item_ids:["ready"]});
   assert.equal(await execute.isDisabled(),true);
   await page.getByRole("button",{name:"请求取消整理",exact:true}).click();
@@ -1551,7 +1560,7 @@ test("explicit disposition submits the displayed revision and hash for both canc
   }
 });
 
-test("resource limits preserve decimals and drafts, publish versions and show bounded capacity on mobile", async (t) => {
+test("resource limits preserve concurrency drafts, publish versions and show bounded capacity on mobile", async (t) => {
   let policy = policySettings();
   const writes = [];
   const resets = [];
@@ -1576,33 +1585,31 @@ test("resource limits preserve decimals and drafts, publish versions and show bo
   await page.getByText("同步详情", { exact: true }).click();
   await revision.waitFor();
   await page.getByText("同步详情", { exact: true }).click();
-  await page.locator("summary").filter({ hasText: "调整限流与并发" }).click();
-  assert.equal(await page.getByRole("spinbutton").count(), 2);
-  const rates = page.getByText("各类网盘请求频率", { exact: true });
-  await rates.click();
-  const rate = page.getByRole("spinbutton", { name: "扫码、授权轮询、凭据刷新（次/秒）" });
-  await rate.fill(""); assert.equal(await rate.inputValue(), "");
-  await rates.click();
-  await page.getByRole("button", { name: "保存限流与容量", exact: true }).click();
-  await rate.waitFor();
+  await page.locator("summary").filter({ hasText: "调整并发与容量" }).click();
+  assert.equal(await page.getByRole("spinbutton").count(), 6);
+  assert.equal(await page.getByRole("spinbutton", {name:/次\/秒|播放预留/}).count(), 0);
+  const limit = page.getByRole("spinbutton", { name: "播放网盘在途请求上限" });
+  await limit.fill(""); assert.equal(await limit.inputValue(), "");
+  await page.getByRole("button", { name: "保存并发与容量", exact: true }).click();
+  await limit.waitFor();
   assert.equal(writes.length, 0);
-  await rate.fill("0.25");
+  await limit.fill("3");
   await page.getByText("整理队列与等待时间", { exact: true }).click();
   await page.getByRole("spinbutton", { name: "整理等待队列上限" }).fill("0");
-  await page.getByRole("button", { name: "保存限流与容量", exact: true }).click();
-  await page.getByText("网盘限流与后台容量已保存", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "保存并发与容量", exact: true }).click();
+  await page.getByText("并发与容量已保存", { exact: true }).waitFor();
   assert.equal(writes.length, 1);
   assert.equal(writes[0].expected_version, null);
-  assert.equal(writes[0].value.auth_qps, 0.25);
+  assert.equal(writes[0].value.cloud_playback_in_flight, 3);
   assert.equal(writes[0].value.organizer_waiting, 0);
-  assert.equal(writes[0].value.playback_reserve, 0.35);
+  assert.ok(Object.keys(writes[0].value).every(key => !key.endsWith("_qps") && key !== "playback_reserve"));
   await page.getByText("未结束整理记录：3 / 32", { exact: false }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
   await page.screenshot({ path: new URL("../../target/web-console-review/resources.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
-  await rate.fill("0.5");
-  await page.getByRole("button", { name: "保存限流与容量", exact: true }).click();
-  await page.getByRole("button", { name: "保存限流与容量", exact: true }).isDisabled();
+  await limit.fill("4");
+  await page.getByRole("button", { name: "保存并发与容量", exact: true }).click();
+  await page.getByRole("button", { name: "保存并发与容量", exact: true }).isDisabled();
   assert.equal(writes[1].expected_version, "resource-version-1");
   await page.getByRole("button", { name: "恢复启动配置", exact: true }).click();
   let dialog = page.getByRole("dialog", { name: "确认操作" });
@@ -1613,7 +1620,7 @@ test("resource limits preserve decimals and drafts, publish versions and show bo
   await dialog.getByRole("button", { name: "确认", exact: true }).click();
   await page.getByText("已恢复启动配置", { exact: true }).waitFor();
   assert.deepEqual(resets, [{ expected_version: "resource-version-1" }]);
-  assert.equal(await rate.inputValue(), "2");
+  assert.equal(await limit.inputValue(), "2");
 });
 
 
@@ -2097,7 +2104,7 @@ test("changing organizer accounts clears all directory bindings and prevents inc
   await editor.getByLabel("杂项清理方式").selectOption("MOVE_TO_TRASH_DIR");
   await editor.getByRole("button", { name: "保存规则" }).click();
   await editor.getByText("请选择杂项回收目录", { exact: true }).waitFor();
-  await editor.getByLabel("115 账号").selectOption("other");
+  await editor.getByRole("combobox", {name:"网盘账号", exact:true}).selectOption("other");
   assert.equal(await source.inputValue(), "");
   assert.equal(await editor.getByLabel("归档目标目录路径").inputValue(), "");
   await editor.getByRole("button", { name: "保存规则" }).click();
@@ -2153,8 +2160,8 @@ test("empty download and organizer pages open account setup and return to their 
     await add.click();
     const dialog = page.getByRole("dialog", { name: "添加网盘账号" });
     await dialog.getByLabel("115 App ID").waitFor();
-    const methods = dialog.getByRole("tablist", { name: "登录方式" });
-    assert.equal(await methods.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    assert.ok(await dialog.getByRole("checkbox", { name: /开启事件同步/ }).isChecked());
+    assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
     if (source === "downloads") {
       await page.screenshot({ path: new URL("../../target/web-console-review/add-account-mobile.png", import.meta.url).pathname, animations: "disabled" });
     }
@@ -2169,12 +2176,11 @@ test("empty setup offers a single next step and an account path from task creati
     "/api/v1/accounts": [], "/api/v1/media-servers": [], "/api/v1/sync-tasks": [],
     "/api/v1/settings/115": { app_id: null, source: "unconfigured" },
   }});
-  const guide = page.getByLabel("初始化向导");
-  await guide.getByText(/第 1 步，共 4 步/).waitFor();
-  await guide.getByRole("link", {name:"配置 App ID"}).waitFor();
-  assert.equal(await guide.getByRole("link").count(), 1);
+  const add = page.getByRole("link",{name:"添加网盘账号",exact:true});
+  await add.waitFor();
+  assert.equal(await page.getByText("近期同步运行").count(),0);
   await page.screenshot({path: new URL("../../target/web-console-review/setup-mobile.png", import.meta.url).pathname});
-  await guide.getByRole("link").click();
+  await add.click();
   const dialog = page.getByRole("dialog", { name: "添加网盘账号" });
   await dialog.getByLabel("115 App ID").waitFor();
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
@@ -2184,14 +2190,12 @@ test("empty setup offers a single next step and an account path from task creati
   await page.getByRole("dialog",{name:"添加网盘账号"}).waitFor();
 });
 
-test("existing unbound sync records complete onboarding without a media server", async (t) => {
-  const page = await consolePage(t, {extra: {"/api/v1/sync-tasks": [
-    task("a","未绑定",{summary:{...task("a","").summary, server_count:"0", bound_servers:[]}}),
-    task("b","已绑定",{has_records:false}),
-  ]}});
-  const result = page.getByLabel("同步结果",{exact:true});
-  assert.equal(await result.getByRole("link",{name:"查看文件样本"}).getAttribute("href"), "#/activity/files?task_id=a");
-  assert.equal(await result.getByRole("link",{name:"查看请求与重试"}).getAttribute("href"), "#/tasks/a/sync");
+test("existing tasks show the dashboard even when a failed run produced no videos", async t => {
+  const page = await consolePage(t,{runs:[{id:"fail",task_id:"a",run_seq:1,mode:"FULL",status:"ABORTED_ERROR",
+    started_at:"2026-12-10T00:00:00Z",finished_at:"2026-12-10T00:00:10Z",failed_dirs:1,stats:{created:0}}]});
+  await page.getByText("暂无已登记的视频。").waitFor();
+  await page.getByRole("link",{name:"查看异常中止"}).waitFor();
+  assert.equal(await page.getByText(/试播「|已有同步记录|首次入库 ·/).count(),0);
 });
 
 test("run details link to task conflicts, approvals and global service warnings", async (t) => {
@@ -2307,7 +2311,6 @@ test("account alerts and detail tabs use the storage workspace and preserve hist
   await page.waitForURL("**/#/storage/sources/acct?tab=auth");
   await page.goBack();
   await page.getByRole("heading",{name:"近期同步运行"}).waitFor();
-  await page.getByText("正在检查入库配置…").waitFor({state:"hidden"});
   assert.equal(await page.getByLabel("初始化向导").count(),0);
 });
 
@@ -2366,7 +2369,7 @@ test("catch-all rule warns when it blocks later rules", async (t) => {
   assert.match(await summary.innerText(), /客户端/);
 });
 
-test("setup returns from combined authorization to the next step", async (t) => {
+test("home offers task creation after authorization", async (t) => {
   let connected = false;
   const page = await consolePage(t, { extra: { "/api/v1/media-servers": [], "/api/v1/sync-tasks": [] }, handle(req) {
     const path = new URL(req.url()).pathname;
@@ -2377,11 +2380,11 @@ test("setup returns from combined authorization to the next step", async (t) => 
       return { json: { session_id: "test", state: "authorized", account_id: "acct" } };
     }
   } });
-  await page.getByRole("link", { name: "前往添加账号" }).click();
+  await page.getByRole("link", { name: "添加网盘账号" }).click();
   await page.getByLabel("账号名称").fill("测试账号");
   await page.getByRole("button", { name: "生成授权二维码" }).click();
-  await page.getByLabel("初始化向导").getByRole("link", { name: "新建同步目录" }).waitFor();
-  await page.getByText("115 授权有效 · 测试账号").waitFor();
+  await page.getByRole("link", { name: "新建同步目录" }).waitFor();
+  await page.getByText("创建第一个同步目录").waitFor();
 });
 
 test("first scan links to the active run and root selection never starts a scan", async (t) => {
@@ -2391,7 +2394,7 @@ test("first scan links to the active run and root selection never starts a scan"
   const page = await consolePage(t, { extra: { "/api/v1/sync-tasks": [item], "/api/v1/overview": { counts: { tasks_total: "1", active_runs: "1" }, alerts: [], recent_runs: [] } },
     handle(req) { if (req.method() === "POST" && req.url().endsWith("/run")) writes.push(req.url()); } });
   const progress = page.getByRole("link", { name: /1 个运行中 · 查看进度/ });
-  await page.getByText("正在检查入库配置…").waitFor({ state: "hidden" });
+  await page.locator('a[href*="run_id=active"]').first().waitFor();
   assert.equal(await progress.getAttribute("href"), "#/activity/runs?run_id=active");
   await go(page, "tasks/a/sync");
   await page.getByRole("button", { name: "选用任务根目录" }).click();
@@ -2562,7 +2565,7 @@ test("independent STRM output copies source identity without inheriting bindings
   assert.equal(writes[0].bindings,undefined);
 });
 
-test("four-step setup creates an unbound task before NAS settings and waits for manual scan", async t => {
+test("creation saves the first NAS address, checks the saved root and waits for explicit scan", async t => {
   let nas={ip:null,base:"http://vane:10032",resolver_port:10032,version:null};
   const tasks=[],writes=[];
   const page=await consolePage(t,{viewport:{width:390,height:844},extra:{"/api/v1/media-servers":[]},handle(req){
@@ -2574,38 +2577,58 @@ test("four-step setup creates an unbound task before NAS settings and waits for 
       tasks.push(task("a",draft.name,{...draft,has_records:false,summary:{...task("a","").summary,bound_servers:[],server_count:"0"}}));
       return {status:201,json:tasks[0]};
     }
-    if(path.endsWith("/diagnostics/filesystem"))return {json:{status:"PASS",detail:"写入检查完成"}};
+    if(path==="/api/v1/sync-tasks/a")return {json:tasks[0]};
+    if(path.endsWith("/diagnostics/filesystem")){
+      assert.deepEqual(req.postDataJSON(),{expected_local_root:"/media/home"});
+      return {json:{status:"PASS",detail:"写入检查完成"}};
+    }
+    if(path.endsWith("/a/run")){
+      assert.equal(req.postDataJSON().directory,"/");
+      return {status:202,json:{request_id:"first",task_id:"a",mode:"FULL"}};
+    }
     if(path==="/api/v1/settings/nas"){
       if(req.method()==="PUT") nas={...req.postDataJSON(),base:"http://nas:10032",version:"updated"};
       return {json:nas};
     }
   }});
-  const guide=page.getByLabel("初始化向导");
-  await guide.getByText(/第 2 步，共 4 步/).waitFor();
-  await guide.getByRole("link",{name:"新建同步目录"}).click();
+  await page.getByRole("link",{name:"新建同步目录"}).click();
   await page.getByLabel("同步目录名称",{exact:true}).fill("家庭电影");
   await page.getByLabel("本地输出目录（容器内路径）").fill("/media/home");
+  await page.getByLabel("NAS IP").fill("nas");
   await page.getByRole("button",{name:"创建同步目录"}).click();
-  await guide.getByText(/第 3 步，共 4 步/).waitFor();
+  await page.getByText(/写入检查完成/).waitFor();
+  assert.equal(nas.ip,"nas");
   assert.equal(tasks[0].sync_options.download_nfo,false);
   assert.equal(tasks[0].sync_options.download_images,false);
   assert.equal(tasks[0].sync_options.download_subtitles,true);
-  await guide.getByRole("button",{name:"目录自检 家庭电影"}).click();
-  await guide.getByText("写入检查完成",{exact:false}).waitFor();
-  await guide.getByRole("link",{name:"确认 NAS 地址"}).click();
-  await page.getByLabel("NAS IP").fill("nas");
-  const sources = page.getByLabel("允许内部取源的 IP 或 CIDR");
-  await sources.fill("192.168.1.0/24");
-  await page.getByText(/将允许这些网段内的全部私网设备取源/).waitFor();
-  await sources.fill("192.168.1.3");
-  assert.equal(await page.getByText(/将允许这些网段内的全部私网设备取源/).count(),0);
-  await page.getByRole("button",{name:"保存 NAS 地址"}).click();
-  await guide.getByText(/第 4 步，共 4 步/).waitFor();
-  await guide.getByText(/192.168.1.3/).waitFor();
-  await guide.getByRole("button",{name:"选择目录并首次扫描"}).waitFor();
-  assert.deepEqual(writes,["/api/v1/sync-tasks","/api/v1/sync-tasks/a/diagnostics/filesystem","/api/v1/settings/nas"]);
+  assert.deepEqual(writes,["/api/v1/settings/nas","/api/v1/sync-tasks","/api/v1/sync-tasks/a/diagnostics/filesystem"]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await page.getByRole("button",{name:"立即扫描整个目录"}).click();
+  await page.waitForURL("**/#/tasks/a/sync?request_id=first");
+  assert.equal(writes.at(-1),"/api/v1/sync-tasks/a/run");
 });
+test("failed output check keeps the saved task and retry never starts a scan", async t => {
+  const writes = [];
+  const saved = task("a","电影",{has_records:false});
+  const page = await consolePage(t,{extra:{"/api/v1/sync-tasks/a":saved},handle(req){
+    if(req.method()==="GET") return;
+    const path=new URL(req.url()).pathname;
+    writes.push(path);
+    if(path==="/api/v1/sync-tasks") return {status:201,json:saved};
+    if(path.endsWith("/diagnostics/filesystem")) return {json:writes.length===2
+      ? {status:"FAIL",detail:"目录不可写",advice:"核对挂载权限"}
+      : {status:"PASS",detail:"写入已恢复"}};
+  }});
+  await go(page,"tasks/new");
+  await page.getByLabel("同步目录名称",{exact:true}).fill("电影");
+  await page.getByLabel("本地输出目录（容器内路径）").fill(saved.local_root);
+  await page.getByRole("button",{name:"创建同步目录"}).click();
+  await page.getByText("核对挂载权限").waitFor();
+  await page.getByRole("button",{name:"目录自检 电影"}).click();
+  await page.getByText(/写入已恢复/).waitFor();
+  assert.deepEqual(writes,["/api/v1/sync-tasks",...Array(2).fill("/api/v1/sync-tasks/a/diagnostics/filesystem")]);
+});
+
 test("setup requires matching passwords and exchanges a one-time code",async t=>{
   let sent;
   const page=await consolePage(t,{autoLogin:false,sessionHandle(req){
@@ -2763,24 +2786,15 @@ test("port-only NAS changes require acknowledgement and preserve revision", asyn
   assert.deepEqual(writes,[{ip:"192.168.1.20",version:"v1",resolver_port:39798,resolver_sources:[],confirmed_videos:4}]);
 });
 
-test("first playback uses only a ready bound server and links its own diagnostics", async t=>{
+test("server details link to bound diagnostics and keep the internal host out of the playback URL", async t=>{
   const page=await consolePage(t,{extra:{
-    "/api/v1/settings/nas":{ip:"192.168.1.10",base:"http://192.168.1.10:39798",strict:true,proxy_port:19797},
-    "/api/v1/media-servers":[server("srv-1","家庭",{route_host:null,listen_port:19797,resolver_host:"192.168.1.10"}),server("other","客厅")],
-    "/api/v1/sync-tasks":[task("a","家庭电影")],
+    "/api/v1/settings/nas":{ip:"vane",base:"http://vane:10032",resolver_sources:[],proxy_port:10033},
+    "/api/v1/media-servers":[server("srv-1","家庭",{route_host:null,listen_port:19797})],
   }});
-  await page.getByText("http://192.168.1.10:19797",{exact:true}).waitFor();
+  await go(page,"media/servers/srv-1");
+  await page.getByText("http://127.0.0.1:19797",{exact:true}).waitFor();
+  await page.getByText(/内部取源仅允许本机回环/).waitFor();
   assert.equal(await page.getByRole("link",{name:"检查播放连接"}).getAttribute("href"),"#/settings/diagnostics?task_id=a&media_server_id=srv-1");
-  assert.equal(await page.getByRole("link",{name:"查看刷新状态"}).getAttribute("href"),"#/tasks/a/media");
-});
-
-test("single server uses its playback port independently of internal sources", async t => {
-  const page = await consolePage(t, {extra: {
-    "/api/v1/settings/nas": {ip: "192.168.1.10", base: "http://192.168.1.10:19798", strict: true, proxy_port: 8097},
-    "/api/v1/media-servers": [server("srv-1", "家庭", {route_host: null, listen_port: 8097, path_prefix_map: []})],
-    "/api/v1/sync-tasks": [task("a", "家庭电影")],
-  }});
-  await page.getByText("http://192.168.1.10:8097", {exact: true}).waitFor();
 });
 
 test("organizer write permission toggles directly in Web UI with confirmation", async t=>{
@@ -2812,7 +2826,7 @@ test("organizer write permission toggles directly in Web UI with confirmation", 
   assert.deepEqual(writes[1],{enabled:false,revision:"v1"});
 });
 
-test("home first scan waits for explicit submission and opens the accepted request", async t=>{
+test("task list scan waits for explicit submission and opens the accepted request", async t=>{
   const writes=[];
   const page=await consolePage(t,{extra:{"/api/v1/sync-tasks":[task("a","电影",{has_records:false})]},handle(req){
     if(req.method()==="POST" && req.url().endsWith("/sync-tasks/a/run")){
@@ -2820,9 +2834,9 @@ test("home first scan waits for explicit submission and opens the accepted reque
       return {status:202,json:{request_id:"first",task_id:"a",mode:"FULL"}};
     }
   }});
-  await page.getByRole("button",{name:"选择目录并首次扫描"}).click();
+  await go(page,"tasks");
+  await page.getByRole("button",{name:"首次扫描",exact:true}).click();
   const dialog=page.getByRole("dialog");
-  await dialog.getByRole("button",{name:"选用任务根目录"}).click();
   assert.deepEqual(writes,[]);
   await dialog.getByLabel("相对目录路径").fill("Samples");
   await dialog.getByRole("button",{name:"扫描所选目录"}).click();
@@ -2832,19 +2846,16 @@ test("home first scan waits for explicit submission and opens the accepted reque
   assert.ok(writes[0].idempotency_key);
 });
 
-test("home refresh binds by server, preserves retry deadlines and scopes playback advice", async t=>{
-  const page=await consolePage(t,{viewport:{width:390,height:844},extra:{
-    "/api/v1/sync-tasks/a/media-refresh":{items:[
-      refreshStatus("other","无关服务器","accepted"),
-      refreshStatus("srv-1","家庭","retry",{next_attempt_at:"2026-12-11T03:05:00Z"}),
-    ],next:null},
+test("home keeps playback advice without fetching per-task refresh history", async t=>{
+  const reads=[];
+  const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
+    if(req.url().endsWith("/media-refresh")) reads.push(req.url());
+  },extra:{
     "/api/v1/playback-failures":{summary:{failures:1},items:[
       {stage:"scope",reason:"resolver_scope",status:404,listener:"internal",task_id:null,server_id:null}
     ]},
   }});
-  await page.getByText("自动刷库 · 等待重试").waitFor();
-  await page.getByText(/最早重试时间/).waitFor();
-  assert.equal(await page.getByText("自动刷库 · 已受理").count(),0);
+  assert.deepEqual(reads,[]);
   await page.getByText(/多台服务器共用同一份白名单/).waitFor();
   assert.equal(await page.getByRole("link",{name:"查看同类失败"}).getAttribute("href"),"#/media/diagnostics?minutes=60&stage=scope&status=404&listener=internal");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
@@ -2911,9 +2922,10 @@ test("new library goes to first scan or binding repair without automatically sca
     await go(page,"tasks/new");
     await page.getByLabel("同步目录名称",{exact:true}).fill("新库");
     await page.getByLabel("本地输出目录（容器内路径）").fill("/media/New");
+    await page.getByRole("switch",{name:/nas-emby/}).click();
     await page.getByRole("button",{name:"创建同步目录"}).click();
-    await page.getByText(fail?/绑定未保存。请在下方/:/下一步 · 目录自检与首次扫描/).waitFor();
-    if(!fail) await page.getByRole("button",{name:"先运行目录自检"}).waitFor();
+    await page.getByText(fail?/绑定未保存。请在下方/:/立即扫描整个目录/).waitFor();
+    if(!fail) await page.getByRole("button",{name:/目录自检 新库/}).waitFor();
     assert.deepEqual(writes,[]);
   }
 });
@@ -2974,32 +2986,19 @@ test("organizer directory comparison reflects selection without issuing a write"
   assert.deepEqual(writes,[]);
 });
 
-test("first scan resumes with mapped paths and scoped diagnostics after reload", async t => {
-  const page = await consolePage(t, {viewport:{width:390,height:844}, extra:{
-    "/api/v1/sync-tasks":[task("b","电影",{has_records:false})],
-    "/api/v1/media-servers":[server("srv-1","客厅",{path_prefix_map:[{container:"/tv/vane",host:"/media"}]})],
-  }});
-  const guide = page.getByLabel("初始化向导");
-  await guide.getByText("/tv/vane/b",{exact:true}).waitFor();
-  await page.reload();
-  await guide.getByText("/tv/vane/b",{exact:true}).waitFor();
-  assert.equal(await guide.getByRole("link",{name:"检查目录与连接"}).getAttribute("href"),
-    "#/settings/diagnostics?task_id=b&media_server_id=srv-1");
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+test("inactive accounts offer recovery instead of an unusable new task", async t => {
+  const page=await consolePage(t,{extra:{"/api/v1/sync-tasks":[], "/api/v1/accounts":[account("acct","主账号",{status:"REAUTH_REQUIRED"})]}});
+  await page.getByRole("link",{name:"管理网盘账号"}).waitFor();
+  assert.equal(await page.getByRole("link",{name:"新建同步目录"}).count(),0);
 });
 
-test("first scan distinguishes disabled servers and mismatched directory prefixes", async t => {
-  const s = server("srv-1","客厅",{enabled:false,path_prefix_map:[{container:"/tv",host:"/med"}]});
-  const page = await consolePage(t, {extra:{
-    "/api/v1/sync-tasks":[task("b","电影",{has_records:false})],
-    "/api/v1/media-servers":[s],
+test("a failed server list does not send users to create another server", async t => {
+  const page=await consolePage(t,{handle(req){
+    if(req.url().endsWith("/media-servers")) return {status:503,json:{}};
   }});
-  const guide = page.getByLabel("初始化向导");
-  await guide.getByRole("button",{name:"选择目录并首次扫描"}).waitFor();
-  s.enabled = true;
-  await page.reload();
-  await guide.getByText("未找到匹配的路径映射").waitFor();
-  assert.equal(await guide.getByRole("link",{name:"核对映射"}).getAttribute("href"),"#/media/servers/srv-1");
+  await go(page,"tasks/new");
+  await page.getByText(/媒体服务器读取失败，可稍后绑定/).waitFor();
+  assert.equal(await page.getByRole("link",{name:"按需连接媒体服务器"}).count(),0);
 });
 
 test("organizer shares a folder only within the current group and resets selection after preview", async t => {
@@ -3156,7 +3155,7 @@ test("restored NAS login returns to password after logout or expiry", async (t) 
           json: { csrf_token: session.csrf, expires_at: session.expires_at } };
     },
     handle(req) {
-      if (expired && req.url().endsWith("/accounts"))
+      if (expired && req.url().endsWith("/sync-tasks"))
         return { status: 401, json: {} };
     },
   });
@@ -3526,6 +3525,83 @@ test("inbox preserves filters and source focus but drops selections on changed t
   assert.equal(await page.getByRole("button",{name:/执行选中整理/}).count(),0);
 });
 
+test("foreground idle pauses the overview, wakes once and respects manual pause", async t => {
+  const reads = [];
+  const page = await consolePage(t, {clock:true, handle(req) {
+    if (req.method() === "GET") reads.push(new URL(req.url()).pathname);
+  }});
+  await page.clock.pauseAt(new Date("2026-12-06T04:00:10Z"));
+  await page.getByText("自动 30s", {exact:true}).waitFor();
+  await page.keyboard.press("Shift");
+  await page.clock.fastForward(110000);
+  await page.mouse.move(30,30);
+  await page.clock.fastForward(110000);
+  await page.getByText("自动 30s", {exact:true}).waitFor();
+  await page.clock.runFor(10001);
+  await page.getByText("空闲暂停", {exact:true}).waitFor();
+  await page.waitForLoadState("networkidle");
+  reads.length = 0;
+  await page.clock.runFor(180000);
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(reads, []);
+  await page.keyboard.press("Shift");
+  await page.mouse.move(40,40);
+  await page.getByText("自动 30s", {exact:true}).waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(reads.sort(), ["media-files/recent","overview","playback-failures","sync-tasks"].map(path => "/api/v1/"+path));
+  for (let i=0;i<4;i++) await page.getByTitle(/点击切换自动刷新间隔/).click();
+  await page.getByText("已暂停", {exact:true}).waitFor();
+  reads.length = 0;
+  await page.clock.fastForward(130000);
+  await page.mouse.move(50,50);
+  await page.clock.runFor(60000);
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(reads, []);
+});
+
+test("foreground idle keeps active sync fresh and pauses when it finishes", async t => {
+  const counts = {active_runs:"1",tasks_total:"1",servers_total:"1"};
+  let reads = 0;
+  const page = await consolePage(t, {clock:true,extra:{"/api/v1/overview":{counts}},
+    handle(req) { if(req.url().endsWith("/overview")) reads++; },
+  });
+  await page.getByText("自动 10s", {exact:true}).waitFor();
+  await page.clock.fastForward(130000);
+  await page.waitForLoadState("networkidle");
+  const before = reads;
+  counts.active_runs = "0";
+  await page.clock.runFor(10000);
+  await page.getByText("空闲暂停",{exact:true}).waitFor();
+  await page.clock.runFor(60000);
+  assert.equal(reads,before+1);
+});
+
+test("overview suspends hidden timers and adapts to pending events on return", async t => {
+  const counts = {active_runs:"0",events_pending:"0",tasks_total:"1",servers_total:"1"};
+  let reads = 0;
+  const page = await consolePage(t, {clock:true, extra:{"/api/v1/overview":{counts}},
+    handle(req) { if (req.url().endsWith("/overview")) reads++; },
+  });
+  const button = page.getByTitle(/点击切换自动刷新间隔/);
+  await button.getByText("自动 30s").waitFor();
+  await page.waitForLoadState("networkidle");
+  const visibility = state => page.evaluate(value => {
+    Object.defineProperty(document, "visibilityState", {configurable:true,value});
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+  await visibility("hidden");
+  const before = reads;
+  await page.clock.runFor(90000);
+  assert.equal(reads, before);
+  counts.events_pending = "1";
+  await visibility("visible");
+  await button.getByText("自动 10s").waitFor();
+  assert.equal(reads, before+1);
+  counts.events_pending = "0";
+  await page.clock.runFor(10000);
+  await button.getByText("自动 30s").waitFor();
+});
+
 for (const scenario of ["empty","idle","running"]) {
   test("overview 60s polling " + scenario, async t => {
     const run = {id:"active",task_id:"a",mode:"FULL",status:"RUNNING",run_seq:1,
@@ -3541,7 +3617,7 @@ for (const scenario of ["empty","idle","running"]) {
     await page.clock.pauseAt(new Date("2026-12-06T04:00:05Z"));
     await page.getByLabel("管理员令牌",{exact:true}).fill("test");
     await page.getByRole("button",{name:"进入控制台"}).click();
-    await page.getByText("近期同步运行",{exact:true}).waitFor();
+    await page.getByText(scenario==="empty"?"连接你的 115 网盘":"近期同步运行",{exact:true}).waitFor();
     await page.waitForLoadState("networkidle");
     const counts = {};
     const pending = new Set();
@@ -3556,19 +3632,20 @@ for (const scenario of ["empty","idle","running"]) {
     page.on("requestfinished", req => pending.delete(req));
     page.on("requestfailed", req => { if (pending.delete(req)) failures++; });
     page.on("response", res => { if (pending.has(res.request()) && !res.ok()) failures++; });
-    for (let i=0;i<6;i++) {
+    const rounds = scenario === "running" ? 6 : 2;
+    for (let i=0;i<rounds;i++) {
       const done = page.waitForResponse(r => r.url().endsWith("/overview"));
-      await page.clock.runFor(10000);
+      await page.clock.runFor(60000 / rounds);
       await done;
       await page.waitForLoadState("networkidle");
     }
     t.diagnostic(JSON.stringify({scenario,counts,peak,failures}));
     assert.equal(failures,0);
-    assert.equal(counts["/api/v1/overview"],6);
+    assert.equal(counts["/api/v1/overview"],rounds);
     for (const config of ["settings/nas","settings/115","media-servers"])
       assert.equal(counts["/api/v1/"+config] ?? 0,0);
     await Promise.all([
-      page.waitForResponse(r=>r.url().endsWith("/settings/nas")),
+      page.waitForResponse(r=>r.url().endsWith("/sync-tasks")),
       page.evaluate(()=>dispatchEvent(new Event("vane:refresh"))),
     ]);
   });
@@ -3972,19 +4049,19 @@ test("single server saves without path mapping or explicit port", async t => {
       }
     },
   });
-  await go(page, "media/servers/new?from=setup");
+  await go(page, "media/servers/new");
   await page.getByLabel("服务器名称").fill("家庭 Emby");
   await page.getByLabel("上游地址").fill("http://192.168.1.20:8096");
   await page.getByLabel("API Key").fill("secret-key");
   await page.getByRole("button", { name: "保存服务器" }).first().click();
-  await page.waitForFunction(() => location.hash.startsWith("#/overview"));
+  await page.waitForURL("**/#/media/servers/srv-new");
   assert.equal(writes.length, 1);
   assert.equal(writes[0].listen_port, 10033);
   assert.equal(writes[0].resolver_host, undefined);
   assert.deepEqual(writes[0].resolver_allow_cidrs, undefined);
 });
 
-test("NAS setup step returns to overview after saving and hides STRM migration when zero managed videos exist", async t => {
+test("NAS settings stay in place after saving and hides STRM migration when zero managed videos exist", async t => {
   let saved = false;
   const page = await consolePage(t, {
     handle(req) {
@@ -3999,11 +4076,12 @@ test("NAS setup step returns to overview after saving and hides STRM migration w
       }
     },
   });
-  await go(page, "settings/nas?from=setup");
+  await go(page, "settings/nas");
   await page.getByLabel("NAS IP").fill("192.168.1.20");
   assert.equal(await page.getByText("受管 STRM 地址迁移").count(), 0);
   await page.getByRole("button", { name: "保存 NAS 地址" }).click();
-  await page.waitForFunction(() => location.hash.startsWith("#/overview"));
+  await page.getByText("NAS 地址已保存").waitFor();
+  assert.equal(new URL(page.url()).hash,"#/settings/nas");
 });
 
 test("output directory picker creates a new subdirectory under /media and enters it for selection", async t => {
@@ -4136,18 +4214,16 @@ test("scoped API keys can be created, shown once, and revoked under security set
   await page.getByText("已吊销", { exact: true }).waitFor();
 });
 
-test("playback guide on overview can be dismissed and re-expanded", async t => {
-  const page = await consolePage(t, {
-    extra: {
-      "/api/v1/settings/nas": { ip: "192.168.1.10", base: "http://192.168.1.10:10032", strict: true, proxy_port: 10033 },
-      "/api/v1/media-servers": [server("srv-1", "家庭", { route_host: null, listen_port: 10033 })],
-      "/api/v1/sync-tasks": [task("a", "家庭电影")],
-    },
-  });
-  await page.getByRole("button", { name: "已完成试播，收起" }).click();
-  await page.getByRole("button", { name: "重新展开向导" }).waitFor();
-  await page.getByRole("button", { name: "重新展开向导" }).click();
-  await page.getByText("http://192.168.1.10:10033", { exact: true }).waitFor();
+test("server playback address respects Host routing and disabled servers", async t => {
+  const page=await consolePage(t,{extra:{"/api/v1/media-servers":[
+    server("srv-1","主服",{route_host:"emby.local",listen_port:10033}),
+    server("srv-2","停用",{enabled:false,listen_port:10034}),
+  ]}});
+  await go(page,"media/servers/srv-1");
+  await page.getByText("http://emby.local:10033",{exact:true}).waitFor();
+  await go(page,"media/servers/srv-2");
+  await page.getByLabel("服务器名称").waitFor();
+  assert.equal(await page.getByRole("button",{name:"复制播放入口"}).count(),0);
 });
 
 test("task removal names the released root and only stops work after confirmation", async t => {
@@ -4182,8 +4258,10 @@ test("playback diagnostics link internal failures, export filtered rows and clea
     {...common, id: "stream", kind: "stream", status: 500, action: "origin", reason: "playback_policy", resource: "shared", range: "bytes=321-"},
     {...common, id: "internal", kind: "resolve", status: 404, action: "reject", reason: "resolver_scope", resource: "shared", listener: "internal"},
   ];
-  const page = await consolePage(t, {handle(req) {
+  let reads = 0;
+  const page = await consolePage(t, {clock:true, handle(req) {
     if (new URL(req.url()).pathname !== "/api/v1/playback-diagnostics") return;
+    if (req.method() === "GET") reads++;
     if (req.method() === "PUT") {
       enabled = req.postDataJSON().enabled;
       return {status: 204};
@@ -4192,6 +4270,11 @@ test("playback diagnostics link internal failures, export filtered rows and clea
   }});
   await go(page, "media/diagnostics");
   const start = page.getByText("开启诊断 15 分钟");
+  await start.waitFor();
+  await page.waitForLoadState("networkidle");
+  const before = reads;
+  await page.clock.runFor(12000);
+  assert.equal(reads, before);
   await start.click();
   await page.getByText(/进度 00:01:15/).waitFor();
   await page.getByLabel("筛选播放追踪").fill("stream");
@@ -4313,6 +4396,30 @@ test("download filters persist across pages, resolve a directory once and limit 
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });
 
+test("foreground idle keeps an active download polling until completion", async t => {
+  let done = false, reads = 0;
+  const page = await consolePage(t,{clock:true,handle(req){
+    if (new URL(req.url()).pathname.endsWith("/offline-tasks")) {
+      reads++;
+      return {json:offlinePage([offlineTask(1,"下载测试",{status:done?"COMPLETED":"DOWNLOADING"})],1)};
+    }
+  }});
+  await page.clock.pauseAt(new Date("2026-12-06T04:00:10Z"));
+  await go(page,"storage/downloads");
+  await page.getByText("下载测试").waitFor();
+  await page.clock.fastForward(130000);
+  await page.getByText("空闲暂停",{exact:true}).waitFor();
+  await page.waitForLoadState("networkidle");
+  const before = reads;
+  done = true;
+  await page.clock.runFor(30001);
+  await page.getByText(/自动刷新已暂停/).first().waitFor();
+  assert.equal(reads,before+1);
+  await page.clock.fastForward(600000);
+  await page.waitForLoadState("networkidle");
+  assert.equal(reads,before+1);
+});
+
 test("download polling pauses hidden, coalesces completions and slows down when idle", async t => {
   const quotas = [];
   let reads = 0, done = false;
@@ -4363,8 +4470,11 @@ test("download polling pauses hidden, coalesces completions and slows down when 
   await refreshed;
   assert.deepEqual(quotas,["GET","GET","POST"]);
   assert.equal(reads,3);
-  const idle = response("offline-tasks");
   await page.clock.fastForward(240000);
+  await page.getByText("空闲暂停",{exact:true}).waitFor();
+  assert.equal(reads,3);
+  const idle = response("offline-tasks");
+  await page.keyboard.press("Shift");
   await idle;
   assert.equal(reads,4);
   assert.equal(quotas.length,3);
@@ -4404,8 +4514,12 @@ test("download polling refreshes idle quota at ten minutes and merges accepted s
   await page.clock.fastForward(599000);
   assert.deepEqual(requests,["GET"]);
   const nextQuota=()=>page.waitForResponse(r=>r.url().endsWith("/offline-quota"));
-  const idle=nextQuota();
   await page.clock.fastForward(1100);
+  await page.getByText("空闲暂停",{exact:true}).waitFor();
+  assert.deepEqual(requests,["GET"]);
+  const idle=nextQuota();
+  await page.keyboard.press("Shift");
+  await page.clock.runFor(10);
   await idle;
   for (const id of ["abc","def"]) {
     await page.getByRole("button",{name:"添加云下载"}).click();
@@ -4610,4 +4724,120 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   assert.deepEqual(writes,[]);
   await button("返回网盘选择").click();
   await page.getByText("已选 2 / 200 项").waitFor();
+});
+
+test("unknown driver cannot inherit 115 login or switch to another download account", async t => {
+  const other = account("acct", "其他网盘", {driver_kind:"unknown"});
+  const page = await consolePage(t, {extra:{
+    "/api/v1/accounts":[other, account("second", "另一账号")],
+    "/api/v1/accounts/acct":other,
+  }});
+  await go(page, "storage/sources/acct?tab=auth");
+  await page.getByText("未知驱动", {exact:true}).first().waitFor();
+  assert.equal(await page.getByRole("button", {name:/扫码/}).count(), 0);
+  await go(page, "storage/downloads?account_id=acct");
+  await page.getByText("所选账号不支持云下载或已不可用").waitFor();
+});
+
+test("directory only account does not offer organizer or load task events", async t => {
+  const reads = [];
+  const page = await consolePage(t, {
+    extra:{"/api/v1/accounts":[account("acct","仅目录",{capabilities:{sync:true}})]},
+    handle(req) { reads.push(new URL(req.url()).pathname); },
+  });
+  await go(page,"tasks/a/sync");
+  await page.getByRole("button", {name:"选择目录", exact:true}).waitFor();
+  await go(page,"storage/organizer");
+  await page.getByText("当前账号不支持整理。").waitFor();
+  assert.ok(!reads.includes("/api/v1/sync-tasks/a/events"));
+});
+
+test("empty driver registry never requests 115 settings or opens the login dialog", async t => {
+  const reads = [];
+  const page = await consolePage(t, {
+    extra:{"/api/v1/drivers":[],"/api/v1/accounts":[]},
+    handle(req) { reads.push(new URL(req.url()).pathname); },
+  });
+  await go(page,"storage/sources?add=overview");
+  await page.getByText("暂无可用的扫码登录驱动。").waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  await go(page,"storage/drivers");
+  await page.getByText("暂无可配置的扫码登录驱动。").waitFor();
+  assert.ok(!reads.includes("/api/v1/settings/115"));
+});
+
+test("basic login preserves the draft and never requests a web session", async t => {
+  const writes = [];
+  const page = await consolePage(t, {handle(req) {
+    if (!req.url().includes("/accounts/115/")) return;
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "DELETE") {
+      writes.push([path, "DELETE"]);
+      return {status:204};
+    }
+    if (req.method() !== "POST") return;
+    writes.push([path, req.postDataJSON()]);
+    return {json:{session_id:"only", qrcode_content:"basic", expires_at:new Date(Date.now()+60000).toISOString()}};
+  }});
+  await go(page, "storage/sources?add=overview");
+  const dialog = page.getByRole("dialog");
+  const events = dialog.getByRole("checkbox", {name:/开启事件同步/});
+  await dialog.getByLabel("账号名称").fill("仅基础");
+  assert.ok(await events.isChecked());
+  await events.uncheck();
+  assert.equal(await dialog.getByLabel("账号名称").inputValue(), "仅基础");
+  await dialog.getByRole("button", {name:"生成授权二维码"}).click();
+  await dialog.getByText("等待 115 手机端扫码…").waitFor();
+  assert.deepEqual(writes,[["/api/v1/accounts/115/device-code",{account_name:"仅基础"}]]);
+  assert.ok(await events.isDisabled());
+  const regenerated = page.waitForResponse(res => res.url().endsWith("/device-code"));
+  await dialog.getByRole("button", {name:"重新生成二维码"}).click();
+  await regenerated;
+  await dialog.getByText("等待 115 手机端扫码…").waitFor();
+  assert.deepEqual(writes.slice(1), [["/api/v1/accounts/115/device-code/only","DELETE"],writes[0]]);
+  const closed = page.waitForResponse(res => res.url().endsWith("/device-code/only"));
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({state:"hidden"});
+  await closed;
+  assert.deepEqual(writes.slice(3), [["/api/v1/accounts/115/device-code/only","DELETE"]]);
+});
+
+test("partial combined login is cancelled before switching to basic login", async t => {
+  const writes = [];
+  const page = await consolePage(t, { handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (!path.includes("/accounts/115/")) return;
+    if (req.method() !== "GET") writes.push(req.method()+" "+path);
+    if (path.endsWith("device-code")) return {json:{session_id:"new",qrcode_content:"basic",expires_at:new Date(Date.now()+60000).toISOString()}};
+    return {json:{session_id:"mixed", state:req.method()==="DELETE" ? "cancelled" : "partial", cookie_ready:true, can_retry:true}};
+  }});
+  await go(page,"storage/sources?add=overview");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("账号名称").fill("保留名称");
+  await dialog.getByRole("button",{name:"生成授权二维码"}).click();
+  await dialog.getByRole("button",{name:"改为仅授权基础功能"}).click();
+  await dialog.getByRole("button",{name:"生成授权二维码"}).click();
+  await dialog.getByText("等待 115 手机端扫码…").waitFor();
+  assert.equal(await dialog.getByLabel("账号名称").inputValue(),"保留名称");
+  assert.deepEqual(writes,["POST /api/v1/accounts/115/combined-auth","DELETE /api/v1/accounts/115/combined-auth/mixed","POST /api/v1/accounts/115/device-code"]);
+});
+
+test("expired event login can be renewed independently while basic login stays active", async t => {
+  const acct = account("acct","现有账号",{events:{configured:true,enabled:false,issue_code:"AUTH_REQUIRED"}});
+  const page = await consolePage(t,{extra:{"/api/v1/accounts":[acct]}});
+  await go(page,"storage/sources/acct?tab=auth");
+  await page.getByText("需重新授权",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"扫码授权事件同步"}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"启用事件同步"}).count(),0);
+  await page.getByRole("button",{name:"扫码更新登录"}).first().click();
+  assert.equal(await page.getByRole("checkbox",{name:/同时更新并开启事件同步/}).isChecked(),false);
+});
+
+test("event support alone does not imply combined login", async t => {
+  const driver = {...registeredDriver, capabilities:{...registeredDriver.capabilities, combined_login:false}};
+  const page = await consolePage(t, {extra:{"/api/v1/drivers":[driver]}});
+  await go(page,"storage/sources?add=overview");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("账号名称").waitFor();
+  assert.equal(await dialog.getByRole("checkbox",{name:/开启事件同步/}).count(),0);
 });

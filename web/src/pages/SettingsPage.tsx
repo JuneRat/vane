@@ -39,7 +39,7 @@ const navItems = [
 ] as const;
 
 const tools = [
-  { id: "resources", label: "限流与后台容量", icon: Cpu },
+  { id: "resources", label: "并发与后台容量", icon: Cpu },
   { id: "webhook", label: "定点入库联调", icon: Webhook },
   { id: "nodes", label: "服务状态", icon: Cpu },
   { id: "reference", label: "运维与备份参考", icon: BookOpen },

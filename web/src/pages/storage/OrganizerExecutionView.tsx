@@ -20,6 +20,7 @@ const failures: Record<string, string> = {
 const stepStatuses: Record<string, string> = {
   PENDING: "待执行",
   IN_FLIGHT: "已派发，待核对",
+  RECEIVED: "已受理，待统一核验",
   VERIFIED: "已核验",
   REFUSED: "已拒绝",
 };
@@ -35,11 +36,11 @@ export function OrganizerExecutionView({
   busy: boolean;
   work: (key: string, fn: (signal: AbortSignal) => Promise<void>) => Promise<void>;
 }) {
-  const { seconds } = useConsole();
+  const { seconds, idlePaused } = useConsole();
   const execution = usePollingQuery<OrganizerExecution>(
     call,
     `/api/v1/organizer/executions/${id}`,
-    seconds ? 3 : 0,
+    value => seconds || (idlePaused && value && ["PENDING", "RUNNING"].includes(value.status)) ? 3 : 0,
     undefined,
     (value) => !!value.disposition || ["COMPLETED", "FAILED", "CANCELLED"].includes(value.status),
   );
@@ -47,6 +48,7 @@ export function OrganizerExecutionView({
   const revision = e ? Number(e.revision) : NaN;
   const terminal = !!e?.disposition || e?.status === "COMPLETED" || e?.status === "FAILED";
   const inFlight = e?.steps.filter(s => s.status === "IN_FLIGHT").length ?? 0;
+  const received = e?.steps.filter(s => s.status === "RECEIVED").length ?? 0;
   const hasInFlight = inFlight > 0;
   return (
     <Card
@@ -73,8 +75,9 @@ export function OrganizerExecutionView({
               {executionStatuses[e.status]}
             </Badge>
             <span className="text-xs text-muted">
-              已核验 {e.steps.filter((s) => s.status === "VERIFIED").length} / {e.steps.length} 步 ·
-              修订 {e.revision}
+              已核验 {e.steps.filter((s) => s.status === "VERIFIED").length} / {e.steps.length} 步
+              {received > 0 && ` · 已受理待核验 ${received} 步`}
+              {` · 修订 ${e.revision}`}
               {!e.disposition && inFlight > 1 && ` · 同批 ${inFlight} 项待核验`}
             </span>
           </div>

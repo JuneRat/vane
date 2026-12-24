@@ -22,16 +22,16 @@ type Props = {
 
 export function DriveBrowser(props: Props) {
   const route = useRoute();
-  const accounts = props.accounts.filter(a => a.status === "ACTIVE" && (!a.driver_kind || a.driver_kind === "115"));
+  const accounts = props.accounts.filter(a => a.status === "ACTIVE");
   const [choice, choose] = useState(route.query.get("account_id"));
-  const account = accounts.find(a => a.id === choice) ?? accounts[0];
+  const account = choice ? accounts.find(a => a.id === choice) : accounts[0];
   return <Card title="网盘管理" flush description="在同一目录勾选文件和文件夹，按策略预演改名与移动。"
     actions={account && <Select aria-label="管理网盘账号" value={account.id} disabled={props.busy}
       onChange={e => choose(e.target.value)}>
       {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
     </Select>}>
     {account ? <DirectoryContents {...props} account={account} key={account.id + ":" + account.token_version} />
-      : <div className="p-4"><ButtonLink href="#/storage/sources">连接可用的 115 账号</ButtonLink></div>}
+      : <div className="p-4"><ButtonLink href="#/storage/sources">连接支持整理的网盘账号</ButtonLink></div>}
   </Card>;
 }
 

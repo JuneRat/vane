@@ -1,3 +1,5 @@
+import { driverOf, supportsSync } from "../../lib/drivers";
+import { OutputRow } from "../../components/domain/OutputRow";
 import { OutputTargets } from "./OutputTargets";
 import { useState } from "react";
 import { Button, ButtonLink } from "../../components/ui/Button";
@@ -12,7 +14,7 @@ import { ScopedScan, TaskEventScan } from "../../components/domain/EventSync";
 import { submitManual } from "../../api/manual";
 import { LibraryRequests } from "../../components/domain/LibraryRequests";
 import { WebhookClients } from "../../components/domain/WebhookClients";
-import { diagnosticStatuses, diagnosticTones, runTones } from "../../lib/labels";
+import { runTones } from "../../lib/labels";
 import { RunStop, runStatuses } from "../../components/domain/RunDetailPanel";
 import { Prewarm } from "./Prewarm";
 import { PlaybackStats } from "../../components/domain/PlaybackStats";
@@ -40,16 +42,19 @@ function TaskQuickActions({
   call,
   act: after,
   onQuickScan,
+  account,
 }: {
+  account?: Account;
   task: Task;
   call: Call;
   act: Action;
   onQuickScan?: () => void;
 }) {
+  const { capabilities } = driverOf(account);
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      {onQuickScan && (
+      {capabilities.sync && onQuickScan && (
         <Button
           variant={task.has_records ? "secondary" : "primary"}
           size="sm"
@@ -59,7 +64,7 @@ function TaskQuickActions({
           {task.has_records ? "手动扫描" : "首次扫描"}
         </Button>
       )}
-      <Button
+      {capabilities.incremental && <Button
         variant="secondary"
         size="sm"
         disabled={busy}
@@ -82,7 +87,7 @@ function TaskQuickActions({
       >
         <RefreshCw size={12} />
         增量
-      </Button>
+      </Button>}
       {task.summary?.active_run && (
         <RunStop run={task.summary.active_run} call={call} act={act} />
       )}
@@ -90,11 +95,20 @@ function TaskQuickActions({
   );
 }
 
+type CreationProbe = { id: string; root: string; check?: DiagnosticCheck };
+
 export function TasksPage() {
+  // Carry only the saved output check across creation → detail. Reset all other state per task.
+  const { id } = useRoute();
+  const [probe, setProbe] = useState<CreationProbe>();
+  if (probe && id !== "new" && probe.id !== id) setProbe(undefined);
+  return <TaskView key={id || "list"} probe={probe} setProbe={setProbe} />;
+}
+
+function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe?: CreationProbe) => void }) {
   const { call, seconds } = useConsole(),
     route = useRoute(),
     creating = route.id === "new",
-    setup = creating && route.query.get("from") === "setup",
     section = route.section || "sync";
   const [statsTask, setStatsTask] = useState("");
   const [scanTask, setScanTask] = useState<Task | null>(null);
@@ -108,7 +122,7 @@ export function TasksPage() {
   const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts"),
     servers = usePollingQuery<Server[]>(
       call,
-      (creating && !setup) || (route.id && section === "media")
+      creating || (route.id && section === "media")
         ? "/api/v1/media-servers"
         : null,
     );
@@ -117,6 +131,9 @@ export function TasksPage() {
     query.data && !Array.isArray(query.data) ? query.data : undefined;
   const taskList = Array.isArray(query.data) ? query.data : undefined;
 
+  const syncAccounts = accounts.data?.filter(supportsSync) ?? [];
+  const owner = accounts.data?.find(a => a.id === task?.account_id);
+  const capabilities = driverOf(owner).capabilities;
   const groups = new Map<string, Task[]>();
   for (const item of taskList || []) {
     const source = item.source_task_id || item.id;
@@ -145,14 +162,22 @@ export function TasksPage() {
             <EmptyState title="先连接网盘账号" description="授权后，就能选择要同步的网盘目录。"
               action={<ButtonLink variant="primary" href={href("storage/sources", { add: "task" })}>添加网盘账号</ButtonLink>} />
           </Card>
+        ) : creating && !syncAccounts.length ? (
+          <EmptyState title="暂无支持目录同步的账号" action={<ButtonLink href={href("storage/sources")}>管理网盘账号</ButtonLink>} />
         ) : creating ? (
-          <TaskEditor
-            accounts={accounts.data || []}
-            servers={setup ? [] : servers.data || []}
-            call={call}
-            act={act}
-            onCreated={(saved, failed) => setup ? navigate("overview") : navigate(`tasks/${saved.id}/${failed ? "media" : "sync"}`, { created: failed ? "binding" : "scan" })}
-          />
+          <>
+            {servers.error && <p role="alert" className="text-xs text-warn">媒体服务器读取失败，可稍后绑定。{servers.error}</p>}
+            <TaskEditor
+              accounts={syncAccounts}
+              servers={servers.data || []}
+              call={call}
+              act={act}
+              onCreated={(saved, failed, check) => {
+                setProbe({id:saved.id, root:saved.local_root, check});
+                navigate(`tasks/${saved.id}/${failed ? "media" : "sync"}`, failed ? {created:"binding"} : {});
+              }}
+            />
+          </>
         ) : task ? (
           <>
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -187,17 +212,15 @@ export function TasksPage() {
                   </p>
                 </div>
               </div>
-              <TaskQuickActions task={task} call={call} act={act} />
+              <TaskQuickActions account={owner} task={task} call={call} act={act} />
             </div>
 
             {route.query.get("created") === "binding" && section === "media" && task.summary?.server_count === "0" &&
               <p role="alert" className="text-sm text-warn">同步目录已创建，绑定未保存。请在下方选择服务器并保存，无需重复创建。</p>}
-            {task.summary?.server_count === "0" && section !== "media" && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-xs text-warn" role="note">
-                <span>如需自动刷库或预热，可绑定媒体服务器。</span>
-                <ButtonLink size="sm" href={href(`tasks/${task.id}/media`)}>前往绑定媒体库</ButtonLink>
-              </div>
-            )}
+            {section === "sync" && !task.has_records && !task.summary?.active_run &&
+              <OutputRow key={JSON.stringify([task.id,task.local_root])} task={task} current call={call}
+                onRetry={() => setProbe(undefined)}
+                initialCheck={probe?.id === task.id && probe.root === task.local_root ? probe.check : undefined} />}
             {!task.has_records && !task.summary?.active_run &&
               section !== "sync" && (
                 <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>前往首次扫描</ButtonLink>
@@ -243,7 +266,7 @@ export function TasksPage() {
                 <TaskEditor
                   key={task.id}
                   task={task}
-                  accounts={accounts.data || []}
+                  accounts={syncAccounts}
                   call={call}
                   act={act}
                 />
@@ -296,15 +319,14 @@ export function TasksPage() {
               />
             ) : (
               <>
-              {route.query.get("created") === "scan" && !task.has_records && !task.summary?.active_run && (
-                <FirstScanBanner task={task} call={call} />
-              )}
-              <TaskEventScan key={task.id + "-scan"}
+              {!accounts.data ? <p>{accounts.error || "正在读取账号能力…"}</p> : !capabilities.sync ?
+                <p role="alert">当前驱动不支持目录同步，请检查账号配置。</p> :
+              <TaskEventScan events={capabilities.events} key={task.id + "-scan"}
                 task={task}
                 call={call}
                 act={act}
                 revision={revision}
-              />
+              />}
               <LibraryRequests key={task.id} taskId={task.id} call={call} seconds={seconds} revision={revision} />
               </>
             )}
@@ -411,6 +433,7 @@ export function TasksPage() {
 
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                           <TaskQuickActions
+                            account={accounts.data?.find(a => a.id === t.account_id)}
                             task={t}
                             call={call}
                             act={act}
@@ -438,7 +461,7 @@ export function TasksPage() {
             <EmptyState
               icon={FolderSync}
               title={"还没有同步目录"}
-              description={accounts.data?.length === 0 ? "先连接 115 网盘，再选择要同步的目录。" : "将网盘视频生成本地 STRM 文件，供 Emby 或 Jellyfin 读取。"}
+              description={accounts.data?.length === 0 ? "先连接网盘账号，再选择要同步的目录。" : "将网盘视频生成本地 STRM 文件，供 Emby 或 Jellyfin 读取。"}
               action={(accounts.data?.length === 0 ?
                 <ButtonLink variant="primary" href={href("storage/sources", { add: "task" })}>添加网盘账号</ButtonLink> :
                 <Button onClick={() => navigate("tasks/new")}>
@@ -472,48 +495,6 @@ export function TasksPage() {
             setDirectory={setScanDir}
           />
         </Drawer>
-      )}
-    </div>
-  );
-}
-
-function FirstScanBanner({ task, call }: { task: Task; call: Call }) {
-  const [check, setCheck] = useState<DiagnosticCheck | null>(null);
-  const { act, busy } = useAsyncAction(async () => {});
-  return (
-    <div className="space-y-2.5 rounded-xl border border-accent-line bg-accent-soft p-4 text-sm">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold text-ink">下一步 · 目录自检与首次扫描</h3>
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          loading={busy}
-          onClick={() =>
-            void act(async () => {
-              setCheck(null);
-              setCheck(
-                await call<DiagnosticCheck>(
-                  `/api/v1/sync-tasks/${task.id}/diagnostics/filesystem`,
-                  "POST",
-                  { expected_local_root: task.local_root },
-                ),
-              );
-            }, "")
-          }
-        >
-          {busy ? "正在检查写入权限…" : "先运行目录自检"}
-        </Button>
-      </div>
-      <p className="text-xs leading-relaxed text-secondary">
-        建议先点击「先运行目录自检」确认 <code className="font-mono text-ink">{task.local_root}</code> 可正常写入与原子替换，再在下方选择一个测试子目录并点击「扫描所选目录」。
-      </p>
-      {check && (
-        <div role="status" className="space-y-1 rounded-lg border border-line bg-surface px-3 py-2 text-xs wrap-anywhere">
-          <Badge tone={diagnosticTones[check.status]}>{diagnosticStatuses[check.status]}</Badge>{" "}
-          <span>{check.detail}</span>
-          {check.advice && <p className="text-secondary">{check.advice}</p>}
-        </div>
       )}
     </div>
   );

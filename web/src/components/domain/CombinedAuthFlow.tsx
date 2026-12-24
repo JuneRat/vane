@@ -28,11 +28,11 @@ const labels: Record<string, string> = {
   starting: "正在准备登录二维码…",
   pending: "请使用 115 手机端扫码并确认",
   scanned: "已扫码，请在手机端点击确认",
-  authorizing: "登录已确认，正在自动授权 OpenAPI…",
+  authorizing: "登录已确认，正在授权基础功能…",
   verifying: "正在核对两份凭据的 115 账号身份…",
   saving: "正在安全保存加密凭据，请稍候…",
   partial: "部分完成，尚未保存账号授权",
-  authorized: "OpenAPI 与事件同步授权均已完成",
+  authorized: "基础功能与事件同步授权均已完成",
   cancelled: "已取消本次授权",
   expired: "二维码会话已过期，请重新生成",
   failed: "授权未完成，请重新生成二维码",
@@ -44,18 +44,22 @@ export function CombinedAuthFlow({
   act,
   onCreated,
   onSaving,
+  name, onNameChange, onActiveChange, onBasic,
   onNavigateSettings,
 }: {
   account?: Account;
   call: Call;
   act: Action;
   onCreated?: () => void;
+  name: string;
+  onNameChange: (name: string) => void;
+  onActiveChange: (active: boolean) => void;
+  onBasic: () => void;
   onSaving: (saving: boolean) => void;
   onNavigateSettings?: () => void;
 }) {
   const settings = usePollingQuery<Open115Settings>(call, `${base}/settings/115`);
-  const [name, setName] = useState(account?.name || ""),
-    [session, setSession] = useState<Session | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [epoch, setEpoch] = useState(0);
@@ -142,7 +146,7 @@ export function CombinedAuthFlow({
         if (next.state === "authorized") {
           void callbacks.current.act(async () => {
             callbacks.current.onCreated?.();
-          }, "OpenAPI 与事件授权已完成");
+          }, "基础功能与事件授权已完成");
           return;
         }
         if (terminal.includes(next.state) || next.state === "partial") return;
@@ -174,7 +178,7 @@ export function CombinedAuthFlow({
     };
   }, [id, epoch, call, show]);
 
-  async function cancel() {
+  async function cancel(useBasic = false) {
     if (!session || running.current) return;
     running.current = true;
     const seq = ++generation.current;
@@ -184,6 +188,7 @@ export function CombinedAuthFlow({
       const next = await call<Session>(path(session.session_id), "DELETE");
       if (seq === generation.current) {
         show(next);
+        if (useBasic && next.state === "cancelled") onBasic();
         setEpoch((n) => n + 1);
       }
     } catch (e) {
@@ -245,15 +250,16 @@ export function CombinedAuthFlow({
     }
   }
 
+  const active = busy || (!!session && !terminal.includes(session.state));
+  useEffect(() => {
+    onActiveChange(active);
+    return () => onActiveChange(false);
+  }, [active, onActiveChange]);
   const saving = session?.state === "saving";
   const invalidAppId = session?.error_code === "app_id_invalid";
 
   return (
     <section className="space-y-4">
-      <p className="text-xs leading-relaxed text-muted">
-        一次授权播放、入库和事件监听。两份凭据分别加密保存。
-      </p>
-
       {settings.loading && !settings.data ? (
         <p className="text-xs text-muted">正在读取 115 驱动 App ID 配置…</p>
       ) : (
@@ -285,7 +291,7 @@ export function CombinedAuthFlow({
             maxLength={255}
             disabled={busy || saving}
             placeholder="例如：主 115 网盘"
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => onNameChange(e.target.value)}
           />
         </Field>
         <Button loading={busy} disabled={saving || !settings.data?.app_id}>
@@ -326,7 +332,7 @@ export function CombinedAuthFlow({
             </Badge>
             <Badge tone={session.openapi_ready ? "good" : "neutral"}>
               {session.openapi_ready ? <CheckCircle2 size={12} /> : <CircleDashed size={12} />}
-              OpenAPI：{session.openapi_ready ? "已验证" : "待完成"}
+              基础授权：{session.openapi_ready ? "已验证" : "待完成"}
             </Badge>
           </div>
 
@@ -334,14 +340,14 @@ export function CombinedAuthFlow({
             <p className="text-xs leading-relaxed text-warn">
               {session.openapi_ready
                 ? "两份凭据已验证，点击重试仅重新保存。"
-                : "已取得事件登录，OpenAPI 尚未完成；点击重试无需再次手机扫码。"}
+                : "已取得事件登录，基础授权尚未完成，点击重试无需再次手机扫码。"}
             </p>
           )}
 
           <div className="flex flex-wrap gap-2">
             {session.can_retry && !invalidAppId && (
               <Button type="button" size="sm" loading={busy} onClick={() => void retry()}>
-                {session.openapi_ready ? "重试保存" : "重试 OpenAPI 授权"}
+                {session.openapi_ready ? "重试保存" : "重试基础授权"}
               </Button>
             )}
             {!terminal.includes(session.state) && (
@@ -359,6 +365,12 @@ export function CombinedAuthFlow({
         </div>
       )}
 
+      {!busy && !invalidAppId && (session?.state === "partial" || session?.state === "failed" || (!session && error)) && (
+        <Button type="button" variant="secondary" onClick={() => {
+          if (session?.state === "partial") void cancel(true);
+          else onBasic();
+        }}>改为仅授权基础功能</Button>
+      )}
       {(error || session?.error || settings.error) && (
         <p
           role="alert"

@@ -158,7 +158,7 @@ export function AccountEditor({
 
       <Card
         title="危险操作"
-        description="停用或移除该 115 账号；不会删除网盘或本地已生成文件"
+        description="停用或移除该网盘账号；不会删除网盘或本地已生成文件"
       >
         <div className="flex flex-wrap items-center gap-2.5">
           {account.status !== "REAUTH_REQUIRED" && (
