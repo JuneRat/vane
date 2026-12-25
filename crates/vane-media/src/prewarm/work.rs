@@ -152,7 +152,24 @@ pub trait PrewarmWorkStore: ManagedVideoStore {
         task: TaskId,
         server: MediaServerId,
     ) -> Result<Option<BoundLibrary>, WorkStoreError>;
-    async fn file(&self, id: MediaFileId) -> Result<Option<MediaFile>, WorkStoreError>;
+    /// Due targets sharing the first target's server and discovery cursor.
+    async fn page_targets(
+        &self,
+        first: &Target,
+    ) -> Result<Vec<(Target, MediaFile)>, WorkStoreError>;
+    async fn skip_complete(
+        &self,
+        run: &RunSnapshot,
+        first: &Target,
+        videos: &[super::ManagedVideo],
+    ) -> Result<(), WorkStoreError>;
+    async fn advance_page(
+        &self,
+        run: &RunSnapshot,
+        first: &Target,
+        files: &[MediaFileId],
+        offset: u32,
+    ) -> Result<(), WorkStoreError>;
     async fn next_target(&self, task: TaskId) -> Result<Option<Target>, WorkStoreError>;
     async fn save(
         &self,
@@ -194,6 +211,7 @@ pub trait PrewarmEnvironment: Send + Sync {
         account: AccountId,
         play_key: Option<&PlayKey>,
     ) -> Result<ResourceState, EnvironmentError>;
+    fn playing(&self, server: MediaServerId, item: &str, source: &PlayRef) -> bool;
     fn play_ref(&self, source: &Source) -> Option<PlayRef>;
     fn schedule_refresh(&self, task: TaskId);
 }

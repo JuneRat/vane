@@ -2405,3 +2405,72 @@ async fn invalid_managed_sources_never_resolve_or_fall_back_to_the_origin() {
         assert_eq!(hits(&up, "/emby/Videos/42/stream").await, 0);
     }
 }
+
+#[tokio::test]
+async fn accepted_reports_renew_only_known_items_without_diagnostics() {
+    let up = MockServer::start().await;
+    Mock::given(path("/emby/Items/42/PlaybackInfo"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"MediaSources":[{"Id":"ms1","Path":MANAGED}]})),
+        )
+        .mount(&up)
+        .await;
+    for (endpoint, code) in [
+        ("Playing", 204),
+        ("Playing/Progress", 204),
+        ("Playing/Stopped", 204),
+    ] {
+        Mock::given(path(format!("/emby/Sessions/{endpoint}")))
+            .and(method("POST"))
+            .and(header("X-Emby-Token", GOOD))
+            .respond_with(ResponseTemplate::new(code))
+            .mount(&up)
+            .await;
+    }
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let id = servers[0].id;
+    let state = state(config(), servers, Arc::new(RecordingResolver::new()));
+    let app = state.proxy_router(8097);
+    let key = (
+        vane_core::ids::UserIdentity::parse("42").unwrap(),
+        PlayKey::new("key1").unwrap(),
+    );
+    let res = app
+        .clone()
+        .oneshot(stream("/emby/Items/42/PlaybackInfo", Some(GOOD), "UA"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(state.playback().is_active(&key));
+    for (endpoint, item, token, expected) in [
+        ("Playing/Stopped", "42", GOOD, false),
+        ("Playing/Progress", "99", GOOD, false),
+        ("Playing/Progress", "42", "bad", false),
+        ("Playing", "42", GOOD, true),
+        ("Playing/Progress", "42", GOOD, true),
+    ] {
+        // Expire activity deterministically, retaining the separately cached mapping.
+        assert!(
+            !state
+                .playback()
+                .is_active_at(&key, std::time::Instant::now() + Duration::from_secs(3600))
+        );
+        let data =
+            serde_json::json!({"ItemId":item,"PositionTicks":123,"Path":MANAGED_B}).to_string();
+        let req = Request::post(format!("/emby/Sessions/{endpoint}"))
+            .header("Host", "a.media")
+            .header("X-Emby-Token", token)
+            .header("Content-Length", data.len())
+            .body(Body::from(data.clone()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status().is_success(), token == GOOD);
+        assert_eq!(
+            up.received_requests().await.unwrap().last().unwrap().body,
+            data.as_bytes()
+        );
+        assert_eq!(state.playback().is_active(&key), expected);
+        assert_eq!(state.playback().busy(id, "42", &key), expected);
+    }
+}

@@ -309,7 +309,19 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
             let observe = (path.ends_with("/master.m3u8") || path.ends_with("/main.m3u8"))
                 && stream_item(&path).is_some()
                 && extract_client_token(&parts).is_some();
+            let report = parts
+                .extensions
+                .get::<crate::diagnostics::ReportCell>()
+                .cloned();
             let response = passthrough(&state, &server, parts, body).await;
+            if response.status().is_success()
+                && let Some(item) = report
+                    .as_ref()
+                    .and_then(|c| c.get())
+                    .and_then(|r| r.item.as_deref())
+            {
+                record_item(&state, &server, item).await;
+            }
             if response.status().is_success() && observe {
                 state
                     .usage()
@@ -354,10 +366,12 @@ async fn passthrough(
     body: Body,
 ) -> Response {
     vane_core::metrics::route("passthrough");
+    let info = is_playback_info(&parts.method, parts.uri.path());
+    let has_token = info.is_some() && extract_client_token(&parts).is_some();
     let headers = parts.headers;
     let upstream = state.upstream();
     let cfg = state.cfg();
-    if let Some(item) = is_playback_info(&parts.method, parts.uri.path()) {
+    if let Some(item) = info {
         // Remember original managed sources before adapting Jellyfin's
         // client-facing protocol. reqwest does not decompress, so
         // upstream is asked for an identity representation.
@@ -372,6 +386,12 @@ async fn passthrough(
             uri.path_and_query()
                 .map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned())
         );
+        let _negotiation = if has_token {
+            let known = state.playback_hints.get(&hint_key(server, &item)).await;
+            Some(state.playback().negotiate(server.id, &item, known))
+        } else {
+            None
+        };
         crate::diagnostics::playback_info(&body_bytes);
         let mut resp = match upstream
             .buffered(&parts.method, &url, &headers, body_bytes.to_vec())

@@ -161,6 +161,18 @@ impl PrewarmEnvironment for Environment<'_> {
             ) => ResourceState::Wait(delay),
         })
     }
+    fn playing(
+        &self,
+        server: vane_core::ids::MediaServerId,
+        item: &str,
+        source: &strm::PlayRef,
+    ) -> bool {
+        self.0.proxy.playback().busy(
+            server,
+            item,
+            &(source.user_id.clone(), source.play_key.clone()),
+        )
+    }
     fn play_ref(&self, source: &MediaSource) -> Option<strm::PlayRef> {
         let cfg = self.0.cfg();
         let path = source.path()?;

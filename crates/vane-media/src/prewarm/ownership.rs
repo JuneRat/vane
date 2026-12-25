@@ -53,6 +53,9 @@ impl ManagedVideo {
     pub fn id(&self) -> MediaFileId {
         self.id
     }
+    pub fn version(&self) -> u64 {
+        self.version
+    }
     pub fn local_path(&self) -> &str {
         &self.local_path
     }

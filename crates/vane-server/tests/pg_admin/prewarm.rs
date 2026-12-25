@@ -761,6 +761,7 @@ mod admission {
     // Pause inside admit, after the service has taken its binding or ownership snapshot.
     pub struct Gate<'a> {
         pub client: &'a dyn MediaControl,
+        pub playing: std::sync::atomic::AtomicBool,
         pub skip_read: std::sync::atomic::AtomicBool,
         pub waiting: tokio::sync::Notify,
         pub resume: tokio::sync::Notify,
@@ -828,6 +829,14 @@ mod admission {
             Ok(vane_media::prewarm::ResourceState::Ready)
         }
 
+        fn playing(
+            &self,
+            _: vane_core::ids::MediaServerId,
+            _: &str,
+            _: &vane_core::strm::PlayRef,
+        ) -> bool {
+            self.playing.load(std::sync::atomic::Ordering::SeqCst)
+        }
         fn play_ref(
             &self,
             source: &vane_media::metadata::Source,
@@ -848,9 +857,9 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
             let changes: &[&str] = if phase == "read" {
                 &["prewarm", "binding", "server"]
             } else if phase == "automatic" {
-                &["version", "replacement"]
+                &["version", "replacement", "playback"]
             } else {
-                &["generation", "binding", "server", "category", "version", "path", "replacement"]
+                &["generation", "binding", "server", "category", "version", "path", "replacement","playback"]
             };
             for &change in changes {
                 let fx = fixture(&pool).await;
@@ -885,6 +894,7 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                     .mount(&up)
                     .await;
                 let gate = admission::Gate {
+                    playing: AtomicBool::new(false),
                     client: app.media_control.as_ref(),
                     skip_read: AtomicBool::new(phase != "read"),
                     waiting: Default::default(),
@@ -906,6 +916,7 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                     _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("{phase}/{change} admission timeout"),
                 };
                 match change {
+                    "playback" => gate.playing.store(true, Ordering::SeqCst),
                     "generation" => settings(app, &uri, 10).await,
                     "prewarm" => {
                         let (code,body)=admin_call(app.clone(),"PUT",&uri,Some(TOKEN),Some(json!({"enabled":false}))).await;
@@ -1452,4 +1463,54 @@ async fn prewarm_activity_search_joins_inventory_without_persisting_titles() {
         );
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_shares_discovery_pages_and_skips_complete_items_without_probing() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task,uri) = setup_task(&fx).await;
+        let up = MockServer::start().await;
+        bind(&fx.app, task, &up, "JELLYFIN").await;
+        set_listing(&fx.storage, vec![
+            sfile("7001","A.mkv",100*1024*1024,"pca"),
+            sfile("7002","B.mkv",100*1024*1024,"pcb"),
+        ]);
+        fx.app.engine.run_scoped_full(task,"",vane_library_adapter::RunOptions::default()).await.unwrap();
+        sqlx::query("UPDATE task_prewarm SET max_items=2 WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE prewarm_targets SET ready_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        let root=fx.root();
+        Mock::given(method("GET")).and(path("/Items")).respond_with(move |req:&wiremock::Request|{
+            let q=req.url.query_pairs().collect::<std::collections::HashMap<_,_>>();
+            assert_eq!(q["Limit"],"2");
+            let rows=match q["StartIndex"].as_ref(){
+                "0"=>json!([{"Id":"outside1","Path":"/other/1"},{"Id":"outside2","Path":"/other/2"}]),
+                "2"=>{
+                    let mut b=item(&root,true);
+                    b["Id"]=json!("item2");
+                    b["Path"]=json!(format!("{root}/lib/B.strm"));
+                    b["MediaSources"][0]["Path"]=json!(std::fs::read_to_string(format!("{root}/lib/B.strm")).unwrap());
+                    json!([item(&root,true),b])
+                }
+                _=>panic!("unexpected page"),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({"Items":rows}))
+        }).mount(&up).await;
+        worker::targeted_step(&fx.app,task).await.unwrap();
+        let advanced:i64=sqlx::query_scalar("SELECT count(*) FROM prewarm_targets WHERE task_id=$1 AND discovery_offset=2 AND attempts=0 AND next_attempt_at<NOW()+interval '5 seconds'").bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
+        assert_eq!(advanced,2);
+        sqlx::query("UPDATE prewarm_targets SET next_attempt_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        worker::targeted_step(&fx.app,task).await.unwrap();
+        let view=worker::view(&pool,task).await.unwrap();
+        assert_eq!((view.automatic_pending,view.automatic_skipped),(0,2));
+        assert_eq!(up.received_requests().await.unwrap().len(),2);
+        settings(&fx.app,&uri,2).await;
+        due(&pool,task).await;
+        worker::step(&fx.app,task).await.unwrap();
+        let row=prewarm::get(&pool,task).await.unwrap().unwrap();
+        assert_eq!(row.state["skipped"],2);
+        assert_eq!(row.state["offset"],2);
+        assert_eq!(up.received_requests().await.unwrap().len(),3);
+    }).await;
 }

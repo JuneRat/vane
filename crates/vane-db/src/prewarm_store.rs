@@ -124,13 +124,90 @@ impl PrewarmWorkStore for PgPrewarmStore {
         })
         .transpose()
     }
-    async fn file(
+    async fn page_targets(
         &self,
-        id: vane_core::ids::MediaFileId,
-    ) -> Result<Option<vane_library::entity::MediaFile>, WorkStoreError> {
-        media_files::get(&self.pool, id)
-            .await
-            .map_err(|_| WorkStoreError)
+        first: &Target,
+    ) -> Result<Vec<(Target, vane_library::entity::MediaFile)>, WorkStoreError> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            file: crate::rows::MediaFileRow,
+            attempts: i32,
+        }
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT f.*,q.attempts FROM prewarm_targets q
+            JOIN media_files f ON f.id=q.media_file_id AND f.task_id=q.task_id
+            WHERE q.task_id=$1 AND q.media_server_id=$2 AND q.discovery_offset=$3
+            AND q.ready_at<=NOW() AND q.next_attempt_at<=NOW()
+            ORDER BY q.created_at,q.media_file_id LIMIT 100",
+        )
+        .bind(first.task().as_uuid())
+        .bind(first.server().as_uuid())
+        .bind(i32::try_from(first.offset()).map_err(|_| WorkStoreError)?)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|_| WorkStoreError)?;
+        rows.into_iter()
+            .map(|row| {
+                let file = vane_library::entity::MediaFile::try_from(row.file)
+                    .map_err(|_| WorkStoreError)?;
+                let target = Target::new(
+                    first.task(),
+                    file.id(),
+                    first.server(),
+                    first.offset(),
+                    u32::try_from(row.attempts).map_err(|_| WorkStoreError)?,
+                )?;
+                Ok((target, file))
+            })
+            .collect()
+    }
+    async fn skip_complete(
+        &self,
+        run: &RunSnapshot,
+        first: &Target,
+        videos: &[ManagedVideo],
+    ) -> Result<(), WorkStoreError> {
+        let versions = videos
+            .iter()
+            .map(|v| i64::try_from(v.version()).map_err(|_| WorkStoreError))
+            .collect::<Result<Vec<_>, _>>()?;
+        // Count only rows removed under the same policy and inventory version.
+        sqlx::query("WITH policy AS (
+            SELECT task_id FROM task_prewarm WHERE task_id=$1 AND generation=$2 AND auto_new FOR UPDATE
+        ), done AS (
+            DELETE FROM prewarm_targets q USING policy p,media_files f,unnest($4::uuid[],$5::bigint[]) v(id,version)
+            WHERE q.task_id=p.task_id AND q.media_server_id=$3 AND q.media_file_id=v.id
+              AND f.id=v.id AND f.task_id=q.task_id AND f.row_version=v.version
+              AND q.discovery_offset=$6 AND q.ready_at<=NOW() AND q.next_attempt_at<=NOW()
+            RETURNING q.task_id
+        ) UPDATE task_prewarm SET state=jsonb_set(state,'{automatic}',
+            COALESCE(state->'automatic','{}'::jsonb) || jsonb_build_object('skipped',
+            COALESCE((state->'automatic'->>'skipped')::bigint,0)+(SELECT COUNT(*) FROM done)))
+            WHERE task_id=$1 AND generation=$2 AND EXISTS(SELECT 1 FROM done)")
+            .bind(run.task().as_uuid()).bind(run.generation()).bind(first.server().as_uuid())
+            .bind(videos.iter().map(|v|v.id().as_uuid()).collect::<Vec<_>>()).bind(versions)
+            .bind(i32::try_from(first.offset()).map_err(|_|WorkStoreError)?)
+            .execute(&self.pool).await.map_err(|_|WorkStoreError)?;
+        Ok(())
+    }
+    async fn advance_page(
+        &self,
+        run: &RunSnapshot,
+        first: &Target,
+        files: &[vane_core::ids::MediaFileId],
+        offset: u32,
+    ) -> Result<(), WorkStoreError> {
+        sqlx::query("UPDATE prewarm_targets q SET discovery_offset=$5,next_attempt_at=NOW()+interval '2 seconds'
+            WHERE q.task_id=$1 AND q.media_server_id=$2 AND q.media_file_id=ANY($3)
+            AND q.discovery_offset=$4 AND q.ready_at<=NOW() AND q.next_attempt_at<=NOW()
+            AND EXISTS(SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$6 AND p.auto_new)")
+            .bind(run.task().as_uuid()).bind(first.server().as_uuid())
+            .bind(files.iter().map(|id|id.as_uuid()).collect::<Vec<_>>())
+            .bind(i32::try_from(first.offset()).map_err(|_|WorkStoreError)?)
+            .bind(i32::try_from(offset).map_err(|_|WorkStoreError)?)
+            .bind(run.generation()).execute(&self.pool).await.map_err(|_|WorkStoreError)?;
+        Ok(())
     }
     async fn next_target(&self, task: TaskId) -> Result<Option<Target>, WorkStoreError> {
         prewarm::next_target(&self.pool, task)

@@ -124,10 +124,21 @@ impl Diagnostics {
         req: Request,
         next: Next,
     ) -> Response {
-        let Some(window) = self.0.load_full().filter(|w| Instant::now() < w.until) else {
+        let window = self.0.load_full().filter(|w| Instant::now() < w.until);
+        let kind = kind.or_else(|| extra_kind(&req, listener, window.is_some()));
+        if window.is_none() && !matches!(kind, Some("start" | "progress")) {
+            return next.run(req).await;
+        }
+        let (mut req, report) = observe_report(req, kind.unwrap_or_default());
+        if matches!(kind, Some("start" | "progress"))
+            && let Some(cell) = &report
+        {
+            req.extensions_mut().insert(cell.clone());
+        }
+        let Some(window) = window else {
             return next.run(req).await;
         };
-        let Some(kind) = kind.or_else(|| extra_kind(&req, listener)) else {
+        let Some(kind) = kind else {
             return next.run(req).await;
         };
         let started = Instant::now();
@@ -154,7 +165,6 @@ impl Diagnostics {
             reason: kind,
             steps: Vec::new(),
         };
-        let (req, report) = observe_report(req, kind);
         let trace = RefCell::new(Trace {
             started,
             key: window.key,
@@ -202,12 +212,12 @@ impl Diagnostics {
     }
 }
 
-fn extra_kind(req: &Request, listener: &str) -> Option<&'static str> {
+fn extra_kind(req: &Request, listener: &str, tracing: bool) -> Option<&'static str> {
     if listener != "client" {
         return None;
     }
     let path = req.uri().path();
-    if crate::proxy::is_playback_info(req.method(), path).is_some() {
+    if tracing && crate::proxy::is_playback_info(req.method(), path).is_some() {
         return Some("info");
     }
     if req.method() != Method::POST {
@@ -333,12 +343,12 @@ fn byte_range(h: &HeaderMap, response: bool) -> Option<String> {
     Some(parsed.unwrap_or_else(|| "invalid".into()))
 }
 
-struct Report {
+pub(crate) struct Report {
     ticks: Option<String>,
     session: Option<String>,
-    item: Option<String>,
+    pub(crate) item: Option<String>,
 }
-type ReportCell = Arc<OnceLock<Report>>;
+pub(crate) type ReportCell = Arc<OnceLock<Report>>;
 fn ticks(v: &serde_json::Value) -> Option<String> {
     v.as_u64()
         .map(|n| n.to_string())

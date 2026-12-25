@@ -157,7 +157,7 @@ impl ProxyState {
             .build();
         let playback_hints = Cache::builder()
             .max_capacity(50_000)
-            .time_to_live(cfg.mapping_ttl)
+            .time_to_idle(cfg.mapping_ttl)
             .build();
         let upstream = upstream::UpstreamClient::new().map_err(ProxyInitError)?;
         let mut key_hasher = blake3::Hasher::new();

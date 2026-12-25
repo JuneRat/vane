@@ -276,21 +276,6 @@ impl<'a> PrewarmService<'a> {
         if !task.enabled() {
             return Ok(());
         }
-        let Some(file) = self.store.file(target.file()).await? else {
-            return Ok(());
-        };
-        let Some(expected_video) = ManagedVideo::for_task(&task, &file) else {
-            let disposition = if matches!(file.status(), FileStatus::Writing | FileStatus::Moving) {
-                TargetDisposition::Defer {
-                    offset: target.offset(),
-                    failed: false,
-                }
-            } else {
-                TargetDisposition::Finish
-            };
-            self.store.settle(&run, &target, disposition).await?;
-            return Ok(());
-        };
         let Some(binding) = self.store.binding(task_id, target.server()).await? else {
             self.store
                 .settle(&run, &target, TargetDisposition::Finish)
@@ -322,118 +307,163 @@ impl<'a> PrewarmService<'a> {
         {
             return Ok(());
         }
+        let mut pending = Vec::new();
+        for (queued, file) in self.store.page_targets(&target).await? {
+            if let Some(video) = ManagedVideo::for_task(&task, &file) {
+                pending.push((queued, video));
+            } else {
+                let disposition =
+                    if matches!(file.status(), FileStatus::Writing | FileStatus::Moving) {
+                        TargetDisposition::Defer {
+                            offset: queued.offset(),
+                            failed: false,
+                        }
+                    } else {
+                        TargetDisposition::Finish
+                    };
+                self.store.settle(&run, &queued, disposition).await?;
+            }
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
         let limit = run.policy().max_items().min(100) as u16;
         let query = VideoQuery::new(binding.library(), target.offset(), limit)?;
-        let result = async {
-            let permit = self.control.admit(binding.server().id()).await?;
-            if !self
-                .current(&task, &binding, &run, WorkMode::Automatic, None)
-                .await?
-            {
-                return Ok(Some(Outcome::Wait));
-            }
-            let page = self
-                .control
-                .videos(&permit, binding.server(), &query)
-                .await?;
-            drop(permit);
-            if page.items().len() > usize::from(limit) {
-                return Err(PrewarmError::Protocol);
-            }
-            let count = page.items().len();
-            let root = task.local_root().as_str().trim_end_matches('/');
-            let matched = page.into_items().into_iter().find(|item| {
-                item.path().is_some_and(|path| {
-                    let host = binding
-                        .server()
-                        .map_item_path_to_host(path)
-                        .unwrap_or_else(|| path.into());
-                    host.strip_prefix(root)
-                        .and_then(|rel| rel.strip_prefix('/'))
-                        == file.local_rel_path()
-                })
-            });
-            if let Some(item) = matched {
-                let mut progress = Progress::default();
-                progress.begin(run.policy(), OffsetDateTime::now_utc())?;
-                return self
-                    .inspect_loaded_item(
-                        &task,
-                        &binding,
-                        &run,
-                        &mut progress,
-                        item,
-                        WorkMode::Automatic,
-                        Some(&expected_video),
-                        &mut inspection,
-                    )
-                    .await
-                    .map(Some);
-            }
-            let disposition = if count < usize::from(limit) {
-                target.failed_at(0)
-            } else {
-                TargetDisposition::Defer {
-                    offset: target
-                        .offset()
-                        .saturating_add(count as u32)
-                        .min(i32::MAX as u32),
-                    failed: false,
-                }
-            };
-            let exhausted = matches!(disposition, TargetDisposition::Failed);
-            if self.store.settle(&run, &target, disposition).await? && count < usize::from(limit) {
-                if exhausted {
-                    tracing::warn!(task=%task_id,server=%target.server(),file=%target.file(),"prewarm not found");
-                } else {
-                    tracing::info!(task=%task_id,server=%target.server(),file=%target.file(),"prewarm discovery pending");
-                }
-            }
-            Ok(None)
-        }
-        .await;
-        match result {
-            Ok(Some(
-                outcome @ (Outcome::Skipped | Outcome::End | Outcome::Warmed { more: false }),
-            )) => {
-                let disposition = if matches!(outcome, Outcome::Warmed { .. }) {
-                    TargetDisposition::Warmed
-                } else {
-                    TargetDisposition::Finish
-                };
-                if self.store.settle(&run, &target, disposition).await? {
-                    inspection.report(task_id, &binding, Ok(outcome), false);
-                }
-            }
-            Ok(Some(outcome @ (Outcome::Warmed { more: true } | Outcome::Wait))) => {
-                if self
-                    .store
-                    .settle(
-                        &run,
-                        &target,
-                        TargetDisposition::Defer {
-                            offset: target.offset(),
-                            failed: false,
-                        },
-                    )
-                    .await?
-                {
-                    inspection.report(task_id, &binding, Ok(outcome), false);
-                }
-            }
-            Ok(None) => {}
+        let page = match self
+            .read_page(&task, &binding, &run, WorkMode::Automatic, &query)
+            .await
+        {
+            Ok(Some(page)) => page,
+            Ok(None) => return Ok(()),
             Err(error) => {
-                let disposition = target.failed();
-                let retry = !matches!(disposition, TargetDisposition::Failed);
-                if self.store.settle(&run, &target, disposition).await? {
-                    inspection.report(task_id, &binding, Err(&error), retry);
+                // A failed page is not evidence that every target failed.
+                self.store.settle(&run, &target, target.failed()).await?;
+                if pending.len() > 1 {
+                    self.store
+                        .pace(&run, Self::deadline(&run, false)?, WorkMode::Automatic)
+                        .await?;
                 }
                 return Err(error);
             }
+        };
+        if !self.registry.current(task_id, &binding).await? {
+            return Ok(());
         }
-        let next = Self::deadline(&run, false)?;
-        self.store.pace(&run, next, WorkMode::Automatic).await?;
-        Ok(())
+        let count = page.items().len();
+        let root = task.local_root().as_str().trim_end_matches('/');
+        let mut items = std::collections::HashMap::new();
+        for item in page.into_items() {
+            if let Some(path) = item.path() {
+                let host = binding
+                    .server()
+                    .map_item_path_to_host(path)
+                    .unwrap_or_else(|| path.into());
+                if let Some(rel) = host
+                    .strip_prefix(root)
+                    .and_then(|rel| rel.strip_prefix('/'))
+                {
+                    items.entry(rel.to_owned()).or_insert(item);
+                }
+            }
+        }
+        let mut misses = Vec::new();
+        let mut complete = Vec::new();
+        let mut probe = None;
+        for (queued, video) in pending {
+            let Some(item) = items.get(video.local_path()) else {
+                if count == usize::from(limit) {
+                    misses.push(queued.file());
+                } else {
+                    let disposition = queued.failed_at(0);
+                    let exhausted = matches!(disposition, TargetDisposition::Failed);
+                    if self.store.settle(&run, &queued, disposition).await? {
+                        if exhausted {
+                            tracing::warn!(task=%task_id,server=%queued.server(),file=%queued.file(),"prewarm not found");
+                        } else {
+                            tracing::info!(task=%task_id,server=%queued.server(),file=%queued.file(),"prewarm discovery pending");
+                        }
+                    }
+                }
+                continue;
+            };
+            if item.sources().iter().all(|s| s.complete()) {
+                complete.push(video);
+            } else if probe.is_none() {
+                probe = Some((queued, video, item));
+            }
+        }
+        if !complete.is_empty() {
+            self.store.skip_complete(&run, &target, &complete).await?;
+        }
+        if !misses.is_empty() {
+            let offset = target
+                .offset()
+                .checked_add(count as u32)
+                .ok_or(PrewarmError::Protocol)?;
+            self.store
+                .advance_page(&run, &target, &misses, offset)
+                .await?;
+        }
+        let Some((target, expected_video, item)) = probe else {
+            return Ok(());
+        };
+        inspection.file = Some(target.file());
+        let mut progress = Progress::default();
+        progress.begin(run.policy(), OffsetDateTime::now_utc())?;
+        let result = self
+            .inspect_loaded_item(
+                &task,
+                &binding,
+                &run,
+                &mut progress,
+                item,
+                WorkMode::Automatic,
+                Some(&expected_video),
+                &mut inspection,
+            )
+            .await;
+        let disposition = match &result {
+            Ok(Outcome::Warmed { more: false }) => TargetDisposition::Warmed,
+            Ok(Outcome::Skipped | Outcome::End) => TargetDisposition::Finish,
+            Ok(Outcome::Wait | Outcome::Warmed { more: true }) => TargetDisposition::Defer {
+                offset: target.offset(),
+                failed: false,
+            },
+            Err(_) => target.failed(),
+        };
+        let retry = result.is_err() && !matches!(disposition, TargetDisposition::Failed);
+        if self.store.settle(&run, &target, disposition).await? {
+            inspection.report(task_id, &binding, result.as_ref().copied(), retry);
+        }
+        if matches!(result, Ok(Outcome::Warmed { .. })) {
+            // Successful confirmation replaces the crash guard with normal spacing.
+            self.store
+                .pace(&run, Self::deadline(&run, false)?, WorkMode::Automatic)
+                .await?;
+        }
+        result.map(|_| ())
+    }
+
+    async fn read_page(
+        &self,
+        task: &SyncTask,
+        binding: &BoundLibrary,
+        run: &RunSnapshot,
+        mode: WorkMode,
+        query: &VideoQuery,
+    ) -> Result<Option<crate::metadata::Page>, PrewarmError> {
+        let permit = self.control.admit(binding.server().id()).await?;
+        if !self.current(task, binding, run, mode, None).await? {
+            return Ok(None);
+        }
+        let page = self
+            .control
+            .videos(&permit, binding.server(), query)
+            .await?;
+        if page.items().len() > usize::from(query.limit()) {
+            return Err(PrewarmError::Protocol);
+        }
+        Ok(Some(page))
     }
 
     async fn first_binding(
@@ -504,36 +534,37 @@ impl<'a> PrewarmService<'a> {
         progress: &mut Progress,
         inspection: &mut Inspection,
     ) -> Result<Outcome, PrewarmError> {
-        let query = VideoQuery::new(binding.library(), progress.offset(), 1)?;
-        let permit = self.control.admit(binding.server().id()).await?;
-        if !self
-            .current(task, binding, run, WorkMode::Scheduled, None)
+        let limit = (run.policy().max_items() - progress.checked()).min(100) as u16;
+        let query = VideoQuery::new(binding.library(), progress.offset(), limit)?;
+        let Some(page) = self
+            .read_page(task, binding, run, WorkMode::Scheduled, &query)
             .await?
-        {
+        else {
             return Ok(Outcome::Wait);
-        }
-        let page = self
-            .control
-            .videos(&permit, binding.server(), &query)
-            .await?;
-        drop(permit);
-        if page.items().len() > 1 {
-            return Err(PrewarmError::Protocol);
-        }
-        let Some(item) = page.into_items().into_iter().next() else {
-            return Ok(Outcome::End);
         };
-        self.inspect_loaded_item(
-            task,
-            binding,
-            run,
-            progress,
-            item,
-            WorkMode::Scheduled,
-            None,
-            inspection,
-        )
-        .await
+        let mut items = page.items().iter().peekable();
+        while let Some(item) = items.next() {
+            inspection.file = None;
+            let outcome = self
+                .inspect_loaded_item(
+                    task,
+                    binding,
+                    run,
+                    progress,
+                    item,
+                    WorkMode::Scheduled,
+                    None,
+                    inspection,
+                )
+                .await?;
+            // Only skips can be consumed together. A probe, retry or wait always
+            // returns to the durable scheduler with the exact current cursor.
+            if !matches!(outcome, Outcome::Skipped) || items.peek().is_none() {
+                return Ok(outcome);
+            }
+            progress.advance(run.policy(), Attempt::Skipped, OffsetDateTime::now_utc())?;
+        }
+        Ok(Outcome::End)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -543,7 +574,7 @@ impl<'a> PrewarmService<'a> {
         binding: &BoundLibrary,
         run: &RunSnapshot,
         progress: &mut Progress,
-        item: Item,
+        item: &Item,
         mode: WorkMode,
         expected: Option<&ManagedVideo>,
         inspection: &mut Inspection,
@@ -566,6 +597,9 @@ impl<'a> PrewarmService<'a> {
             return Ok(Outcome::Skipped);
         };
         if vane_core::path::validate_relative_path(rel).is_err() {
+            return Ok(Outcome::Skipped);
+        }
+        if item.sources().iter().all(|source| source.complete()) {
             return Ok(Outcome::Skipped);
         }
         let references: Option<Vec<_>> = item
@@ -628,6 +662,12 @@ impl<'a> PrewarmService<'a> {
             return Ok(Outcome::Wait);
         }
         if mode == WorkMode::Scheduled && !self.store.save(run, deadline, progress).await? {
+            return Ok(Outcome::Wait);
+        }
+        if self
+            .environment
+            .playing(binding.server().id(), item.id(), reference)
+        {
             return Ok(Outcome::Wait);
         }
         tracing::info!(task=%task.id(),server=%binding.server().id(),file=inspection.file.map(|id|id.to_string()),"prewarm probing");

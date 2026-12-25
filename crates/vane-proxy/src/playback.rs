@@ -6,8 +6,8 @@
 //! (10 minutes by default). When the media server's `ffmpeg` then asks
 //! `:19798/p/…` for the link, the proxy consults the window: an active key is
 //! a transcoding session somebody is watching → `P0`; anything else is a
-//! background probe → `P2`. The window is the proxy's own state — it only
-//! feeds the class hint in `ResolveRequest`; `vane-library-adapter` enforces it.
+//! background probe → `P2`. Background prewarming also yields to in-flight
+//! negotiations. A negotiation alone never grants access or promotes priority.
 
 use std::{
     collections::HashMap,
@@ -15,13 +15,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use vane_core::ids::{PlayKey, UserIdentity};
+use vane_core::ids::{MediaServerId, PlayKey, UserIdentity};
 /// A provider key is unique only within the verified 115 account.
 pub type PlaybackKey = (UserIdentity, PlayKey);
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Pending {
+    server: MediaServerId,
+    item: String,
+    source: Option<PlaybackKey>,
+}
 
 /// `play_key → last seen` with a TTL; pruned on every write and lookup.
 pub struct ActivePlaybackWindow {
     ttl: Duration,
+    negotiating: Mutex<HashMap<Pending, usize>>,
     entries: Mutex<HashMap<PlaybackKey, Instant>>,
 }
 
@@ -39,8 +47,39 @@ impl ActivePlaybackWindow {
     pub fn new(ttl: Duration) -> Self {
         Self {
             ttl,
+            negotiating: Mutex::default(),
             entries: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Protect a cold item while the server is still discovering its sources.
+    pub(crate) fn negotiate(
+        &self,
+        server: MediaServerId,
+        item: &str,
+        source: Option<PlaybackKey>,
+    ) -> Negotiation<'_> {
+        let key = Pending {
+            server,
+            item: item.to_owned(),
+            source,
+        };
+        *self
+            .negotiating
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key.clone())
+            .or_default() += 1;
+        Negotiation { window: self, key }
+    }
+
+    pub fn busy(&self, server: MediaServerId, item: &str, source: &PlaybackKey) -> bool {
+        self.negotiating
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .any(|p| (p.server == server && p.item == item) || p.source.as_ref() == Some(source))
+            || self.is_active(source)
     }
 
     /// How long a sighting keeps a key active.
@@ -93,6 +132,27 @@ impl ActivePlaybackWindow {
     }
 }
 
+pub(crate) struct Negotiation<'a> {
+    window: &'a ActivePlaybackWindow,
+    key: Pending,
+}
+
+impl Drop for Negotiation<'_> {
+    fn drop(&mut self) {
+        let mut active = self
+            .window
+            .negotiating
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = active.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                active.remove(&self.key);
+            }
+        }
+    }
+}
+
 fn prune(entries: &mut HashMap<PlaybackKey, Instant>, now: Instant, ttl: Duration) {
     entries.retain(|_, seen| now.saturating_duration_since(*seen) < ttl);
 }
@@ -103,6 +163,27 @@ mod tests {
 
     fn key(s: &str) -> PlaybackKey {
         (UserIdentity::parse("42").unwrap(), PlayKey::new(s).unwrap())
+    }
+
+    #[test]
+    fn negotiations_yield_only_matching_items_or_sources_until_last_drop() {
+        let w = ActivePlaybackWindow::new(Duration::from_secs(60));
+        let a = MediaServerId::generate();
+        let b = MediaServerId::generate();
+        let known = key("known");
+        let other = key("other");
+        let first = w.negotiate(a, "1", None);
+        let second = w.negotiate(a, "1", None);
+        drop(first);
+        assert!(w.busy(a, "1", &other));
+        assert!(!w.busy(b, "1", &other));
+        let mapped = w.negotiate(a, "2", Some(known.clone()));
+        assert!(w.busy(b, "7", &known));
+        assert!(!w.is_active(&known));
+        drop(second);
+        drop(mapped);
+        assert!(!w.busy(a, "1", &other));
+        assert!(!w.busy(b, "7", &known));
     }
 
     #[test]
