@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, File, Folder, RefreshCw } from "lucide-react";
-import type { Account, DirectoryPage } from "../../api";
+import { DirectoryBrowser } from "../../components/domain/DirectoryBrowser";
+import type { Account, Directory, DirectoryPage } from "../../api";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Input, Select } from "../../components/ui/FormControls";
@@ -17,7 +18,7 @@ type Props = {
   rules: OrganizerRule[];
   busy: boolean;
   create: (account: string) => void;
-  preview: (rule: OrganizerRule, page: Listing, ids: string[], order?: string[]) => void;
+  preview: (rule: OrganizerRule, page: Listing, ids: string[], order?: string[], target?: Directory) => void;
 };
 
 export function DriveBrowser(props: Props) {
@@ -50,6 +51,9 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
   const rule = choices.find(r => r.id === policy);
   const [override, setOverride] = useState<{key:string; order:string[]}>();
   const key = JSON.stringify([rule?.id, rule?.rule_hash]);
+  const [picking, setPicking] = useState(false);
+  const [destination, setDestination] = useState<{key: string; dir: Directory}>();
+  const target = destination?.key === key ? destination.dir : undefined;
   const order = override?.key === key ? override.order : rule?.config.addon_order ?? [];
   const live = useRef<AbortController | null>(null);
   const read = useCallback(async (offset: string, before?: Listing) => {
@@ -80,7 +84,7 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
   }, [read, revision]);
   async function open(id: string) {
     if (picked.length && !await confirmAction("切换或刷新目录会清空已选项目，是否继续？")) return;
-    setOverride(undefined); setPicked([]); setSearch(""); setPage(undefined);
+    setOverride(undefined); setDestination(undefined); setPicking(false); setPicked([]); setSearch(""); setPage(undefined);
     setParent(id); refresh(v => v+1);
   }
   const rows = [...(page?.directories ?? []).map(d => ({...d, size_bytes:null})), ...(page?.files ?? [])]
@@ -113,14 +117,14 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
         <span className="text-xs text-secondary">已选 {picked.length} / 200 项</span>
         <Button variant="ghost" size="sm" disabled={busy || !picked.length} onClick={() => setPicked([])}>清空选择</Button>
         <div className="min-w-0 grow">
-          <Select aria-label="整理策略" value={rule?.id ?? ""} disabled={busy} onChange={e => {setOverride(undefined); setPolicy(e.target.value);}}>
+          <Select aria-label="整理策略" value={rule?.id ?? ""} disabled={busy} onChange={e => {setDestination(undefined); setPicking(false); setOverride(undefined); setPolicy(e.target.value);}}>
             <option value="">选择整理策略</option>
             {choices.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
           </Select>
         </div>
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => create(account.id)}>新增策略</Button>
         <Button size="sm" loading={busy} disabled={!page || loading || !!error || !rule || !picked.length || atRoot}
-          onClick={() => page && rule && preview(rule, page, picked, rule.config.addons?.length ? order : undefined)}>应用策略并预演</Button>
+          onClick={() => page && rule && preview(rule, page, picked, rule.config.addons?.length ? order : undefined, target)}>应用策略并预演</Button>
       </div>
       {rule && !!rule.config.addons?.length && <div className="space-y-2 rounded-lg border border-line p-3">
         <div className="flex items-center justify-between"><span className="font-medium">附加策略 · 仅本次</span>
@@ -128,7 +132,13 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
         </div>
         <AddonOrder title={rule.name} addons={rule.config.addons} order={order} disabled={busy} change={order => setOverride({key,order})} />
       </div>}
-      {rule && <p className="text-xs text-secondary wrap-anywhere">归档至 {rule.target_dir_path} · {rule.auto_trigger_sync ? "整理后触发入库" : "不触发入库"}</p>}
+      {rule && <p className="text-xs text-secondary wrap-anywhere">归档至 {target?.path ?? rule.target_dir_path} · {rule.auto_trigger_sync ? "整理后触发入库" : "不触发入库"}</p>}
+      {rule && <div className="flex gap-2">
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => setPicking(true)}>更改本次归档目标</Button>
+        {target && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDestination(undefined)}>恢复默认目标</Button>}
+        {picking && <DirectoryBrowser call={call} accountId={account.id} onClose={() => setPicking(false)}
+          onSelect={dir => { setDestination({key, dir}); setPicking(false); }} />}
+      </div>}
       <p className="text-xs text-muted">{atRoot ? "请先进入独立的下载目录。根目录仅供浏览。" : "文件夹会递归整理。单选视频时请同时勾选需要的同级字幕。搜索不会取消已有勾选。"}</p>
     </div>
     {error && <p role="alert" className="p-4 text-danger">{error}</p>}

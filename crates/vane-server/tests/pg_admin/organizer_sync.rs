@@ -1088,6 +1088,9 @@ async fn check_recycled_events(pool: &sqlx::PgPool, task: &SyncTask, execution: 
     events::commit_snapshot(pool, account, 1, &full, &[])
         .await
         .unwrap();
+    // A complete snapshot does not clear a gap left by the partial read.
+    assert!(check().await.unwrap().is_empty());
+    assert!(events::acknowledge_gap(pool, account).await.unwrap());
     for root in ["/Inbox/child", "/Inbox"] {
         sqlx::query("UPDATE sync_tasks SET remote_root_path=$1 WHERE id=$2")
             .bind(root)
@@ -1118,7 +1121,7 @@ async fn manual_batch(mode: &'static str) {
     event_cases::with_event_database(move |pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
         suspend_periodic_for_test(&fx.app).await;
-        chains(&fx);
+        crate::organizer_cases::chains(&fx);
         let account = create_account(&fx.app, "manual-policy").await;
         sqlx::query("UPDATE accounts SET quota_config=quota_config || $2 WHERE id=$1")
             .bind(account.as_uuid())
@@ -1168,10 +1171,11 @@ async fn manual_batch(mode: &'static str) {
         fx.storage.listing_paths.store(false, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(listing["files"].as_array().unwrap().len(), 2);
         assert!(!listing.to_string().contains("pickcode-never-expose"));
-        let body = json!({"name":"manual","manual":true,"account_id":account.to_string(),
+        let mut body = json!({"name":"manual","manual":true,"account_id":account.to_string(),
             "target_dir_id":"20","target_dir_path":"/Archive","config":{"cleanup_mode":mode,
                 "addons":[{"name":"LTX","position":"SUFFIX","text":"LTX","separator":"-","file":true,"folder":false}],
                 "addon_order":[] }});
+        if mode=="KEEP" { body["target_dir_id"]=json!("40");body["target_dir_path"]=json!("/Other"); }
         let (code, rule) = admin_call(
             fx.app.clone(),
             "POST",
@@ -1184,7 +1188,6 @@ async fn manual_batch(mode: &'static str) {
         assert_eq!(rule["manual"], true);
         let id = rule["id"].as_str().unwrap();
         let uri = format!("/api/v1/organizer/rules/{id}");
-        let mut body = body;
         body["name"] = json!("another");
         body["config"]["check_minutes"] = json!(10);
         assert_eq!(
@@ -1211,9 +1214,11 @@ async fn manual_batch(mode: &'static str) {
             .0,
             200
         );
-        let selection = json!({"account_id":account.to_string(),"rule_hash":rule["rule_hash"],
+        let mut selection = json!({"account_id":account.to_string(),"rule_hash":rule["rule_hash"],
             "parent_id":"10","parent_path":"/Inbox","ids":["100","50"],"addon_order":["LTX"]});
+        if mode=="KEEP" {selection["target_dir_id"]=json!("20"); selection["target_dir_path"]=json!("/Archive");}
         for (field, value) in [
+            ("target_dir_id",json!("10")),("target_dir_path",json!("/Wrong")),
             ("addon_order",json!(["missing"])),
             ("addon_order",json!(["LTX","LTX"])),
             ("ids", json!(["100", "100"])),
@@ -1252,6 +1257,7 @@ async fn manual_batch(mode: &'static str) {
         assert_eq!(code, 200, "{plan}");
         assert_eq!(fx.storage.ancestor_calls.lock().unwrap().len(), if inline_path { 0 } else { 2 });
         assert_eq!(plan["source_path"], "/Inbox");
+        if mode=="KEEP" {assert_eq!(plan["target_path"],"/Archive");}
         assert_eq!(plan["addon_order"],json!(["LTX"]));
         for item in plan["items"].as_array().unwrap(){
             assert!(item["files"][0]["target_name"].as_str().unwrap().ends_with("-LTX.mp4"));
@@ -1316,7 +1322,20 @@ async fn manual_batch(mode: &'static str) {
         };
         let done = wait_execution(&fx, execution).await;
         assert_eq!(done.journal.snapshot().status, Status::Completed);
-        assert_eq!(sync_request_ids(&pool, execution).await.len(), 2);
+        let requests = sync_request_ids(&pool, execution).await;
+        assert_eq!(requests.len(), 2);
+        for request in requests {
+            let saved = handoffs::get(&pool, request).await.unwrap().unwrap();
+            assert_eq!(saved.completion.effective_rule().target_dir_id, "20");
+            assert_eq!(saved.handoff.snapshot().task.as_ref().unwrap().task_id, task.id().as_uuid().to_string());
+            assert!(saved.handoff.directory().absolute_path.starts_with("/Archive/"));
+        }
+        if mode=="KEEP" {
+            let root:(String,String)=sqlx::query_as("SELECT root_id,root_path FROM organizer_claim_scopes WHERE execution_id=$1").bind(execution).fetch_one(&pool).await.unwrap();
+            assert_eq!(root,("20".into(),"/Archive".into()));
+            assert_eq!(sqlx::query_scalar::<_,String>("SELECT target_dir_id FROM organizer_rules WHERE id=$1").bind(Uuid::parse_str(id).unwrap()).fetch_one(&pool).await.unwrap(),"40");
+            assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM organizer_task_claims WHERE execution_id=$1").bind(execution).fetch_one(&pool).await.unwrap(),1);
+        }
         {
             let reads=fx.storage.listing_calls.lock().unwrap();
             let scans=|parent:&str| reads.iter().filter(|(id,_,_)|id==parent).count();

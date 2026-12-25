@@ -652,6 +652,7 @@ mod tests {
                 vec!["Existing".into()],
                 Some(crate::PlanBinding {
                     manual_source_path: None,
+                    manual_target_path: None,
                     rule_id: uuid::Uuid::now_v7().to_string(),
                     rule_hash: "a".repeat(64),
                     account_id: uuid::Uuid::now_v7().to_string(),
@@ -1053,6 +1054,7 @@ mod tests {
                 vec!["OldTrash".into()],
                 Some(crate::PlanBinding {
                     manual_source_path: None,
+                    manual_target_path: None,
                     rule_id: uuid::Uuid::now_v7().to_string(),
                     rule_hash: "a".repeat(64),
                     account_id: uuid::Uuid::now_v7().to_string(),
@@ -1221,6 +1223,7 @@ mod tests {
                 target_names,
                 Some(crate::PlanBinding {
                     manual_source_path: None,
+                    manual_target_path: None,
                     rule_id: uuid::Uuid::now_v7().to_string(),
                     rule_hash: "a".repeat(64),
                     account_id: uuid::Uuid::now_v7().to_string(),
@@ -1321,6 +1324,7 @@ mod tests {
                 target_names,
                 Some(crate::PlanBinding {
                     manual_source_path: None,
+                    manual_target_path: None,
                     rule_id: uuid::Uuid::now_v7().to_string(),
                     rule_hash: "a".repeat(64),
                     account_id: uuid::Uuid::now_v7().to_string(),

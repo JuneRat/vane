@@ -1134,7 +1134,14 @@ async fn offline_organizer_cas_tamper_rule_changes_and_locks_are_fenced() {
             Some(json!({"name":"edited"})),
         )
         .await;
-        assert_eq!(status, 200);
+        // The editor must preserve restart eligibility. Simulate an out-of-band
+        // change separately so the recovery fence is still exercised.
+        assert_eq!(status, 409);
+        sqlx::query("UPDATE organizer_rules SET name='edited' WHERE id=$1")
+            .bind(rule)
+            .execute(&pool)
+            .await
+            .unwrap();
         let result = resume_offline(&fx.app, id, cancel).await.unwrap();
         assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
         assert_eq!(

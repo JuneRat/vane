@@ -87,6 +87,7 @@ export type NamingTrace = {
   steps: { index: number; name: string; input: string; output: string | null; status: string }[];
 };
 export type OrganizerDraft = {
+  policy_id?: string | null;
   name: string;
   account_id: string;
   source_dir_id: string;
@@ -135,6 +136,7 @@ export function recycleSummary(items: OrganizerItem[]) {
 }
 export type OrganizerPlan = {
   addon_order?: string[];
+  target_path?: string | null;
   source_path?: string | null;
   rule_hash?: string | null;
   superseded_by?: string | null;

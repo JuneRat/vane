@@ -21,9 +21,10 @@ impl AdmissionExecution {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum ExecutionClaimScope {
     New {
+        target_path: Option<String>,
         rule_id: Uuid,
         environment: Environment,
     },
@@ -161,6 +162,11 @@ where
                     &mut lease,
                     ExecutionClaimScope::New {
                         rule_id: rule,
+                        target_path: plan
+                            .snapshot()
+                            .binding
+                            .as_ref()
+                            .and_then(|b| b.manual_target_path.clone()),
                         environment,
                     },
                 )

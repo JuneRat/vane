@@ -49,7 +49,7 @@ fn upstream(error: OrchestrationError) -> Recheck {
 }
 
 fn chain_matches(nodes: &[PathNode], request: &repo::StoredSyncRequest) -> bool {
-    let rule = &request.completion.snapshot().rule;
+    let rule = request.completion.effective_rule();
     let directory = request.handoff.directory();
     let Some(task) = &request.handoff.snapshot().task else {
         return false;

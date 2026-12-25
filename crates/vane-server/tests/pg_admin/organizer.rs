@@ -210,3 +210,65 @@ async fn organizer_snapshot_tampering_and_upstream_failures_leave_no_partial_pla
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn shared_policy_preserves_inbox_destinations_and_requires_new_auto_consent() {
+    event_cases::with_event_database(|pool| async move {
+        let fx=fixture(&pool).await;
+        chains(&fx);
+        let account=create_account(&fx.app,"shared-policy").await;
+        let url="/api/v1/organizer/rules";
+        let (code,policy)=admin_call(fx.app.clone(),"POST",url,Some(TOKEN),Some(json!({
+            "account_id":account.to_string(),"name":"shared","manual":true,"target_dir_id":"20","target_dir_path":"/Archive"
+        }))).await;
+        assert_eq!(code,201,"{policy}");
+        let uri=format!("{url}/{}",policy["id"].as_str().unwrap());
+        let mut ids=vec![];
+        for (src,path,dst,target) in [("10","/Inbox","20","/Archive"),("30","/Trash","40","/Other")] {
+            let (code,row)=admin_call(fx.app.clone(),"POST",url,Some(TOKEN),Some(json!({
+                "account_id":account.to_string(),"name":path,"policy_id":policy["id"],
+                "source_dir_id":src,"source_dir_path":path,"target_dir_id":dst,"target_dir_path":target,
+                "config":{"auto_execute":true}
+            }))).await;
+            assert_eq!(code,201,"{row}");
+            assert_eq!(row["policy_id"],policy["id"]);
+            ids.push(Uuid::parse_str(row["id"].as_str().unwrap()).unwrap());
+        }
+        for patch in [json!({"enabled":false}),json!({"config":{"cleanup_mode":"DELETE"}})]{
+            assert_eq!(admin_call(fx.app.clone(),"PATCH",&uri,Some(TOKEN),Some(patch)).await.0,409);
+        }
+        assert_eq!(admin_call(fx.app.clone(),"DELETE",&uri,Some(TOKEN),None).await.0,409);
+        let (code,result)=admin_call(fx.app.clone(),"PATCH",&uri,Some(TOKEN),Some(json!({"target_dir_id":"40","target_dir_path":"/Other"}))).await;
+        assert_eq!(code,200,"{result}");
+        let old=organizer::get(&pool,ids[0]).await.unwrap().unwrap();
+        assert_eq!(old.target_dir_id,"20");
+        assert!(old.rule().unwrap().params().config.auto_execute);
+        let change=json!({"config":{"min_video_bytes":1234}});
+        let (code,result)=admin_call(fx.app.clone(),"PATCH",&uri,Some(TOKEN),Some(change)).await;
+        assert_eq!(code,200,"{result}");
+        for (id,target) in ids.iter().zip(["/Archive","/Other"]){
+            let row=organizer::get(&pool,*id).await.unwrap().unwrap();
+            assert_eq!(row.target_dir_path,target);
+            let rule=row.rule().unwrap();
+            assert!(!rule.params().config.auto_execute);
+            assert_eq!(rule.params().config.min_video_bytes,1234);
+        }
+        assert_ne!(old.updated_at,organizer::get(&pool,ids[0]).await.unwrap().unwrap().updated_at);
+        let stale=json!({"config":old.config_json});
+        assert_eq!(admin_call(fx.app.clone(),"PATCH",&format!("{url}/{}",ids[0]),Some(TOKEN),Some(stale)).await.0,409);
+        let child_uri=format!("{url}/{}",ids[0]);
+        let (code,detached)=admin_call(fx.app.clone(),"PATCH",&child_uri,Some(TOKEN),Some(json!({"policy_id":null}))).await;
+        assert_eq!(code,200,"{detached}");
+        assert!(detached["policy_id"].is_null());
+        assert_eq!(detached["config"]["min_video_bytes"],1234);
+        let (code,_)=admin_call(fx.app.clone(),"PATCH",&uri,Some(TOKEN),Some(json!({"config":{"min_video_bytes":4567}}))).await;
+        assert_eq!(code,200);
+        let (code,linked)=admin_call(fx.app.clone(),"PATCH",&child_uri,Some(TOKEN),Some(json!({"policy_id":policy["id"]}))).await;
+        assert_eq!(code,200,"{linked}");
+        assert_eq!(linked["config"]["min_video_bytes"],4567);
+        assert_ne!(linked["config"]["auto_execute"],true);
+        assert_eq!(linked["target_dir_id"],"20");
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM organizer_runs").fetch_one(&pool).await.unwrap(),0);
+    }).await;
+}

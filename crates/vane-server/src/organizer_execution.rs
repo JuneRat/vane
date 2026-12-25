@@ -122,6 +122,7 @@ async fn checked_binding(
     {
         return Err(ExecutionError::BindingChanged);
     }
+    let rule = rule.plan_target(plan)?;
     let target_path = rule.params().target_dir_path.clone();
     let Some(paths) = roots else {
         return Ok((info, target_path));

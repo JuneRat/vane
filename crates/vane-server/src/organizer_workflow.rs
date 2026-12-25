@@ -85,6 +85,7 @@ impl IsolationCheck {
             only_organizer,
             admission_timeout,
             Default::default(),
+            None,
         )
         .await
     }
@@ -95,6 +96,7 @@ impl IsolationCheck {
         only_organizer: bool,
         admission_timeout: Duration,
         mut paths: organizer::Paths,
+        active_rule: Option<&str>,
     ) -> WorkflowResult<Self> {
         let mut records = {
             let mut conn = app.pool.acquire().await.map_err(DbError::from)?;
@@ -107,7 +109,11 @@ impl IsolationCheck {
         if !only_organizer || records.iter().any(|r| r.kind == "organizer") {
             ids.extend(extra.iter().map(|id| (*id).to_owned()));
             for record in &records {
-                if only_organizer && record.kind != "organizer" {
+                // The actual roots of this operation are already in extra. Keep
+                // the complete registry for the subsequent consistency check.
+                if record.kind != "task"
+                    && active_rule.is_some_and(|id| record.id.to_string() == id)
+                {
                     continue;
                 }
                 ids.insert(record.source_id.clone());
@@ -286,6 +292,7 @@ pub(crate) async fn check_execution_roots(
         false,
         Duration::from_secs(30),
         paths,
+        Some(&p.id),
     )
     .await?;
     check.rule(rule)?;
@@ -360,10 +367,10 @@ pub(crate) async fn selected_plan(
     path: &str,
     ids: &[String],
     order: Option<&[String]>,
+    target: Option<(&str, &str)>,
 ) -> WorkflowResult<OrganizerPlan> {
     let policy = row.rule()?;
-    let rule = policy.with_selection(parent, path, order)?;
-    let binding = policy.manual_binding(parent, path)?;
+    let (rule, binding) = policy.with_selection(parent, path, order, target)?;
     let (plan, roots) = observe(app, row.account_id, &rule, binding, Some(ids), None).await?;
     roots.recheck(app).await?;
     Ok(plan)
@@ -473,6 +480,7 @@ async fn observe(
         false,
         organizer::READ_ADMISSION_TIMEOUT,
         paths,
+        Some(&p.id),
     )
     .await?;
     check.rule(rule)?;

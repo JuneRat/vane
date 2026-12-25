@@ -1137,6 +1137,20 @@ const organizerPlan = {
   ],
 };
 
+test("inbox shares a policy without inheriting its target or automatic permission", async t => {
+  const policy = {...organizerRule, id:"policy", name:"电影", manual:true, source_dir_id:"",source_dir_path:"",config:organizerConfig};
+  const page = await consolePage(t, {extra:{"/api/v1/organizer/rules": {rules:[policy],write_enabled:false}}});
+  await go(page,"storage/organizer");
+  await page.getByRole("button",{name:"新增规则",exact:true}).click();
+  const editor=page.getByRole("dialog",{name:"新增收件箱规则"});
+  await editor.getByLabel("收件箱整理策略").selectOption("policy");
+  assert.equal(await editor.getByLabel("归档目标目录路径").inputValue(),"");
+  assert.equal(await editor.getByRole("switch",{name:/自动归档/}).isChecked(),false);
+  await editor.getByText(/沿用共享策略/).waitFor();
+  await editor.getByLabel("收件箱整理策略").selectOption("");
+  await editor.getByText(/视频筛选 ·/).waitFor();
+});
+
 test("new organizer rules summarize defaults and keep management separate", async (t) => {
   const page = await consolePage(t, {
     viewport: { width: 390, height: 844 },
@@ -1454,7 +1468,7 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
     await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-formats-${width}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
   }
   await page.getByRole("button", { name: "执行选中整理（1）" }).click();
-  await page.getByText("执行选中的 1 项整理，移动 2 个视频、2 个字幕并按预演改名？杂项和原目录全部保留。", { exact: true }).waitFor();
+  await page.getByText("执行选中的 1 项整理，移动 2 个视频、2 个字幕至 /Archive 并按预演改名？杂项和原目录全部保留。", { exact: true }).waitFor();
   await page.getByRole("dialog", { name: "确认操作" }).getByRole("button", { name: "取消", exact: true }).click();
   assert.equal(requests.length, 0);
 });
@@ -4662,6 +4676,7 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   const root = {id:"0",name:"",path:"/"};
   const inbox = {id:"10",name:"下载目录",path:"/下载目录"};
   const archive = {id:"20",name:"归档目录",path:"/归档目录"};
+  const alternate = {id:"40",name:"家庭电影",path:"/家庭电影"};
   const policy = {...organizerRule,manual:true,name:"电影策略",source_dir_id:"",source_dir_path:"",
     target_dir_path:archive.path,config:{...organizerConfig,cleanup_mode:"DELETE"},rule_hash:"b".repeat(64)};
   let created, selected;
@@ -4675,16 +4690,17 @@ test("drive browser creates a manual strategy, selects mixed entries across page
     if(url.pathname.endsWith("/directories")){
       const parent=url.searchParams.get("parent_id");
       const more=url.searchParams.get("offset")==="100";
+      if(parent==="40")return {json:{current:alternate,breadcrumbs:[root,alternate],directories:[],next_offset:null}};
       if(parent==="20")return {json:{current:archive,breadcrumbs:[root,archive],directories:[],next_offset:null}};
       if(parent==="10")return {json:{current:inbox,breadcrumbs:[root,inbox],
         directories:more?[]:[{id:"90",name:"影片目录",path:"/下载目录/影片目录"}],
         files:more?[{id:"9007199254740995",name:"独立电影.mkv",size_bytes:"9999999999"}]:
           [{id:"102",name:"跳过我.mp4",size_bytes:"100000000"}],next_offset:more?null:"100"}};
-      return {json:{current:root,breadcrumbs:[root],directories:[inbox,archive],files:[],next_offset:null}};
+      return {json:{current:root,breadcrumbs:[root],directories:[inbox,archive,alternate],files:[],next_offset:null}};
     }
     if(url.pathname.endsWith("/selection")){
       selected=req.postDataJSON();
-      return {json:{...organizerPlan,addon_order:selected.addon_order,source_path:inbox.path,rule_hash:policy.rule_hash,cleanup_mode:"DELETE",write_enabled:true,execution_supported_item_ids:["ready"]}};
+      return {json:{...organizerPlan,target_path:selected.target_dir_path,addon_order:selected.addon_order,source_path:inbox.path,rule_hash:policy.rule_hash,cleanup_mode:"DELETE",write_enabled:true,execution_supported_item_ids:["ready"]}};
     }
     if(url.pathname.endsWith("/execute"))writes.push(req.postDataJSON());
   }});
@@ -4734,9 +4750,14 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   await button("恢复默认组合").click();
   await page.getByText("执行顺序 · 电影策略 → 收藏 → LTX").waitFor();
   await page.getByLabel("启用附加策略 收藏").uncheck();
+  await button("更改本次归档目标").click();
+  await page.getByRole("region",{name:"网盘目录选择"}).getByRole("button",{name:/家庭电影/}).click();
+  await button("选择当前目录").click();
+  await page.getByText(/归档至 .*家庭电影/).waitFor();
   await button("应用策略并预演").click();
   await page.getByRole("region",{name:"预演结果"}).waitFor();
-  assert.deepEqual(selected,{addon_order:["LTX"],account_id:"acct",rule_hash:policy.rule_hash,parent_id:"10",parent_path:inbox.path,ids:["90","9007199254740995"]});
+  assert.deepEqual(selected,{target_dir_id:"40",target_dir_path:alternate.path,addon_order:["LTX"],account_id:"acct",rule_hash:policy.rule_hash,parent_id:"10",parent_path:inbox.path,ids:["90","9007199254740995"]});
+  await page.getByText(/下载目录 → .*家庭电影/).waitFor();
   await button("查看杂项").click();
   const detail=page.getByRole("dialog",{name:"拟清理的杂项"});
   await detail.getByText(/清空后的原目录/).waitFor();

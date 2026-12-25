@@ -54,7 +54,7 @@ ORGANIZER_TABLES = (
     "organizer_sync_completions", "organizer_sync_requests", "organizer_alerts",
     "organizer_task_claims", "organizer_claim_scopes", "organizer_execution_dispositions",
 )
-SCHEMA_VERSIONS = {"2026122302", "2026122303", "2026122304", "2026122401", "2026122402", "2026122501"}
+SCHEMA_VERSIONS = {"2026122302", "2026122303", "2026122304", "2026122401", "2026122402", "2026122501", "2026122502"}
 
 
 def organizer_inventory_sql():

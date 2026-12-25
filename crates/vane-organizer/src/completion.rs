@@ -22,6 +22,7 @@ pub struct ArchivedDirectory {
 }
 
 pub struct ExecutionCompletion {
+    effective: OrganizerRule,
     snapshot: CompletionSnapshot,
     directories: Vec<ArchivedDirectory>,
 }
@@ -57,6 +58,7 @@ impl ExecutionCompletion {
                 "completion binding or status mismatch",
             ));
         }
+        let effective = rule.plan_target(plan)?;
         let mut directories = Vec::new();
         if let Some(name) = &snapshot.rule.config.append_folder {
             for command in journal.commands() {
@@ -65,16 +67,16 @@ impl ExecutionCompletion {
                     parent_step: None,
                     ..
                 } = command
-                    && parent_id != &snapshot.rule.target_dir_id
+                    && parent_id != &effective.params().target_dir_id
                 {
                     return Err(OrganizerError::InvalidExecution("archive parent mismatch"));
                 }
             }
             directories.push(ArchivedDirectory {
                 step_index: 0,
-                directory_id: snapshot.rule.target_dir_id.clone(),
+                directory_id: effective.params().target_dir_id.clone(),
                 name: name.clone(),
-                absolute_path: snapshot.rule.target_dir_path.clone(),
+                absolute_path: effective.params().target_dir_path.clone(),
             });
         } else if snapshot.rule.config.merge_existing_folders {
             let mut seen_ids = std::collections::BTreeSet::new();
@@ -84,7 +86,7 @@ impl ExecutionCompletion {
                     parent_step: None,
                     name,
                 } = command
-                    && parent_id == &snapshot.rule.target_dir_id
+                    && parent_id == &effective.params().target_dir_id
                 {
                     let dir_id = journal.directory_id(index)?.to_owned();
                     if seen_ids.insert(dir_id.clone()) {
@@ -94,7 +96,7 @@ impl ExecutionCompletion {
                             name: name.clone(),
                             absolute_path: format!(
                                 "{}/{}",
-                                snapshot.rule.target_dir_path.trim_end_matches('/'),
+                                effective.params().target_dir_path.trim_end_matches('/'),
                                 name
                             ),
                         });
@@ -111,7 +113,7 @@ impl ExecutionCompletion {
                     .find(|i| i.item_id() == item_id)
                     .and_then(|i| i.folder_name())
                     && let Some((show_id, _)) = baseline.iter().find(|(_, fact)| {
-                        fact.parent_id == snapshot.rule.target_dir_id
+                        fact.parent_id == effective.params().target_dir_id
                             && fact.is_dir
                             && fact.name == folder
                     })
@@ -152,7 +154,7 @@ impl ExecutionCompletion {
                         name: show_name.clone(),
                         absolute_path: format!(
                             "{}/{}",
-                            snapshot.rule.target_dir_path.trim_end_matches('/'),
+                            effective.params().target_dir_path.trim_end_matches('/'),
                             show_name
                         ),
                     });
@@ -167,7 +169,7 @@ impl ExecutionCompletion {
                     name,
                 } = command
                 {
-                    if parent_id != &snapshot.rule.target_dir_id {
+                    if parent_id != &effective.params().target_dir_id {
                         return Err(OrganizerError::InvalidExecution("archive parent mismatch"));
                     }
                     directories.push(ArchivedDirectory {
@@ -176,7 +178,7 @@ impl ExecutionCompletion {
                         name: name.clone(),
                         absolute_path: format!(
                             "{}/{}",
-                            snapshot.rule.target_dir_path.trim_end_matches('/'),
+                            effective.params().target_dir_path.trim_end_matches('/'),
                             name
                         ),
                     });
@@ -190,11 +192,15 @@ impl ExecutionCompletion {
         }
         Ok(Self {
             snapshot,
+            effective,
             directories,
         })
     }
     pub fn snapshot(&self) -> &CompletionSnapshot {
         &self.snapshot
+    }
+    pub fn effective_rule(&self) -> &OrganizerRuleParams {
+        self.effective.params()
     }
     pub fn directories(&self) -> &[ArchivedDirectory] {
         &self.directories
@@ -442,6 +448,52 @@ mod tests {
             completion.directories()[0].absolute_path,
             "/Archive/ABP-123"
         );
+    }
+
+    #[test]
+    fn manual_destination_survives_plan_journal_and_handoff_restore() {
+        let (base, original, _) = fixture();
+        let mut params = base.params().clone();
+        params.source_dir_id.clear();
+        params.source_dir_path.clear();
+        let policy = OrganizerRule::new(params).unwrap();
+        assert!(
+            policy
+                .with_selection("10", "/Inbox", None, Some(("10", "/Inbox")))
+                .is_err()
+        );
+        assert!(
+            base.with_selection("10", "/Inbox", None, Some(("40", "/Other")))
+                .is_err()
+        );
+        let (_, binding) = policy
+            .with_selection("10", "/Inbox", None, Some(("40", "/Other")))
+            .unwrap();
+        let entry = original.snapshot().entries[0].clone();
+        let plan = OrganizerEngine::new(policy.params().config.clone())
+            .unwrap()
+            .plan(vec![entry.clone()], vec![], Some(binding))
+            .unwrap();
+        let mut changed = plan.snapshot().clone();
+        changed.binding.as_mut().unwrap().manual_target_path = Some("/Wrong".into());
+        assert!(OrganizerPlan::restore(changed, plan.hash()).is_err());
+        let plan = OrganizerPlan::restore(plan.snapshot().clone(), plan.hash()).unwrap();
+        let journal = ExecutionJournal::new(
+            uuid::Uuid::now_v7().to_string(),
+            uuid::Uuid::now_v7().to_string(),
+            &plan,
+            vec![plan.items()[0].item_id().to_owned()],
+            [(entry.file_id.clone(), ExecutionFact::from_input(&entry))].into(),
+        )
+        .unwrap();
+        let mut journal = ExecutionJournal::restore(&plan, journal.snapshot().clone()).unwrap();
+        complete(&mut journal);
+        let done = ExecutionCompletion::new(&plan, &journal, &policy).unwrap();
+        let restored =
+            ExecutionCompletion::restore(&plan, &journal, done.snapshot().clone()).unwrap();
+        assert_eq!(restored.effective_rule().target_dir_id, "40");
+        assert_eq!(restored.directories()[0].absolute_path, "/Other/ABP-123");
+        assert_eq!(policy.params().target_dir_path, "/Archive");
     }
 
     #[test]

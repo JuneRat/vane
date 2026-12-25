@@ -10,10 +10,11 @@ use vane_organizer::{enums::OrganizerRunMode, enums::OrganizerRunStatus};
 
 use crate::{DbError, error::Result};
 
-const RULE_COLUMNS: &str = "id, name, account_id, COALESCE(source_dir_id,'') AS source_dir_id, COALESCE(source_dir_path,'') AS source_dir_path, target_dir_id, target_dir_path, trash_dir_id, trash_dir_path, config_json, auto_trigger_sync, enabled, retired_at, created_at, updated_at";
+const RULE_COLUMNS: &str = "policy_id,id, name, account_id, COALESCE(source_dir_id,'') AS source_dir_id, COALESCE(source_dir_path,'') AS source_dir_path, target_dir_id, target_dir_path, trash_dir_id, trash_dir_path, config_json, auto_trigger_sync, enabled, retired_at, created_at, updated_at";
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct RuleRow {
+    pub policy_id: Option<Uuid>,
     pub enabled: bool,
     pub retired_at: Option<OffsetDateTime>,
     pub id: Uuid,
@@ -90,26 +91,52 @@ pub async fn retire(conn: &mut PgConnection, id: Uuid) -> Result<bool> {
 
 /// A runtime switch needs no provider access and cannot revive retirement.
 pub async fn set_enabled(pool: &PgPool, id: Uuid, enabled: bool) -> Result<bool> {
-    Ok(sqlx::query(
+    let mut tx = pool.begin().await?;
+    if !enabled {
+        sqlx::query("SELECT id FROM organizer_rules WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        if !linked_inboxes(&mut tx, id).await?.is_empty() {
+            return Ok(false);
+        }
+    }
+    let updated = sqlx::query(
         "UPDATE organizer_rules SET enabled=$2,updated_at=now() WHERE id=$1 AND retired_at IS NULL",
     )
     .bind(id)
     .bind(enabled)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected()
-        == 1)
+        == 1;
+    tx.commit().await?;
+    Ok(updated)
 }
 
 pub async fn save(conn: &mut PgConnection, rule: &OrganizerRule, create: bool) -> Result<()> {
+    save_binding(conn, rule, create, None).await
+}
+
+pub async fn linked_inboxes(conn: &mut PgConnection, policy: Uuid) -> Result<Vec<RuleRow>> {
+    Ok(sqlx::query_as(&format!("SELECT {RULE_COLUMNS} FROM organizer_rules WHERE policy_id=$1 AND retired_at IS NULL ORDER BY id FOR UPDATE"))
+        .bind(policy).fetch_all(conn).await?)
+}
+
+pub async fn save_binding(
+    conn: &mut PgConnection,
+    rule: &OrganizerRule,
+    create: bool,
+    policy: Option<Uuid>,
+) -> Result<()> {
     if rule.retired_at().is_some() {
         return Err(DbError::invariant("retired rule cannot be saved as active"));
     }
     let p = rule.params();
     let sql = if create {
-        "INSERT INTO organizer_rules (id,name,account_id,source_dir_id,source_dir_path,target_dir_id,target_dir_path,trash_dir_id,trash_dir_path,config_json,auto_trigger_sync,enabled) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)"
+        "INSERT INTO organizer_rules (id,name,account_id,source_dir_id,source_dir_path,target_dir_id,target_dir_path,trash_dir_id,trash_dir_path,config_json,auto_trigger_sync,enabled,policy_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"
     } else {
-        "UPDATE organizer_rules SET name=$2,account_id=$3,source_dir_id=$4,source_dir_path=$5,target_dir_id=$6,target_dir_path=$7,trash_dir_id=$8,trash_dir_path=$9,config_json=$10,auto_trigger_sync=$11,enabled=$12,updated_at=now() WHERE id=$1 AND retired_at IS NULL"
+        "UPDATE organizer_rules SET name=$2,account_id=$3,source_dir_id=$4,source_dir_path=$5,target_dir_id=$6,target_dir_path=$7,trash_dir_id=$8,trash_dir_path=$9,config_json=$10,auto_trigger_sync=$11,enabled=$12,policy_id=$13,updated_at=now() WHERE id=$1 AND retired_at IS NULL"
     };
     let id =
         Uuid::parse_str(&p.id).map_err(|_| DbError::invariant("invalid organizer rule UUID"))?;
@@ -128,6 +155,7 @@ pub async fn save(conn: &mut PgConnection, rule: &OrganizerRule, create: bool) -
         .bind(serde_json::to_value(&p.config)?)
         .bind(p.auto_trigger_sync)
         .bind(rule.runnable())
+        .bind(policy)
         .execute(conn)
         .await?;
     if result.rows_affected() != 1 {
@@ -308,7 +336,7 @@ pub(super) fn restore_plan(row: PlanRow) -> Result<(Uuid, OrganizerPlan)> {
 
 /// Capture preferences inside the final journal transaction, after acquiring
 /// the organizer and root-registry session locks. No external calls here.
-pub(super) async fn get_for_share(conn: &mut PgConnection, id: Uuid) -> Result<Option<RuleRow>> {
+pub async fn get_for_share(conn: &mut PgConnection, id: Uuid) -> Result<Option<RuleRow>> {
     Ok(sqlx::query_as(&format!(
         "SELECT {RULE_COLUMNS} FROM organizer_rules WHERE id=$1 FOR SHARE"
     ))
@@ -419,8 +447,11 @@ pub async fn finish_check(pool: &PgPool, row: &RuleRow, hash: Option<&str>) -> R
 }
 
 pub async fn unresolved(pool: &PgPool, rule: Uuid) -> Result<bool> {
+    unresolved_in(&mut *pool.acquire().await?, rule).await
+}
+pub async fn unresolved_in(conn: &mut PgConnection, rule: Uuid) -> Result<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizer_executions e WHERE e.rule_id=$1 AND e.status<>'COMPLETED'
-        AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=e.id))").bind(rule).fetch_one(pool).await?)
+        AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=e.id))").bind(rule).fetch_one(conn).await?)
 }
 
 pub async fn available_preview(pool: &PgPool, rule: Uuid, hash: &str) -> Result<Option<Uuid>> {

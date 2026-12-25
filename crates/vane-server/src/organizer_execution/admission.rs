@@ -86,12 +86,13 @@ impl ExecutionAdmissionStore for Store<'_> {
         let claims = match scope {
             ExecutionClaimScope::New {
                 rule_id,
+                target_path,
                 environment: Environment::Open115,
             } => {
                 if self.1 && rules::unresolved(&self.0.pool, rule_id).await? {
                     return Err(ExecutionError::Busy);
                 }
-                repo::affected_tasks(&self.0.pool, rule_id).await?
+                repo::affected_tasks(&self.0.pool, rule_id, target_path.as_deref()).await?
             }
             ExecutionClaimScope::New { .. } => vec![],
             ExecutionClaimScope::Existing { execution_id } => {

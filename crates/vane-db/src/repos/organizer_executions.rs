@@ -230,7 +230,7 @@ pub async fn insert_for_admission(
         .await?
         .ok_or_else(|| DbError::invariant("organizer rule missing"))?
         .rule()?;
-    if !current_rule.runnable() {
+    if !current_rule.runnable() || !current_rule.matches_plan(plan)? {
         return Err(DbError::invariant("organizer rule is inactive"));
     }
     let superseded: Option<String> = sqlx::query_scalar(
@@ -245,10 +245,7 @@ pub async fn insert_for_admission(
     sqlx::query("INSERT INTO organizer_executions(id,preview_run_id,rule_id,status,state_hash,state_json,environment) VALUES ($1,$2,$3,$4,$5,$6,$7)")
         .bind(id).bind(preview).bind(rule).bind(s.status.as_str()).bind(journal.hash()?).bind(serde_json::to_value(s)?).bind(environment.as_str()).execute(&mut *tx).await?;
     if environment == OrganizerExecutionEnvironment::Open115 {
-        let rule = super::organizer::get_for_share(&mut tx, rule)
-            .await?
-            .ok_or_else(|| DbError::invariant("organizer claim rule missing"))?
-            .rule()?;
+        let rule = current_rule.plan_target(plan)?;
         sqlx::query("INSERT INTO organizer_claim_scopes(execution_id,account_id,root_id,root_path) VALUES($1,$2,$3,$4)")
             .bind(id).bind(Uuid::parse_str(&rule.params().account_id).map_err(|_| DbError::invariant("invalid claim account"))?)
             .bind(&rule.params().target_dir_id).bind(&rule.params().target_dir_path).execute(&mut *tx).await?;
@@ -336,9 +333,9 @@ pub async fn cancel_requested(pool: &PgPool, id: Uuid) -> Result<bool> {
 }
 
 /// Caller holds the root registry guard. Component boundaries avoid prefix aliases.
-pub async fn affected_tasks(pool: &PgPool, rule: Uuid) -> Result<Vec<Uuid>> {
-    let tasks = sqlx::query_scalar("SELECT t.id FROM sync_tasks t JOIN organizer_rules r ON r.account_id=t.account_id WHERE r.id=$1 AND (t.remote_root_path='/' OR t.remote_root_path=r.target_dir_path OR starts_with(r.target_dir_path,t.remote_root_path||'/') OR starts_with(t.remote_root_path,r.target_dir_path||'/')) ORDER BY t.id LIMIT 1025")
-        .bind(rule).fetch_all(pool).await?;
+pub async fn affected_tasks(pool: &PgPool, rule: Uuid, target: Option<&str>) -> Result<Vec<Uuid>> {
+    let tasks = sqlx::query_scalar("SELECT t.id FROM sync_tasks t JOIN (SELECT account_id,COALESCE($2,target_dir_path) AS target_dir_path FROM organizer_rules WHERE id=$1) r ON r.account_id=t.account_id WHERE (t.remote_root_path='/' OR t.remote_root_path=r.target_dir_path OR starts_with(r.target_dir_path,t.remote_root_path||'/') OR starts_with(t.remote_root_path,r.target_dir_path||'/')) ORDER BY t.id LIMIT 1025")
+        .bind(rule).bind(target).fetch_all(pool).await?;
     if tasks.len() > 1024 {
         return Err(DbError::invariant("organizer claims exceed bound"));
     }

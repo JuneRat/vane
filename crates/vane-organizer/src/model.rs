@@ -157,26 +157,76 @@ impl OrganizerRule {
         Self::restore_lifecycle(params, self.enabled, self.retired_at)
     }
 
+    /// A shared policy owns processing only. Keep the inbox's local authorization
+    /// and isolation evidence, never the policy's default destination.
+    pub fn with_policy(&self, policy: &Self) -> Result<Self, OrganizerError> {
+        if self.manual()
+            || !policy.manual()
+            || !policy.runnable()
+            || self.params.account_id != policy.params.account_id
+            || policy.params.config.cleanup_mode == CleanupMode::Delete
+        {
+            return Err(OrganizerError::InvalidRule(
+                "请选择同账号已启用且不含删除操作的整理策略",
+            ));
+        }
+        let mut p = self.params.clone();
+        let local = &self.params.config;
+        p.config = policy.params.config.clone();
+        p.config.auto_execute = local.auto_execute;
+        p.config
+            .isolated_sources
+            .clone_from(&local.isolated_sources);
+        p.config.isolation_revision = local.isolation_revision;
+        Self::restore_lifecycle(p, self.enabled, self.retired_at)
+    }
+
     pub fn with_selection(
         &self,
         id: &str,
         path: &str,
         order: Option<&[String]>,
-    ) -> Result<Self, OrganizerError> {
-        let mut source = self.with_source(id, path)?;
+        target: Option<(&str, &str)>,
+    ) -> Result<(Self, PlanBinding), OrganizerError> {
+        let mut source = self.at_target(target)?.with_source(id, path)?;
         if let Some(order) = order {
             source.params.config.addon_order = order.to_vec();
             source.params.config.validate_addons()?;
         }
-        Ok(source)
-    }
-
-    pub fn manual_binding(&self, id: &str, path: &str) -> Result<PlanBinding, OrganizerError> {
-        let source = self.with_source(id, path)?;
         let mut binding = source.binding()?;
         binding.rule_hash = self.fingerprint()?;
-        binding.manual_source_path = Some(source.params.source_dir_path);
-        Ok(binding)
+        binding.manual_source_path = Some(source.params.source_dir_path.clone());
+        binding.manual_target_path = target.map(|_| source.params.target_dir_path.clone());
+        Ok((source, binding))
+    }
+
+    /// Apply a one-off destination without changing the stored policy or its fingerprint.
+    fn at_target(&self, target: Option<(&str, &str)>) -> Result<Self, OrganizerError> {
+        let Some((id, path)) = target else {
+            return Ok(self.clone());
+        };
+        if !self.manual() {
+            return Err(OrganizerError::InvalidRule(
+                "only manual selections can override the target",
+            ));
+        }
+        let mut p = self.params.clone();
+        p.target_dir_id = id.to_owned();
+        p.target_dir_path = path.to_owned();
+        Self::restore_lifecycle(p, self.enabled, self.retired_at)
+    }
+
+    pub fn plan_target(&self, plan: &OrganizerPlan) -> Result<Self, OrganizerError> {
+        let b = plan
+            .snapshot()
+            .binding
+            .as_ref()
+            .ok_or(OrganizerError::InvalidSnapshot("missing binding"))?;
+        self.at_target(
+            b.manual_target_path
+                .as_deref()
+                .map(|path| (b.target_dir_id.as_str(), path)),
+        )
     }
 
     pub fn matches_plan(&self, plan: &OrganizerPlan) -> Result<bool, OrganizerError> {
@@ -184,7 +234,18 @@ impl OrganizerRule {
             return Ok(false);
         };
         let expected = match (self.manual(), binding.manual_source_path.as_deref()) {
-            (true, Some(path)) => self.manual_binding(&binding.source_dir_id, path)?,
+            (true, Some(path)) => {
+                self.with_selection(
+                    &binding.source_dir_id,
+                    path,
+                    None,
+                    binding
+                        .manual_target_path
+                        .as_deref()
+                        .map(|path| (binding.target_dir_id.as_str(), path)),
+                )?
+                .1
+            }
             (false, None) => self.binding()?,
             _ => return Ok(false),
         };
@@ -207,6 +268,7 @@ impl OrganizerRule {
         }
         Ok(PlanBinding {
             manual_source_path: None,
+            manual_target_path: None,
             rule_id: self.params.id.clone(),
             rule_hash: self.fingerprint()?,
             account_id: self.params.account_id.clone(),
@@ -231,6 +293,8 @@ fn valid_path(path: &str) -> Result<String, OrganizerError> {
 pub struct PlanBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_target_path: Option<String>,
     pub rule_id: String,
     pub rule_hash: String,
     pub account_id: String,
@@ -297,6 +361,10 @@ impl PlanSnapshot {
                 || !canonical_id(&binding.target_dir_id)
                 || binding.target_dir_id == "0"
                 || binding.source_dir_id == binding.target_dir_id
+                || binding.manual_target_path.as_ref().is_some_and(|path| {
+                    binding.manual_source_path.is_none()
+                        || valid_path(path).ok().as_ref() != Some(path)
+                })
                 || binding.trash_dir_id.as_ref().is_some_and(|id| {
                     !canonical_id(id)
                         || id == "0"

@@ -98,10 +98,11 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       <div hidden={!!plan}>
         <DriveBrowser accounts={available} rules={rules.data?.rules ?? []} busy={!!busy}
           create={id => { setPreferred(id); setEditor("manual"); }}
-          preview={(rule, page, ids, addon_order) => void work(rule.id, async signal => {
+          preview={(rule, page, ids, addon_order, target) => void work(rule.id, async signal => {
             const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/selection`, "POST", {
               account_id: rule.account_id, rule_hash: rule.rule_hash, parent_id: page.current.id,
               parent_path: page.current.path, ids, addon_order,
+              target_dir_id: target?.id, target_dir_path: target?.path,
             }, signal);
             if (!signal.aborted) setPlan(result);
           })} />
@@ -114,7 +115,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         {rules.data && !rules.data.write_enabled && <span>当前仅预演，执行前需开启全局整理写入</span>}
       </div>
       {(error || rules.error || accounts.error) && <p role="alert" className="text-sm text-danger">{error || rules.error || accounts.error}</p>}
-    </> : <Card title="整理归档规则" description="手动策略从网盘管理选择来源。收件箱规则绑定固定目录，可开启事件触发的自动归档。" actions={<>
+    </> : <Card title="整理归档规则" description="整理策略可用于网盘手动整理，也可由多个收件箱共用。每个收件箱单独设置来源、目标和自动归档。" actions={<>
       {available.length > 0 && !showRetired && <Button variant="secondary" disabled={!!busy} onClick={() => setEditor("manual")}>新增策略</Button>}<Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={async () => { if (await confirmDiscard()) { setPlan(null); setShowRetired(!showRetired); setAfter(null); } }}>{showRetired ? "日常规则" : "退役历史"}</Button>{available.length > 0 && !showRetired && <Button disabled={!!busy} onClick={() => setEditor("new")}>新增规则</Button>}</>}>
       {rules.data && !showRetired && <section aria-label="整理写入权限" className="mb-4 space-y-3 rounded-lg border border-line bg-subtle/25 p-4 text-sm">
         <div className="flex flex-wrap items-center gap-3">
@@ -148,6 +149,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       <div className="space-y-3">{rules.data?.rules.map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
         <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : !rule.manual && rule.config.cleanup_mode === "DELETE" ? "云端删除（仅预演）" : cleanupLabels[rule.config.cleanup_mode]}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.manual ? "手动选择" : rule.source_dir_path}</code> → <code>{rule.target_dir_path}</code></p>
+        {rule.policy_id && <p className="text-xs text-secondary">整理策略 · {rules.data?.rules.find(r => r.id === rule.policy_id)?.name ?? "已关联"}</p>}
         {rule.config.auto_execute && <p className="mt-2 text-xs text-secondary">自动归档 · 仅由网盘事件触发{!rules.data?.write_enabled && "（写入关闭）"}</p>}
         {rule.latest_run && <p className="mt-2 text-xs text-muted">最近预演就绪 {rule.latest_run.stats.ready} / {rule.latest_run.stats.items} 项</p>}
         <div className="mt-3 flex flex-wrap gap-2">
@@ -177,7 +179,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
           editing.current = id;
           setInbox(false);
         }} />
-      </Card> : <Card title="预演整理计划" description={plan.source_path ? [active?.name, plan.source_path + " → " + active?.target_dir_path].join(" · ") : active?.name}>
+      </Card> : <Card title="预演整理计划" description={plan.source_path ? [active?.name, plan.source_path + " → " + (plan.target_path ?? active?.target_dir_path)].join(" · ") : active?.name}>
       {!stale && active && !active.manual && !showRetired && <Button variant="ghost" size="sm" disabled={!!busy} onClick={async () => {
         if (await confirmDiscard()) setInbox(true);
       }}>返回待处理中心</Button>}
@@ -189,7 +191,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       const cleanupNote = plan.cleanup_mode === "MOVE_TO_TRASH_DIR"
         ? "残留源目录及杂项将移入杂项回收目录（不执行永久删除）。"
         : recycle?.count ? "归档后将清理杂项，下一步确认清单。" : "杂项和原目录全部保留。";
-      if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕并按预演改名？${cleanupNote}`)) return;
+      if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕至 ${plan.target_path ?? active?.target_dir_path} 并按预演改名？${cleanupNote}`)) return;
       if (recycle?.count && !await confirmAction(`确认将 ${plan.source_path} 下已选条目中的 ${recycle.text} 移入 115 回收站？仅在整批归档核验通过后执行，回收站仍占用空间。`, { ackLabel: "我已核对要清理的文件和目录" })) return;
       await work(plan.run_id!, async (signal) => { const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", { plan_hash: plan.plan_hash, selected_item_ids: ids, confirm_recycle_count: recycle?.count }, signal); if (!signal.aborted) { setExecutionId(result.execution_id); setPlan({ ...plan, execution: result }); } });
     }} />

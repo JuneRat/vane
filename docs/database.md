@@ -78,6 +78,8 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 [2026122402_event_review.sql](../crates/vane-db/migrations/2026122402_event_review.sql) 将事件批次的任务唯一索引限定为 `waiting` 和 `running`。从上版升级时检查迁移历史、整理时间字段和原索引。保留待复核记录与队列中的事件，不自动确认、取消或重放异常批次。
 
+[2026122502_organizer_policy.sql](../crates/vane-db/migrations/2026122502_organizer_policy.sql) 为 `organizer_rules` 增加可空的自引用 `policy_id`。旧收件箱保持独立。引用策略的收件箱在同一事务内保存校验后的有效配置，调度和执行仍读取本收件箱。手动改选时，`binding.target_dir_id` 和 `binding.manual_target_path` 一同进入计划摘要。旧快照省略新增字段，仍以原规则的目标恢复。升级前备份，回退需恢复对应版本的成套备份。
+
 [2026122501_event_sync.sql](../crates/vane-db/migrations/2026122501_event_sync.sql) 增加收件箱尝试次数、事件缺口起止、输出补偿范围和事件提示索引。允许从完整的 2026122402 升级，保留已排定的稳定性复查。旧版输出缺口范围未知，不自动补扫。升级前备份，回退须恢复对应版本的成套备份。
 
 2026-12-12 用户明确允许旧 Vane 开发数据不保留。新安装/开发切换使用新空库，更早的 schema 自动升级不受支持，迁移器和只读 verify-restore 必须核对嵌入迁移的版本、成功标记和 checksum。不能修改历史期限或状态制造通过，也不能把不完整当前表解释为空库存。

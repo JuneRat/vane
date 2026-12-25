@@ -114,6 +114,7 @@ impl From<WorkflowError> for ApiError {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Draft {
+    policy_id: Option<Uuid>,
     name: String,
     account_id: Uuid,
     #[serde(default)]
@@ -126,8 +127,7 @@ pub(super) struct Draft {
     target_dir_path: String,
     trash_dir_id: Option<String>,
     trash_dir_path: Option<String>,
-    #[serde(default)]
-    config: OrganizerRuleConfig,
+    config: Option<OrganizerRuleConfig>,
     #[serde(default = "enabled")]
     auto_trigger_sync: bool,
 }
@@ -138,6 +138,8 @@ fn enabled() -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Patch {
+    #[serde(default, deserialize_with = "nullable")]
+    policy_id: Option<Option<Uuid>>,
     isolation: Option<IsolationEdit>,
     name: Option<String>,
     account_id: Option<Uuid>,
@@ -162,8 +164,10 @@ struct IsolationEdit {
     isolate: bool,
     run_id: Option<Uuid>,
 }
-fn nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(d).map(Some)
+fn nullable<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
 }
 
 impl Draft {
@@ -183,7 +187,7 @@ impl Draft {
             target_dir_path: self.target_dir_path,
             trash_dir_id: self.trash_dir_id,
             trash_dir_path: self.trash_dir_path,
-            config: self.config,
+            config: self.config.unwrap_or_default(),
             auto_trigger_sync: self.auto_trigger_sync,
         })
         .map_err(|e| ApiError::bad_request(e.to_string()))
@@ -204,6 +208,7 @@ fn view(row: &repo::RuleRow, recent: Option<&repo::RunSummary>) -> ApiResult<Val
             .format(&time::format_description::well_known::Rfc3339)
             .map_err(|_| ApiError::internal("时间编码失败"))?
     );
+    v["policy_id"] = json!(row.policy_id);
     v["manual"] = json!(rule.manual());
     v["enabled"] = json!(row.enabled);
     v["retired_at"] = json!(
@@ -251,7 +256,66 @@ pub(super) async fn list(
     ))
 }
 
-async fn save(app: &App, rule: OrganizerRule, create: bool) -> ApiResult<Value> {
+// The root registry lock serializes binding changes with execution admission.
+// Persist the validated effective config so scheduling and old snapshots keep
+// using the same rule identity. Never inherit a destination or write grant.
+async fn save_bindings(
+    conn: &mut sqlx::PgConnection,
+    rule: &OrganizerRule,
+    create: bool,
+    policy_id: Option<Uuid>,
+) -> ApiResult<()> {
+    let id = Uuid::parse_str(&rule.params().id).map_err(|_| ApiError::internal("规则 ID 无效"))?;
+    if let Some(policy_id) = policy_id {
+        let policy = repo::get_for_share(conn, policy_id)
+            .await?
+            .ok_or_else(|| ApiError::conflict("策略已不存在"))?
+            .rule()?;
+        let effective = rule
+            .with_policy(&policy)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        if effective.params() != rule.params() {
+            return Err(ApiError::conflict("共享策略已变化，请刷新后重新选择"));
+        }
+    }
+    if !create {
+        let current = repo::get_for_share(conn, id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("rule"))?;
+        let old = current.rule()?;
+        if old.params() != rule.params() && repo::unresolved_in(conn, id).await? {
+            return Err(ApiError::conflict("请先处理未完成的整理执行"));
+        }
+        if rule.manual() {
+            for child in repo::linked_inboxes(conn, id).await? {
+                let inbox = child.rule()?;
+                let mut params = inbox.params().clone();
+                params.config.auto_execute = false;
+                let paused = OrganizerRule::restore_lifecycle(params, child.enabled, None)
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+                let next = paused.with_policy(rule).map_err(|_| {
+                    ApiError::conflict("策略与已绑定收件箱不兼容，请先解除引用或调整目录")
+                })?;
+                if paused.params() == next.params() {
+                    continue;
+                }
+                if repo::unresolved_in(conn, child.id).await? {
+                    return Err(ApiError::conflict("引用策略的收件箱有未完成执行"));
+                }
+                repo::save_binding(conn, &next, false, Some(id)).await?;
+            }
+        }
+    }
+    repo::save_binding(conn, rule, create, policy_id).await?;
+    Ok(())
+}
+
+async fn save(
+    app: &App,
+    rule: OrganizerRule,
+    create: bool,
+    policy_id: Option<Uuid>,
+) -> ApiResult<Value> {
     let p = rule.params();
     let account =
         Uuid::parse_str(&p.account_id).map_err(|_| ApiError::bad_request("账号 ID 无效"))?;
@@ -283,7 +347,7 @@ async fn save(app: &App, rule: OrganizerRule, create: bool) -> ApiResult<Value> 
             return Err(ApiError::conflict("最多保存 512 条整理规则"));
         }
     }
-    repo::save(&mut tx, &rule, create).await?;
+    save_bindings(&mut tx, &rule, create, policy_id).await?;
     tx.commit().await.map_err(DbError::from)?;
     let id = Uuid::parse_str(&p.id).map_err(|_| ApiError::internal("规则 ID 无效"))?;
     let row = repo::get(&app.pool, id)
@@ -292,14 +356,34 @@ async fn save(app: &App, rule: OrganizerRule, create: bool) -> ApiResult<Value> 
     view(&row, None)
 }
 
+// A caller linking by id alone gets the current settings with automatic
+// writes off. The transaction compares them again before accepting the link.
+async fn policy_config(app: &App, id: Uuid) -> ApiResult<OrganizerRuleConfig> {
+    let rule = repo::get(&app.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::conflict("策略已不存在"))?
+        .rule()?;
+    if !rule.manual() || !rule.runnable() {
+        return Err(ApiError::conflict("请选择已启用的整理策略"));
+    }
+    Ok(rule.params().config.clone())
+}
+
 pub(super) async fn create(
     State(state): State<Arc<AdminState>>,
     body: Result<Json<Draft>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let Json(body) = body.map_err(|_| ApiError::bad_request("整理规则请求格式错误"))?;
+    let mut body = body;
     let id = Uuid::now_v7();
+    let policy_id = body.policy_id;
+    if let Some(policy) = policy_id
+        && body.config.is_none()
+    {
+        body.config = Some(policy_config(&state.app, policy).await?);
+    }
     let rule = body.rule(id)?;
-    let value = locked(&state.app, id, save(&state.app, rule, true)).await?;
+    let value = locked(&state.app, id, save(&state.app, rule, true, policy_id)).await?;
     Ok((StatusCode::CREATED, Json(value)))
 }
 
@@ -321,7 +405,8 @@ pub(super) async fn patch(
             ));
         }
         if let Some(change) = body.isolation {
-            if body.name.is_some()
+            if body.policy_id.is_some()
+                || body.name.is_some()
                 || body.account_id.is_some()
                 || body.source_dir_id.is_some()
                 || body.source_dir_path.is_some()
@@ -394,9 +479,10 @@ pub(super) async fn patch(
             params.config.isolation_revision = Some(Uuid::now_v7());
             let rule = OrganizerRule::restore_lifecycle(params, row.enabled, None)
                 .map_err(|e| ApiError::bad_request(e.to_string()))?;
-            return save(&state.app, rule, false).await.map(Json);
+            return save(&state.app, rule, false, row.policy_id).await.map(Json);
         }
         if let Some(enabled) = body.enabled
+            && body.policy_id.is_none()
             && body.name.is_none()
             && body.account_id.is_none()
             && body.source_dir_id.is_none()
@@ -410,7 +496,7 @@ pub(super) async fn patch(
         {
             row.rule()?;
             if !repo::set_enabled(&state.app.pool, id, enabled).await? {
-                return Err(ApiError::not_found("rule"));
+                return Err(ApiError::conflict("请先解除收件箱对该策略的引用"));
             }
             let updated = repo::get(&state.app.pool, id)
                 .await?
@@ -449,6 +535,13 @@ pub(super) async fn patch(
                 return Err(ApiError::conflict("隔离清单已变化，请刷新后重新编辑"));
             }
             p.config = v;
+        } else if let Some(Some(policy)) = body.policy_id
+            && row.policy_id != Some(policy)
+        {
+            let mut config = policy_config(&state.app, policy).await?;
+            config.isolated_sources = p.config.isolated_sources;
+            config.isolation_revision = p.config.isolation_revision;
+            p.config = config;
         }
         let prior = row.rule()?;
         if prior.manual() != p.source_dir_id.is_empty() {
@@ -465,7 +558,14 @@ pub(super) async fn patch(
         }
         let rule = OrganizerRule::restore_lifecycle(p, body.enabled.unwrap_or(row.enabled), None)
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
-        save(&state.app, rule, false).await.map(Json)
+        save(
+            &state.app,
+            rule,
+            false,
+            body.policy_id.unwrap_or(row.policy_id),
+        )
+        .await
+        .map(Json)
     })
     .await
 }
@@ -485,6 +585,9 @@ pub(super) async fn delete(
             .await?
             .ok_or_else(|| ApiError::not_found("rule"))?;
         row.rule()?;
+        if !repo::linked_inboxes(&mut tx, id).await?.is_empty() {
+            return Err(ApiError::conflict("请先解除收件箱对该策略的引用"));
+        }
         if !repo::retire(&mut tx, id).await? {
             return Err(ApiError::not_found("rule"));
         }
@@ -542,13 +645,15 @@ pub(super) fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPla
             }
         }
     }
-    json!({"addon_order":plan.snapshot().config.addon_order,"source_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_source_path.as_deref()),"run_id":id,"rule_id":rule,"rule_hash":plan.snapshot().binding.as_ref().map(|b| &b.rule_hash),"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
+    json!({"target_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_target_path.as_deref()),"addon_order":plan.snapshot().config.addon_order,"source_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_source_path.as_deref()),"run_id":id,"rule_id":rule,"rule_hash":plan.snapshot().binding.as_ref().map(|b| &b.rule_hash),"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
         "naming_groups":plan.naming_groups(),"naming_candidates":plan.snapshot().naming_candidates,"naming_issues":plan.snapshot().naming_issues,"ai_fallback_enabled":plan.snapshot().config.ai_fallback_enabled,"superseded_by":null,"execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":enabled})
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
+    target_dir_id: Option<String>,
+    target_dir_path: Option<String>,
     addon_order: Option<Vec<String>>,
     account_id: Uuid,
     rule_hash: String,
@@ -585,6 +690,14 @@ pub(super) async fn selection(
             &body.parent_path,
             &body.ids,
             body.addon_order.as_deref(),
+            match (
+                body.target_dir_id.as_deref(),
+                body.target_dir_path.as_deref(),
+            ) {
+                (None, None) => None,
+                (Some(id), Some(path)) => Some((id, path)),
+                _ => return Err(ApiError::bad_request("请选择完整的归档目标")),
+            },
         )
         .await?;
         let plan = super::organizer_naming::enhance(&state.app, &plan).await?;

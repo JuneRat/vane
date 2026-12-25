@@ -161,7 +161,7 @@ async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool
         .collect();
     let expected = if previous {
         if expected.iter().map(|m| m.version).ne([
-            2026122302, 2026122303, 2026122304, 2026122401, 2026122402, 2026122501,
+            2026122302, 2026122303, 2026122304, 2026122401, 2026122402, 2026122501, 2026122502,
         ]) {
             return Ok(false);
         }
@@ -182,6 +182,9 @@ async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool
                 AND to_regclass('public.library_event_hints_idx') IS NULL
                 AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.sync_tasks')
                 AND attname='catchup_dirs' AND NOT attisdropped)",
+            6 => "SELECT to_regclass('public.library_event_hints_idx') IS NOT NULL
+                AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.organizer_rules')
+                AND attname='policy_id' AND NOT attisdropped)",
             _ => return Ok(false),
         };
         if !sqlx::query_scalar::<_, bool>(marker)

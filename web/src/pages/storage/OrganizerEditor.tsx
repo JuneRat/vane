@@ -31,12 +31,14 @@ const sizeChoices = [0, 50, 100, 500, 1024].map((mib) => ({
 
 export function OrganizerEditor({ manual = false, rules, rule, accounts, call, save, onClose }: { manual?: boolean; rules: OrganizerRule[]; rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
   const initial: OrganizerDraft = rule ? {
-    name: rule.name, account_id: rule.account_id, source_dir_id: rule.source_dir_id, source_dir_path: rule.source_dir_path,
+    policy_id: rule.policy_id, name: rule.name, account_id: rule.account_id, source_dir_id: rule.source_dir_id, source_dir_path: rule.source_dir_path,
     target_dir_id: rule.target_dir_id, target_dir_path: rule.target_dir_path, trash_dir_id: rule.trash_dir_id, trash_dir_path: rule.trash_dir_path,
     config: rule.config, auto_trigger_sync: rule.auto_trigger_sync,
   } : { name: "", account_id: accounts[0]?.id || "", source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultConfig, auto_trigger_sync: true };
   const [draft, setDraft] = useState(initial);
   const [editingAddon, setEditingAddon] = useState(false);
+  const policies = rules.filter(r => r.manual && r.enabled !== false && !r.retired_at && r.account_id === draft.account_id && r.config.cleanup_mode !== "DELETE");
+  const linked = manual && rule ? rules.filter(r => r.policy_id === rule.id && !r.retired_at) : [];
   const [named, setNamed] = useState(!!rule);
   const dirs = [
     {label:"收件箱", id:draft.source_dir_id, path:draft.source_dir_path},
@@ -88,16 +90,32 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
         if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”在两次检查一致后自动移动和改名？目标为 ${draft.target_dir_path}。开启全局写入后生效。`)) return;
         const body = { ...draft };
         if (body.config.cleanup_mode !== "MOVE_TO_TRASH_DIR") { body.trash_dir_id = null; body.trash_dir_path = null; }
+        if (linked.length && JSON.stringify(draft.config) !== JSON.stringify(initial.config) &&
+          !await confirmAction(`将更新 ${linked.length} 个收件箱的处理规则并关闭其自动归档。请检查新规则后分别重新开启。继续保存？`)) return;
         await save(body); dirty.current = false; onClose();
       } catch (e) { setError(e instanceof Error ? e.message : "保存失败"); }
       finally { setBusy(false); }
     }}>
       <h3 className="text-sm font-semibold text-ink">1 · {manual ? "选择归档位置" : "选择来源和归档位置"}</h3>
-      {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。默认保留原目录和杂项，可在下方“视频筛选”中更改。仅手动执行。</p>}
+      {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。归档位置为默认值，手动整理时可以改选。收件箱引用后使用各自的目标。</p>}
+      {linked.length > 0 && <p className="text-sm text-warn">引用此策略的收件箱 · {linked.map(r => r.name).join("、")}。修改处理规则后需重新开启自动归档。</p>}
       <FieldGrid>
         <Field><span>{manual ? "策略名称" : "规则名称"}</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
-        <Field><span>网盘账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, config: { ...draft.config, append_folder: undefined }, name: named ? draft.name : "", account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
+        <Field><span>网盘账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, policy_id: null, config: { ...draft.config, auto_execute: false, append_folder: undefined }, name: named ? draft.name : "", account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
       </FieldGrid>
+      {!manual && (policies.length > 0 || draft.policy_id) && <Field><span>整理策略</span>
+        <Select aria-label="收件箱整理策略" value={draft.policy_id ?? ""} onChange={e => {
+          const policy = policies.find(p => p.id === e.target.value);
+          setEditingAddon(false);
+          setDraft({...draft, policy_id: policy?.id ?? null, config: {
+            ...(policy?.config ?? draft.config), auto_execute: false,
+            isolated_sources: draft.config.isolated_sources, isolation_revision: draft.config.isolation_revision,
+          }});
+        }}>
+          <option value="">独立配置</option>
+          {policies.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </Select>
+      </Field>}
       {([...(manual ? [] : ["source"]), "target", ...(draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" ? ["trash"] : [])] as const).map((kind) => {
         const prefix = kind as "source" | "target" | "trash";
         const title = prefix === "source" ? "收件箱目录" : prefix === "target" ? "归档目标目录" : "杂项回收目录";
@@ -106,10 +124,11 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
             <Input readOnly aria-label={`${title}路径`} value={draft[`${prefix}_dir_path`] || ""} placeholder="请选择目录" />
             <Button type="button" aria-label={`选择${title}`} variant="secondary" disabled={!draft.account_id} onClick={() => setPicker(prefix)}>浏览</Button>
           </div></Field>
-          {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setError(""); setDraft({ ...draft, name: !named && prefix === "source" ? d.name.slice(0,128) : draft.name, config: prefix === "target" ? { ...draft.config, append_folder: undefined } : draft.config, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
+          {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setError(""); setDraft({ ...draft, name: !named && prefix === "source" ? d.name.slice(0,128) : draft.name, config: prefix === "target" && !draft.policy_id ? { ...draft.config, append_folder: undefined } : draft.config, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
         </div>;
       })}
       {directoryIssue && <p role="alert" className="text-sm text-warn">{directoryIssue}</p>}
+      {draft.policy_id ? <p className="text-sm text-secondary">命名、归档方式和杂项处理沿用共享策略。选择独立配置可保留当前设置并解除引用。</p> : <>
       <details className="space-y-3" open={initial.config.cleanup_mode !== "KEEP" || !sizeChoices.some(choice => choice.bytes === initial.config.min_video_bytes)}>
         <summary className="cursor-pointer text-sm font-medium text-ink">
           视频筛选 · {sizeChoices.find(choice => choice.bytes === draft.config.min_video_bytes)?.label ?? `${draft.config.min_video_bytes} 字节`} · {!manual && draft.config.cleanup_mode === "DELETE" ? "云端删除（仅预演）" : cleanupLabels[draft.config.cleanup_mode]}
@@ -199,6 +218,7 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
       </details>
       {manual && <AddonEditor onEditing={setEditingAddon} config={draft.config} change={changeConfig}
         sources={rules.filter(r => r.manual && !r.retired_at && r.id !== rule?.id && r.account_id === draft.account_id)} />}
+      </>}
       {!manual && <>
         {(draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && !draft.config.ai_fallback_enabled
           ? <Switch label="自动归档" description="仅在收到网盘事件后等待 60 秒检查，再等至少 60 秒复查。无事件授权时请手动整理。开启全局写入后，两次计划一致且无待处理项才自动归档。隔离项留在原处。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
