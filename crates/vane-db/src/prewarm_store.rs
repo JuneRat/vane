@@ -274,6 +274,10 @@ impl PrewarmWorkStore for PgPrewarmStore {
             attempts: i32::try_from(target.attempts()).map_err(|_| WorkStoreError)?,
         };
         match disposition {
+            TargetDisposition::AwaitSource => {
+                prewarm::await_source(&self.pool, run.task().as_uuid(), run.generation(), &row)
+                    .await
+            }
             TargetDisposition::Failed => {
                 prewarm::fail_target_fenced(
                     &self.pool,

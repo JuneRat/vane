@@ -13,6 +13,9 @@ pub async fn enqueue_on(conn: &mut PgConnection, task: TaskId, generation: Uuid)
     sqlx::query("INSERT INTO media_refresh_intents AS q (task_id,media_server_id,generation,due_at)
         SELECT b.task_id,b.media_server_id,$2,NOW()+
             CASE WHEN EXISTS(SELECT 1 FROM library_requests WHERE id=$2 AND task_id=$1 AND source='organizer')
+              OR EXISTS(SELECT 1 FROM prewarm_targets p
+                WHERE p.task_id=b.task_id AND p.media_server_id=b.media_server_id
+                  AND p.source_version IS NOT NULL AND p.ready_at IS NULL AND isfinite(p.next_attempt_at))
             THEN interval '5 seconds' ELSE interval '45 seconds' END
         FROM task_media_servers b JOIN sync_tasks t ON t.id=b.task_id
         WHERE b.task_id=$1 AND t.enabled

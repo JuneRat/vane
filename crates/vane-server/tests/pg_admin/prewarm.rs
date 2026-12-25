@@ -1190,10 +1190,14 @@ async fn prewarm_default_full_scan_waits_for_refresh_retries_only_exhausted_and_
             media_servers::bindings_for_task(&pool, task).await.unwrap()[0].media_server_id;
         assert_eq!(prewarm::queue_counts(&pool, task).await.unwrap(), (1, 0));
         assert!(prewarm::next_target(&pool, task).await.unwrap().is_none());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT due_at-first_pending_at=interval '45 seconds' FROM media_refresh_intents WHERE task_id=$1")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
         prewarm::refreshed(&pool, task, server, time::OffsetDateTime::now_utc())
             .await
             .unwrap();
         assert!(prewarm::next_target(&pool, task).await.unwrap().is_none());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT ready_at-next_attempt_at=interval '30 seconds' FROM prewarm_targets WHERE task_id=$1")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
         sqlx::query("UPDATE prewarm_targets SET ready_at=NOW(),attempts=5 WHERE task_id=$1")
             .bind(task.as_uuid())
             .execute(&pool)
@@ -1534,19 +1538,26 @@ async fn prewarm_replacement_requires_current_source_and_accepted_refresh() {
         let run=store.load(task).await.unwrap().unwrap();
         let version:i64=sqlx::query_scalar("SELECT source_version FROM prewarm_targets WHERE task_id=$1 AND ready_at IS NULL").bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
         assert!(!store.defer_refresh(&run).await.unwrap(),"existing refresh covers the new source");
+        assert!(sqlx::query_scalar::<_,bool>("SELECT due_at-first_pending_at=interval '5 seconds' FROM media_refresh_intents WHERE task_id=$1")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
         let id:uuid::Uuid=sqlx::query_scalar("UPDATE media_refresh_intents SET due_at=NOW() WHERE task_id=$1 RETURNING id").bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
         Mock::given(method("POST")).and(path("/emby/Items/lib1/Refresh")).respond_with(ResponseTemplate::new(204)).expect(1).mount(&up).await;
         let refresh=vane_media::refresh::work::RefreshId::new(id).unwrap();
         vane_server::media::step(&fx.app,refresh).await.unwrap();
-        assert!(sqlx::query_scalar::<_,bool>("SELECT ready_at>NOW() AND next_attempt_at<=NOW() FROM prewarm_targets WHERE task_id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT ready_at-next_attempt_at=interval '5 seconds' AND next_attempt_at<=NOW() FROM prewarm_targets WHERE task_id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
         assert!(store.next_target(task).await.unwrap().is_none());
         sqlx::query("UPDATE prewarm_targets SET ready_at=now() WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
         let first=store.next_target(task).await.unwrap().unwrap();
         assert_eq!(first.source_version(),Some(version));
-        Mock::given(method("GET")).and(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items":[old]}))).expect(1).mount(&up).await;
+        Mock::given(method("GET")).and(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items":[old]}))).expect(2).mount(&up).await;
         worker::targeted_step(&fx.app,task).await.unwrap();
-        assert!(sqlx::query_scalar::<_,bool>("SELECT attempts=1 AND next_attempt_at>now() FROM prewarm_targets WHERE task_id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
-        assert_eq!(up.received_requests().await.unwrap().len(),2,"never probe stale address");
+        assert!(sqlx::query_scalar::<_,bool>("SELECT attempts=0 AND next_attempt_at=ready_at+interval '25 seconds' FROM prewarm_targets WHERE task_id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
+        assert!(store.next_target(task).await.unwrap().is_none());
+        // The normal discovery deadline is fixed even across subsequent worker passes.
+        sqlx::query("UPDATE prewarm_targets SET ready_at=now()-interval '25 seconds',next_attempt_at=now() WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        worker::targeted_step(&fx.app,task).await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>("SELECT attempts=1 AND next_attempt_at>now()+interval '4 minutes' FROM prewarm_targets WHERE task_id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
+        assert_eq!(up.received_requests().await.unwrap().len(),3,"never probe stale address");
         up.verify().await;
         up.reset().await;
         sqlx::query("UPDATE prewarm_targets SET attempts=6,discovery_offset=50,next_attempt_at='infinity' WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
@@ -1565,5 +1576,44 @@ async fn prewarm_replacement_requires_current_source_and_accepted_refresh() {
         assert_eq!(prewarm::queue_counts(&pool,task).await.unwrap(),(0,0));
         scan("pcnext").await.unwrap();
         assert_eq!(prewarm::queue_counts(&pool,task).await.unwrap(),(0,0));
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn mixed_batch_shares_refresh_but_only_replacements_check_early() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        vane_server::media::suspend_for_test(&fx.app).await;
+        let (task, _) = setup(&fx).await;
+        let up = MockServer::start().await;
+        bind(&fx.app, task, &up, "EMBY").await;
+        for key in ["pcnew", "pcnext"] {
+            set_listing(&fx.storage, vec![
+                sfile("7001", "A.mkv", 100*1024*1024, key),
+                sfile("7002", "B.mkv", 100*1024*1024, "pcb"),
+            ]);
+            fx.app.engine.run_scoped_full(task, "", vane_library_adapter::RunOptions::default()).await.unwrap();
+        }
+        let ids:Vec<uuid::Uuid> = sqlx::query_scalar("UPDATE media_refresh_intents SET due_at=NOW()
+            WHERE task_id=$1 AND due_at<=NOW()+interval '5 seconds' RETURNING id")
+            .bind(task.as_uuid()).fetch_all(&pool).await.unwrap();
+        assert_eq!(ids.len(), 1);
+        Mock::given(method("POST")).and(path("/emby/Items/lib1/Refresh"))
+            .respond_with(ResponseTemplate::new(204)).expect(1).mount(&up).await;
+        vane_server::media::step(&fx.app, vane_media::refresh::work::RefreshId::new(ids[0]).unwrap()).await.unwrap();
+        let delays:Vec<i32> = sqlx::query_scalar("SELECT extract(epoch FROM ready_at-next_attempt_at)::int
+            FROM prewarm_targets WHERE task_id=$1 ORDER BY source_version NULLS LAST")
+            .bind(task.as_uuid()).fetch_all(&pool).await.unwrap();
+        assert_eq!(delays, [5,30]);
+        sqlx::query("UPDATE prewarm_targets SET ready_at=now() WHERE task_id=$1 AND source_version IS NOT NULL")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+        Mock::given(method("GET")).and(path("/emby/Items"))
+            .respond_with(ResponseTemplate::new(500)).mount(&up).await;
+        assert!(worker::targeted_step(&fx.app,task).await.is_err());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT attempts=1 AND next_attempt_at>now()+interval '4 minutes'
+            FROM prewarm_targets WHERE task_id=$1 AND source_version IS NOT NULL")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
+        fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }

@@ -167,7 +167,8 @@ pub async fn refreshed(
     before: OffsetDateTime,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE prewarm_targets SET ready_at=NOW()+INTERVAL '30 seconds',
+        "UPDATE prewarm_targets SET ready_at=NOW()+CASE WHEN source_version IS NOT NULL
+            THEN INTERVAL '5 seconds' ELSE INTERVAL '30 seconds' END,
         next_attempt_at=CASE WHEN attempts=0 AND isfinite(next_attempt_at) THEN NOW() ELSE next_attempt_at END
         WHERE task_id=$1 AND media_server_id=$2 AND ready_at IS NULL AND created_at <= $3",
     )
@@ -322,6 +323,35 @@ pub async fn defer_target(
         failed,
     )
     .await
+}
+/// Give an early lookup one more chance at the normal 30s mark. Anchor it
+/// to refresh readiness so even a restarted worker cannot extend this window.
+pub(crate) async fn await_source(
+    pool: &PgPool,
+    task: Uuid,
+    generation: Uuid,
+    target: &Target,
+) -> Result<bool> {
+    Ok(sqlx::query(
+        "UPDATE prewarm_targets q SET discovery_offset=0,
+            attempts=CASE WHEN ready_at+interval '25 seconds'>NOW() THEN 0 ELSE 1 END,
+            next_attempt_at=CASE WHEN ready_at+interval '25 seconds'>NOW()
+                THEN ready_at+interval '25 seconds' ELSE NOW()+interval '5 minutes' END
+        WHERE media_file_id=$1 AND media_server_id=$2 AND q.task_id=$3 AND q.task_id=$4
+            AND q.source_version=$5 AND attempts=0 AND ready_at<=NOW() AND next_attempt_at<=NOW()
+            AND EXISTS (SELECT 1 FROM task_prewarm p
+                WHERE p.task_id=q.task_id AND p.generation=$6 AND p.auto_new)",
+    )
+    .bind(target.media_file_id)
+    .bind(target.media_server_id)
+    .bind(task)
+    .bind(target.task_id)
+    .bind(target.source_version)
+    .bind(generation)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
 }
 pub(crate) async fn defer_target_fenced(
     pool: &PgPool,

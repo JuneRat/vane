@@ -378,7 +378,7 @@ impl<'a> PrewarmService<'a> {
                 if count == usize::from(limit) {
                     misses.push(queued.file());
                 } else {
-                    let disposition = queued.failed_at(0);
+                    let disposition = queued.discovery_miss();
                     let exhausted = matches!(disposition, TargetDisposition::Failed);
                     if self.store.settle(&run, &queued, disposition).await? {
                         if exhausted {
@@ -429,7 +429,7 @@ impl<'a> PrewarmService<'a> {
         let disposition = match &result {
             Ok(Outcome::Warmed { more: false }) => TargetDisposition::Warmed,
             // A stale server path is not evidence that the replacement is ready.
-            Ok(Outcome::Skipped) if target.source_version().is_some() => target.failed_at(0),
+            Ok(Outcome::Skipped) if target.source_version().is_some() => target.discovery_miss(),
             Ok(Outcome::Skipped | Outcome::End) => TargetDisposition::Finish,
             Ok(Outcome::Wait | Outcome::Warmed { more: true }) => TargetDisposition::Defer {
                 offset: target.offset(),

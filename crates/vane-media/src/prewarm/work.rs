@@ -131,7 +131,14 @@ impl Target {
     pub fn failed(&self) -> TargetDisposition {
         self.failed_at(self.offset)
     }
-    pub(super) fn failed_at(&self, offset: u32) -> TargetDisposition {
+    pub(super) fn discovery_miss(&self) -> TargetDisposition {
+        if self.source_version.is_some() && self.attempts == 0 {
+            TargetDisposition::AwaitSource
+        } else {
+            self.failed_at(0)
+        }
+    }
+    fn failed_at(&self, offset: u32) -> TargetDisposition {
         if self.attempts >= 5 {
             TargetDisposition::Failed
         } else {
@@ -145,8 +152,13 @@ impl Target {
 pub enum TargetDisposition {
     Finish,
     Warmed,
+    /// A replacement may still be indexing during the early discovery pass.
+    AwaitSource,
     Failed,
-    Defer { offset: u32, failed: bool },
+    Defer {
+        offset: u32,
+        failed: bool,
+    },
 }
 
 #[async_trait]
@@ -232,6 +244,47 @@ pub trait PrewarmEnvironment: Send + Sync {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[test]
+    fn early_lookup_only_applies_to_first_replacement_discovery() {
+        let target = |attempts, version| {
+            Target::new(
+                TaskId::generate(),
+                MediaFileId::generate(),
+                MediaServerId::generate(),
+                100,
+                attempts,
+            )
+            .unwrap()
+            .with_source_version(version)
+            .unwrap()
+        };
+        let changed = target(0, Some(2));
+        assert!(matches!(
+            changed.discovery_miss(),
+            TargetDisposition::AwaitSource
+        ));
+        assert!(matches!(
+            changed.failed(),
+            TargetDisposition::Defer {
+                offset: 100,
+                failed: true
+            }
+        ));
+        for other in [target(0, None), target(1, Some(2))] {
+            assert!(matches!(
+                other.discovery_miss(),
+                TargetDisposition::Defer {
+                    offset: 0,
+                    failed: true
+                }
+            ));
+        }
+        assert!(matches!(
+            target(5, Some(2)).discovery_miss(),
+            TargetDisposition::Failed
+        ));
+    }
+
     #[test]
     fn restored_target_ids_and_integer_bounds_cannot_wrap_or_bypass_construction() {
         let task = TaskId::generate();
