@@ -55,6 +55,13 @@ class CurrentBackupTests(unittest.TestCase):
         self.assertIn("snapshot-id", commands[0])
         self.assertEqual(len(commands), 1)
 
+    def test_custom_postgres_service_is_one_compose_argument(self):
+        self.assertEqual(backup.pg_command()[4], "postgres")
+        self.assertEqual(backup.pg_command("db-custom")[4], "db-custom")
+        for invalid in ("", "--help", "db extra", "db;echo"):
+            with self.assertRaises(ValueError):
+                backup.pg_command(invalid)
+
     def test_complete_data_snapshot_and_file_key_are_required(self):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaisesRegex(ValueError, "snapshot is required"):

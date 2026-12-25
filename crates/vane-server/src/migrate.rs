@@ -22,7 +22,19 @@ pub async fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let result = async {
-        let pool = vane_db::connect(&url).await?;
+        let wait = std::env::var("VANE_WAIT_FOR_POSTGRES").as_deref() == Ok("1");
+        let mut delay = 1;
+        let pool = loop {
+            match vane_db::connect(&url).await {
+                Ok(pool) => break pool,
+                Err(e) if wait && e.transient_connect() => {
+                    eprintln!("{}; retrying in {delay}s", e.startup_hint());
+                    tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+                    delay = (delay * 2).min(30);
+                }
+                Err(e) => return Err(e),
+            }
+        };
         let result = async {
             vane_db::pool::assert_server_capabilities(&pool).await?;
             if let Some(role) = existing {

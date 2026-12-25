@@ -137,7 +137,7 @@ python3 deploy/trigger_path.py wait '<REQUEST_UUID>'
 
 ## 管理 CLI
 
-`vane admin` 连接 all/core，使用 `VANE_ADMIN_TOKEN` 鉴权（固定令牌模式填写环境变量中的管理令牌；NAS 密码模式可在「系统设置 → 安全与密码」签发具有「管理 CLI」权限的分域 API 密钥作为 `VANE_ADMIN_TOKEN`，不能直接用管理密码或初始化码调用 CLI）。令牌由保护环境提供，不要写进命令行。
+`vane admin` 连接 all/core，使用 `VANE_ADMIN_TOKEN` 鉴权（固定令牌模式填写环境变量中的管理令牌；NAS 密码模式可在「系统设置 → 安全与密码」签发具有「管理 CLI」权限的分域 API 密钥作为 `VANE_ADMIN_TOKEN`，不能直接用临时密码或管理密码调用 CLI）。令牌由保护环境提供，不要写进命令行。
 
 地址优先级为 `--url` > `VANE_ADMIN_URL` > `http://127.0.0.1:10032/`。`--url` 和 `--timeout-secs` 放在命令之前，HTTP(S) 地址可带反代基础路径，例如 `https://nas.example.com/vane/`，API 会请求该路径下的 `api/v1/...`。地址不接受用户名、密码、查询串或片段。
 

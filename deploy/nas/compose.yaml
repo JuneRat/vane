@@ -1,5 +1,6 @@
 # Vane NAS 快速部署（独立 PostgreSQL 18，零必填环境变量）
-# 首次启动后查看容器日志获取一次性初始化码，然后访问 http://<NAS_IP>:10032 完成设置。
+# 首次启动后查看容器日志获取登录凭据（v0.6.0 为初始化码，源码开发版为临时密码）。
+# 访问 http://<NAS_IP>:10032 完成设置。VANE_ADMIN_PASSWORD 需使用支持该选项的新版镜像。
 services:
   postgres:
     image: postgres:18-alpine
@@ -24,9 +25,6 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
-    depends_on:
-      postgres:
-        condition: service_healthy
     ports:
       # 10032: Web 管理控制台 + 局域网 STRM /p/ 解析；10033: Emby / Jellyfin 播放代理入口
       - "${VANE_BIND_ADDR:-0.0.0.0}:10032:10032"
@@ -43,7 +41,7 @@ services:
       PGID: ${PGID:-1000}
       VANE_DATABASE_URL: postgres://vane@postgres:5432/vane
       PGPASSWORD: ${VANE_PG_PASSWORD:-vane}
-      VANE_SETUP_CODE: ${VANE_SETUP_CODE:-}
+      VANE_ADMIN_PASSWORD: ${VANE_ADMIN_PASSWORD:-}
 
 networks:
   backend:

@@ -109,7 +109,7 @@ USAGE:
     vane healthcheck [--url URL]  GET the admin /healthz; exit 0 only on HTTP 200
     vane prepare-recovery         arm maintenance pause before starting a restored database
     vane reset-password           clear the stored admin password file (requires VANE_DATA_DIR
-                                  or --data-dir); next login uses VANE_SETUP_CODE to set a new one
+                                  or --data-dir); restart the NAS container for a temporary password
     vane verify-restore           check restored credentials offline (VANE_DATABASE_URL,
                                   VANE_DATA_DIR with master.key)
     vane migrate                  apply schema migrations; optionally provision vane_runtime
@@ -319,6 +319,10 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         }
     };
     let cfg = app.cfg();
+    if let Err(message) = admin::initialize_admin_password(&cfg.data_dir) {
+        eprintln!("{message}");
+        return ExitCode::FAILURE;
+    }
     let journal = app
         .logs
         .start_archive(&cfg.data_dir, app.pool.clone())
@@ -511,13 +515,13 @@ fn run_reset_password(explicit_dir: Option<std::path::PathBuf>) -> ExitCode {
     match vane_server::admin::reset_password_file(&data_dir) {
         Ok(true) => {
             println!(
-                "admin password file removed; reopen the Web console with VANE_SETUP_CODE to set a new password"
+                "admin password file removed; restart the NAS container to initialize the password"
             );
             ExitCode::SUCCESS
         }
         Ok(false) => {
             println!(
-                "no admin password file found; reopen the Web console with VANE_SETUP_CODE to set a password"
+                "no admin password file found; restart the NAS container to initialize the password"
             );
             ExitCode::SUCCESS
         }

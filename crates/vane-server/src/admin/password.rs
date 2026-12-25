@@ -1,4 +1,4 @@
-//! NAS-only browser credentials. The setup code never authorizes API calls.
+//! NAS-only browser credentials. Temporary passwords never authorize a session without rotation.
 use super::*;
 use crate::browser_sessions::Rejection;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
@@ -11,7 +11,7 @@ const FILE: &str = "admin.phc";
 #[serde(deny_unknown_fields)]
 struct Login {
     password: String,
-    setup_code: Option<String>,
+    temporary_password: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -24,39 +24,88 @@ pub(super) struct ChangePassword {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChangeError {
     NotPasswordMode,
+    Managed,
     InvalidCurrent,
     WeakNew,
     Busy,
     Unavailable,
 }
 
-fn setup_code_env() -> Option<String> {
-    std::env::var("VANE_SETUP_CODE")
-        .ok()
-        .filter(|v| !v.is_empty())
+// Keep the first-login flag and hash in one atomic file. Existing bare PHCs are permanent.
+const TEMPORARY: &str = "temporary\n";
+const ENV: &str = "VANE_ADMIN_PASSWORD";
+
+fn managed() -> bool {
+    std::env::var_os(ENV).is_some_and(|value| !value.is_empty())
 }
 
-pub(super) fn mode(data: &Path) -> &'static str {
-    match data.join(FILE).try_exists() {
-        Ok(true) => "password",
-        Ok(false) => {
-            if setup_code_env().is_some() {
-                "setup"
-            } else {
-                "token"
-            }
-        }
-        Err(_) => {
-            if setup_code_env().is_some() {
-                "password"
-            } else {
-                "token"
-            }
-        }
+fn read_hash(data: &Path) -> Result<Option<String>, ()> {
+    let file = data.join(FILE);
+    match fs::symlink_metadata(&file) {
+        Ok(meta) if meta.is_file() => fs::read_to_string(file).map(Some).map_err(|_| ()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => Err(()),
     }
 }
 
-fn write_hash(data: &Path, password: &str, replace: bool) -> Result<(), ()> {
+pub(super) fn mode(data: &Path) -> &'static str {
+    match read_hash(data) {
+        Ok(None) => "token",
+        Ok(Some(hash)) if hash.starts_with(TEMPORARY) => "temporary",
+        _ if managed() => "managed",
+        _ => "password",
+    }
+}
+
+pub fn initialize(data: &Path) -> Result<(), &'static str> {
+    if std::env::var_os("VANE_NAS_PASSWORD_MODE").is_none() && !managed() {
+        return Ok(());
+    }
+    let password = std::env::var(ENV).ok();
+    if managed() && password.is_none() {
+        return Err("VANE_ADMIN_PASSWORD must be valid UTF-8");
+    }
+    if let Some(temporary) = initialize_file(data, password.as_deref())? {
+        // Only the local startup console, never the application log store.
+        eprintln!("Vane 首次登录临时密码: {temporary}");
+    }
+    Ok(())
+}
+
+fn initialize_file(data: &Path, supplied: Option<&str>) -> Result<Option<String>, &'static str> {
+    let failure =
+        "cannot initialize admin.phc; check the data mount, permissions and password file";
+    let existing = read_hash(data).map_err(|_| failure)?;
+    if let Some(password) = supplied.filter(|s| !s.is_empty()) {
+        if !valid_length(password) {
+            return Err(
+                "VANE_ADMIN_PASSWORD requires at least 8 non-blank characters and at most 512 bytes",
+            );
+        }
+        if let Some(hash) = existing.as_deref() {
+            let temporary = hash.starts_with(TEMPORARY);
+            if matches_hash(hash.strip_prefix(TEMPORARY).unwrap_or(hash), password)
+                .map_err(|_| failure)?
+            {
+                if temporary {
+                    return Err("VANE_ADMIN_PASSWORD must differ from the temporary password");
+                }
+                return Ok(None);
+            }
+        }
+        write_hash(data, password, false).map_err(|_| failure)?;
+        return Ok(None);
+    }
+    if let Some(hash) = existing {
+        PasswordHash::new(hash.strip_prefix(TEMPORARY).unwrap_or(&hash)).map_err(|_| failure)?;
+        return Ok(None);
+    }
+    let password = format!("{:032x}", rand::random::<u128>());
+    write_hash(data, &password, true).map_err(|_| failure)?;
+    Ok(Some(password))
+}
+
+fn write_hash(data: &Path, password: &str, temporary: bool) -> Result<(), ()> {
     let salt = SaltString::encode_b64(&rand::random::<[u8; 16]>()).map_err(|_| ())?;
     let encoded = Argon2::default()
         .hash_password(password.as_bytes(), &salt)
@@ -70,11 +119,14 @@ fn write_hash(data: &Path, password: &str, replace: bool) -> Result<(), ()> {
             .set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|_| ())?;
     }
+    if temporary {
+        tmp.write_all(TEMPORARY.as_bytes()).map_err(|_| ())?;
+    }
     tmp.write_all(encoded.as_bytes())
         .and_then(|()| tmp.as_file().sync_all())
         .map_err(|_| ())?;
     let file = data.join(FILE);
-    if replace {
+    if !temporary {
         tmp.persist(file).map_err(|_| ())?;
     } else {
         tmp.persist_noclobber(file).map_err(|_| ())?;
@@ -88,67 +140,58 @@ fn valid_length(password: &str) -> bool {
     password.len() <= 512 && password.trim().chars().count() >= MIN_PASSWORD_CHARS
 }
 
-fn verify(data: &Path, login: Login, code: Option<&str>) -> Result<(), Rejection> {
-    let file = data.join(FILE);
+fn matches_hash(hash: &str, password: &str) -> Result<bool, ()> {
+    let parsed = PasswordHash::new(hash).map_err(|_| ())?;
+    match Argon2::default().verify_password(password.as_bytes(), &parsed) {
+        Ok(()) => Ok(true),
+        Err(argon2::password_hash::Error::Password) => Ok(false),
+        Err(_) => Err(()),
+    }
+}
+
+fn verify(data: &Path, login: Login) -> Result<(), Rejection> {
+    let hash = read_hash(data)
+        .map_err(|_| Rejection::Unavailable)?
+        .ok_or(Rejection::Unauthorized)?;
     if !valid_length(&login.password) {
         return Err(Rejection::Unauthorized);
     }
-    let hash = match fs::read_to_string(&file) {
-        Ok(hash) => hash,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let code = code.ok_or(Rejection::Unauthorized)?;
-            let supplied = login.setup_code.ok_or(Rejection::Unauthorized)?;
-            if code.trim().len() < 16
-                || blake3::hash(supplied.as_bytes()) != blake3::hash(code.as_bytes())
-                || login.password == code
-            {
+    match (hash.strip_prefix(TEMPORARY), login.temporary_password) {
+        (Some(phc), Some(current)) if current != login.password && !managed() => {
+            if !matches_hash(phc, &current).map_err(|_| Rejection::Unavailable)? {
                 return Err(Rejection::Unauthorized);
             }
-            write_hash(data, &login.password, false).map_err(|()| Rejection::Unavailable)?;
-            return Ok(());
+            write_hash(data, &login.password, false).map_err(|_| Rejection::Unavailable)
         }
-        Err(_) => return Err(Rejection::Unavailable),
-    };
-    if login.setup_code.is_some() {
-        return Err(Rejection::Unauthorized);
+        (None, None)
+            if matches_hash(&hash, &login.password).map_err(|_| Rejection::Unavailable)? =>
+        {
+            Ok(())
+        }
+        _ => Err(Rejection::Unauthorized),
     }
-    let parsed = PasswordHash::new(&hash).map_err(|_| Rejection::Unavailable)?;
-    Argon2::default()
-        .verify_password(login.password.as_bytes(), &parsed)
-        .map_err(|_| Rejection::Unauthorized)
 }
 
-fn change_with_code(
-    data: &Path,
-    body: ChangePassword,
-    code: Option<&str>,
-) -> Result<(), ChangeError> {
-    if !valid_length(&body.new_password)
-        || code.is_some_and(|c| body.new_password == c)
-        || body.new_password == body.current_password
-    {
+fn rotate(data: &Path, body: ChangePassword, managed: bool) -> Result<(), ChangeError> {
+    if managed {
+        return Err(ChangeError::Managed);
+    }
+    if !valid_length(&body.new_password) || body.new_password == body.current_password {
         return Err(ChangeError::WeakNew);
     }
-    if body.current_password.len() > 512 {
+    let hash = read_hash(data)
+        .map_err(|_| ChangeError::Unavailable)?
+        .filter(|hash| !hash.starts_with(TEMPORARY))
+        .ok_or(ChangeError::NotPasswordMode)?;
+    if body.current_password.len() > 512
+        || !matches_hash(&hash, &body.current_password).map_err(|_| ChangeError::Unavailable)?
+    {
         return Err(ChangeError::InvalidCurrent);
     }
-    let file = data.join(FILE);
-    let hash = match fs::read_to_string(&file) {
-        Ok(hash) => hash,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(ChangeError::NotPasswordMode);
-        }
-        Err(_) => return Err(ChangeError::Unavailable),
-    };
-    let parsed = PasswordHash::new(&hash).map_err(|_| ChangeError::Unavailable)?;
-    Argon2::default()
-        .verify_password(body.current_password.as_bytes(), &parsed)
-        .map_err(|_| ChangeError::InvalidCurrent)?;
-    write_hash(data, &body.new_password, true).map_err(|()| ChangeError::Unavailable)
+    write_hash(data, &body.new_password, false).map_err(|_| ChangeError::Unavailable)
 }
 
-/// Offline CLI reset: remove a regular `admin.phc` in `data` so the operator
-/// can set a new password with `VANE_SETUP_CODE`. Never follows symlinks.
+/// Offline CLI reset. Never follows symlinks.
 pub fn reset_file(data: &Path) -> Result<bool, &'static str> {
     let file = data.join(FILE);
     let meta = match fs::symlink_metadata(&file) {
@@ -167,7 +210,6 @@ pub(super) async fn authenticate(
     req: &mut Request,
     data: std::path::PathBuf,
 ) -> Result<(), Rejection> {
-    let code = setup_code_env();
     let bytes = axum::body::to_bytes(std::mem::take(req.body_mut()), 4096)
         .await
         .map_err(|_| Rejection::Unauthorized)?;
@@ -175,7 +217,7 @@ pub(super) async fn authenticate(
     let permit = LIMIT.try_acquire().map_err(|_| Rejection::Capacity)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        verify(&data, login, code.as_deref())
+        verify(&data, login)
     })
     .await
     .map_err(|_| Rejection::Unavailable)?
@@ -185,11 +227,10 @@ pub(super) async fn change(
     data: std::path::PathBuf,
     body: ChangePassword,
 ) -> Result<(), ChangeError> {
-    let code = setup_code_env();
     let permit = LIMIT.try_acquire().map_err(|_| ChangeError::Busy)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        change_with_code(&data, body, code.as_deref())
+        rotate(&data, body, managed())
     })
     .await
     .map_err(|_| ChangeError::Unavailable)?
@@ -198,117 +239,78 @@ pub(super) async fn change(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn requires_one_time_code_and_never_replaces_password() {
-        let tmp = tempfile::tempdir().unwrap();
-        let code = "fixture-setup-code";
-        let check = |password: &str, setup: Option<&str>, env_code: Option<&str>| {
-            verify(
-                tmp.path(),
-                Login {
-                    password: password.into(),
-                    setup_code: setup.map(str::to_owned),
-                },
-                env_code,
-            )
-        };
-        assert!(check("fixture8", None, Some(code)).is_err());
-        assert!(check("fixture8", Some(code), None).is_err());
-        assert!(check("fixture8", Some("invalid"), Some(code)).is_err());
-        assert!(check(" fixture ", Some(code), Some(code)).is_err());
-        assert!(check("fixture8", Some(code), Some(code)).is_ok());
-        assert!(check("another-password", Some(code), Some(code)).is_err());
-        assert!(check("another-password", None, Some(code)).is_err());
-        assert!(check("fixture8", None, Some(code)).is_ok());
-        // Once admin.phc exists, password login continues working even when VANE_SETUP_CODE is unset.
-        assert!(check("fixture8", None, None).is_ok());
-        assert!(check("another-password", None, None).is_err());
-        assert!(
-            !fs::read_to_string(tmp.path().join(FILE))
-                .unwrap()
-                .contains("fixture8")
-        );
+    fn login(data: &Path, password: &str, temporary: Option<&str>) -> Result<(), Rejection> {
+        verify(
+            data,
+            Login {
+                password: password.into(),
+                temporary_password: temporary.map(String::from),
+            },
+        )
     }
 
     #[test]
-    fn change_verifies_current_replaces_atomically_and_reset_removes_regular_file_only() {
+    fn temporary_requires_rotation_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let temp = initialize_file(data, None).unwrap().unwrap();
+        assert_eq!(mode(data), "temporary");
+        assert_eq!(initialize_file(data, Some("")), Ok(None));
+        assert!(login(data, &temp, None).is_err());
+        assert!(login(data, &temp, Some(&temp)).is_err());
+        assert!(login(data, "short", Some(&temp)).is_err());
+        assert!(login(data, "fixture8", Some("incorrect")).is_err());
+        assert!(initialize_file(data, Some(&temp)).is_err());
+        login(data, "fixture8", Some(&temp)).unwrap();
+        assert!(login(data, "another-password", Some(&temp)).is_err());
+        assert!(login(data, &temp, None).is_err());
+        login(data, "fixture8", None).unwrap();
+        let hash = read_hash(data).unwrap().unwrap();
+        assert!(hash.starts_with("$argon2id$"));
+        assert!(!hash.contains("fixture8") && !hash.contains(&temp));
+    }
+
+    #[test]
+    fn supplied_password_is_persistent_and_invalid_values_never_replace_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let code = "fixture-setup-code";
-        assert_eq!(
-            change_with_code(
-                tmp.path(),
+        let data = tmp.path();
+        assert!(initialize_file(data, Some("  short ")).is_err());
+        assert!(read_hash(data).unwrap().is_none());
+        assert_eq!(initialize_file(data, Some("fixture-password")), Ok(None));
+        let original = read_hash(data).unwrap();
+        initialize_file(data, Some("fixture-password")).unwrap();
+        assert!(initialize_file(data, Some("weak")).is_err());
+        assert_eq!(original, read_hash(data).unwrap());
+        let change = |current: &str, new: &str, managed| {
+            rotate(
+                data,
                 ChangePassword {
-                    current_password: "fixture-password".into(),
-                    new_password: "rotate99".into(),
+                    current_password: current.into(),
+                    new_password: new.into(),
                 },
-                Some(code),
-            ),
-            Err(ChangeError::NotPasswordMode)
+                managed,
+            )
+        };
+        assert_eq!(
+            change("fixture-password", "another-password", true),
+            Err(ChangeError::Managed)
         );
-        verify(
-            tmp.path(),
-            Login {
-                password: "fixture-password".into(),
-                setup_code: Some(code.into()),
-            },
-            Some(code),
-        )
-        .unwrap();
+        initialize_file(data, Some("reset-password")).unwrap();
+        assert_eq!(initialize_file(data, None), Ok(None));
+        assert!(login(data, "fixture-password", None).is_err());
+        login(data, "reset-password", None).unwrap();
         assert_eq!(
-            change_with_code(
-                tmp.path(),
-                ChangePassword {
-                    current_password: "wrong-password".into(),
-                    new_password: "rotate99".into(),
-                },
-                Some(code),
-            ),
+            change("invalid", "rotate99", false),
             Err(ChangeError::InvalidCurrent)
         );
-        for weak in ["一二三四五六七", code, "fixture-password"] {
+        for weak in ["一二三四五六七", "reset-password"] {
             assert_eq!(
-                change_with_code(
-                    tmp.path(),
-                    ChangePassword {
-                        current_password: "fixture-password".into(),
-                        new_password: weak.into(),
-                    },
-                    Some(code),
-                ),
+                change("reset-password", weak, false),
                 Err(ChangeError::WeakNew)
             );
         }
-        change_with_code(
-            tmp.path(),
-            ChangePassword {
-                current_password: "fixture-password".into(),
-                new_password: "rotate99".into(),
-            },
-            None,
-        )
-        .unwrap();
-        assert!(
-            verify(
-                tmp.path(),
-                Login {
-                    password: "fixture-password".into(),
-                    setup_code: None,
-                },
-                None,
-            )
-            .is_err()
-        );
-        assert!(
-            verify(
-                tmp.path(),
-                Login {
-                    password: "rotate99".into(),
-                    setup_code: None,
-                },
-                None,
-            )
-            .is_ok()
-        );
+        change("reset-password", "rotate99", false).unwrap();
+        login(data, "rotate99", None).unwrap();
         assert_eq!(reset_file(tmp.path()), Ok(true));
         assert_eq!(reset_file(tmp.path()), Ok(false));
         #[cfg(unix)]
@@ -316,6 +318,7 @@ mod tests {
             let target = tmp.path().join("other");
             fs::write(&target, "keep").unwrap();
             std::os::unix::fs::symlink(&target, tmp.path().join(FILE)).unwrap();
+            assert!(initialize_file(data, Some("fixture-password")).is_err());
             assert!(reset_file(tmp.path()).is_err());
             assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
         }

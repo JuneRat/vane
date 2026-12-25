@@ -38,7 +38,7 @@ class NasInstall(unittest.TestCase):
             cwd=self.root, env=self.env, text=True, capture_output=True, timeout=45)
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
-        for secret in ("postgres://", "fixture-owner", self.env.get("VANE_SETUP_CODE", "never-present")):
+        for secret in ("postgres://", "fixture-owner", self.env.get("VANE_ADMIN_PASSWORD", "never-present")):
             if secret:
                 self.assertNotIn(secret, output)
         self.assertIn(expected, output)
@@ -53,7 +53,7 @@ class NasInstall(unittest.TestCase):
         self.assertEqual(probe["interval"], "30s")
         self.assertIn(probe["start_period"], ("60s", "1m0s", "1m"))
         self.assertEqual(probe["retries"], 3)
-        self.assertEqual(vane["depends_on"]["postgres"]["condition"], "service_healthy")
+        self.assertNotIn("depends_on", vane)
         self.assertEqual({p["published"]: p["target"] for p in vane["ports"]},
                          {"10032": 10032, "10033": 10033})
         self.assertEqual(vane["environment"]["PUID"], "1000")
@@ -67,7 +67,7 @@ class NasInstall(unittest.TestCase):
     def external_env(self):
         self.env.update(
             VANE_DATABASE_URL="postgres://app_owner:fixture-owner@fixture:5432/app_db?sslmode=disable",
-            VANE_SETUP_CODE=uuid.uuid4().hex,
+            VANE_ADMIN_PASSWORD=uuid.uuid4().hex,
         )
         shutil.copyfile(SPEC.with_name("compose.external.yaml"), self.spec)
 
@@ -189,7 +189,7 @@ class NasInstall(unittest.TestCase):
         tool = [sys.executable, str(SPEC.parents[1] / "backup.py")]
         env = dict(self.env, COMPOSE_FILE=str(self.spec), COMPOSE_PROJECT_NAME=self.project)
         bundle = subprocess.check_output(tool + ["create", str(self.root / "backups"),
-            "--data-snapshot", str(snapshot)] + (["--external"] if external else []),
+            "--data-snapshot", str(snapshot)] + (["--external"] if external else ["--pg-service", self.service]),
             cwd=self.root, env=env, text=True, timeout=90).strip()
         self.assertTrue((Path(bundle) / "data/admin.phc").is_file())
         output = subprocess.check_output(tool + ["drill", bundle, "--image", IMAGE],
@@ -204,8 +204,36 @@ class NasInstall(unittest.TestCase):
             self.compose("up", "-d", "--no-recreate", "--wait", "--no-deps", "vane")
 
     @unittest.skipUnless(IMAGE, "requires local runtime image")
+    def test_delayed_database_and_renamed_service(self):
+        self.isolate(False)
+        self.service = "db-custom"
+        source = self.spec.read_text().replace("  postgres:\n", "  db-custom:\n").replace("@postgres:", "@db-custom:")
+        # A hand-written Compose file need not supply a PostgreSQL health check.
+        source = source[:source.index("    healthcheck:")] + source[source.index("    volumes:"):]
+        self.spec.write_text(source)
+        self.compose("up", "-d", "--no-deps", "vane")
+        container = self.compose("ps", "-q", "vane").strip()
+        self.assertTrue(container)
+        for _ in range(40):
+            if "retrying in" in self.compose("logs", "vane"):
+                break
+            time.sleep(0.5)
+        else:
+            self.fail("no startup retry while database was unavailable")
+        self.compose("up", "-d", "--no-recreate", "--wait", "--wait-timeout", "75")
+        self.assertEqual(container, self.compose("ps", "-q", "vane").strip())
+        self.backup(False, empty=True)
+        self.compose("stop", "vane")
+        self.rejected("missing master.key", "-e", "VANE_DATA_DIR=/tmp/unpaired", "vane", "all")
+        self.rejected("VANE_ADMIN_PASSWORD requires", "-e", "VANE_ADMIN_PASSWORD=weak", "vane", "all")
+        # An administrator who lost the initial output can recover without the temporary password.
+        self.env["VANE_ADMIN_PASSWORD"] = uuid.uuid4().hex
+        self.compose("up", "-d", "--wait", "--no-deps", "vane")
+        self.login_session({"password": self.env["VANE_ADMIN_PASSWORD"]})
+
+    @unittest.skipUnless(IMAGE, "requires local runtime image")
     def test_install_and_recreate(self):
-        # True zero-env install: no VANE_SETUP_CODE supplied; one-time code printed to logs.
+        # True zero-env install: no VANE_ADMIN_PASSWORD supplied; temporary password shown once.
         self.isolate(False)
         sql = self.sql
 
@@ -230,19 +258,25 @@ class NasInstall(unittest.TestCase):
             self.assertEqual(sql("SELECT to_regclass('output_play_keys') IS NULL"), "t")
             logs = self.compose("logs", "vane")
             if attempt == 0:
-                match = re.search(r"VANE_SETUP_CODE\):\s*([0-9a-f]{24})", logs)
-                self.assertIsNotNone(match, "first zero-env boot must print one-time setup code")
-                setup = dict(credentials, setup_code=match.group(1))
+                match = re.search(r"首次登录临时密码:\s*([0-9a-f]{32})", logs)
+                self.assertIsNotNone(match, "first boot must provide the temporary password")
+                temporary = match.group(1)
+                setup = dict(credentials, temporary_password=temporary)
+                self.assertEqual(login({"password": temporary}), 401)
+                self.assertEqual(self.request("GET", "overview", None)[0], 401)
+                self.compose("up", "-d", "--force-recreate", "--no-deps", "--wait", "vane")
+                self.assertNotIn("首次登录临时密码", self.compose("logs", "vane"))
+                self.assertEqual(login({"password": temporary}), 401)
                 self.assertEqual(login(credentials), 401)
                 self.assertEqual(login(setup), 200)
                 self.assertEqual(login(setup), 401)
                 sql("CREATE TABLE restart_probe AS SELECT 42 AS answer")
             else:
-                self.assertNotIn("一次性初始化码", logs)
+                self.assertNotIn("首次登录临时密码", logs)
                 self.assertEqual(login(credentials), 200)
                 self.assertEqual(sql("SELECT answer FROM restart_probe"), "42")
 
-        # Online password rotation works even with VANE_SETUP_CODE unset.
+        # Online password rotation works even with VANE_ADMIN_PASSWORD unset.
         auth = self.login_session(credentials)
         rotated = {"password": uuid.uuid4().hex}
         status, _, _ = self.request("POST", "session/password", {
@@ -254,6 +288,21 @@ class NasInstall(unittest.TestCase):
         self.assertEqual(login(rotated), 200)
         credentials = rotated
 
+        previous = self.login_session(credentials)
+        self.env["VANE_ADMIN_PASSWORD"] = uuid.uuid4().hex
+        self.compose("up", "-d", "--wait", "--no-deps", "vane")
+        self.assertEqual(self.request("GET", "overview", None, previous)[0], 401)
+        self.assertEqual(login(credentials), 401)
+        credentials = {"password": self.env["VANE_ADMIN_PASSWORD"]}
+        managed = self.login_session(credentials)
+        self.assertEqual(self.request("POST", "session/password", {
+            "current_password": credentials["password"], "new_password": uuid.uuid4().hex
+        }, managed)[0], 409)
+        self.assertNotIn(credentials["password"], self.compose("logs", "vane"))
+        del self.env["VANE_ADMIN_PASSWORD"]
+        self.compose("up", "-d", "--wait", "--no-deps", "vane")
+        self.assertEqual(login(credentials), 200)
+        self.assertEqual(sql("SELECT answer FROM restart_probe"), "42")
         self.backup(False, empty=True)
         self.restart_database()
         self.seed(credentials)
@@ -282,6 +331,7 @@ class NasInstall(unittest.TestCase):
 
         self.env["VANE_DATABASE_URL"] = "postgres://app_owner:fixture-owner-wrong@fixture:5432/app_db?sslmode=disable"
         migrate_fails("PG_AUTH:")
+        self.rejected("PG_AUTH:", "-e", "VANE_WAIT_FOR_POSTGRES=1", "vane", "migrate")
         self.env["VANE_DATABASE_URL"] = "postgres://app_owner:fixture-owner@fixture:5433/app_db?sslmode=disable"
         migrate_fails("PG_CONNECTION:")
         self.env["VANE_DATABASE_URL"] = "postgres://app_owner:fixture-owner@fixture:5432/app_db?sslmode=disable"
@@ -293,13 +343,13 @@ class NasInstall(unittest.TestCase):
         query("DROP TABLE unrelated")
 
         self.compose("up", "-d", "--wait", "--pull", "never", "vane")
-        self.assertNotIn(self.env["VANE_SETUP_CODE"], self.compose("logs", "vane"))
+        self.assertNotIn(self.env["VANE_ADMIN_PASSWORD"], self.compose("logs", "vane"))
         self.assertEqual(query("SELECT count(*) > 0 FROM pg_stat_activity WHERE usename='app_owner'"), "t")
         self.compose("stop", "vane")
         self.compose("run", "--rm", "--no-deps", "vane", "migrate")
         self.compose("up", "-d", "--wait", "--no-deps", "vane")
-        credentials = {"password": uuid.uuid4().hex}
-        self.assertEqual(self.request("PUT", "session", dict(credentials, setup_code=self.env["VANE_SETUP_CODE"]))[0], 200)
+        credentials = {"password": self.env["VANE_ADMIN_PASSWORD"]}
+        self.login_session(credentials)
         self.backup(True, empty=True)
         self.restart_database()
         self.seed(credentials)

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess as sp
 import sys
@@ -16,8 +17,11 @@ from contextlib import ExitStack
 from backup_data import Snapshot, same_json
 
 # Use the live container's POSTGRES_* settings, including custom user/database.
-PG = ["docker", "compose", "exec", "-T", "postgres", "sh", "-ec",
-      'export PGUSER="$POSTGRES_USER" PGDATABASE="$POSTGRES_DB"; exec "$@"', "sh"]
+def pg_command(service="postgres"):
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", service):
+        raise ValueError("invalid Compose database service name")
+    return ["docker", "compose", "exec", "-T", service, "sh", "-ec",
+            'export PGUSER="$POSTGRES_USER" PGDATABASE="$POSTGRES_DB"; exec "$@"', "sh"]
 EXTERNAL_PG = ["docker", "compose", "run", "--rm", "--no-deps", "-T", "pgtools"]
 PSQL = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"]
 INVENTORY = """
@@ -88,7 +92,9 @@ def checksum(path):
     return digest.hexdigest()
 
 
-def dump_snapshot(archive, pg=PG):
+def dump_snapshot(archive, pg=None):
+    if pg is None:
+        pg = pg_command()
     # Keep the exporting session open until pg_dump has finished using its snapshot.
     with sp.Popen(pg + PSQL, stdin=sp.PIPE, stdout=sp.PIPE, text=True) as session:
         try:
@@ -117,16 +123,16 @@ def require_master_key(entries):
         raise ValueError("data snapshot lacks the required key file (32-byte master.key)")
 
 
-def create(parent, data_snapshot=None, *, external=False):
+def create(parent, data_snapshot=None, *, external=False, pg_service=None):
     if data_snapshot is None:
         raise ValueError("an explicit quiescent data snapshot is required")
     with Snapshot(data_snapshot) as snapshot:
         if os.path.commonpath([snapshot.path.resolve(), parent.resolve()]) == str(snapshot.path.resolve()):
             raise ValueError("backup parent must be outside the data snapshot")
-        return create_bundle(parent, snapshot, external=external)
+        return create_bundle(parent, snapshot, external=external, pg_service=pg_service)
 
 
-def create_bundle(parent, snapshot, *, external=False):
+def create_bundle(parent, snapshot, *, external=False, pg_service=None):
     parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     bundle = Path(tempfile.mkdtemp(prefix=f"vane-backup-{stamp}-", dir=parent))
@@ -135,7 +141,12 @@ def create_bundle(parent, snapshot, *, external=False):
         entries = snapshot.copy(keys)
         require_master_key(entries)
         archive = bundle / "vane.dump"
-        inventory = dump_snapshot(archive, EXTERNAL_PG) if external else dump_snapshot(archive)
+        if external:
+            inventory = dump_snapshot(archive, EXTERNAL_PG)
+        elif pg_service is not None:
+            inventory = dump_snapshot(archive, pg_command(pg_service))
+        else:
+            inventory = dump_snapshot(archive)
         manifest = {"format": 3, "key_mode": "file", "inventory": inventory,
                     "recovery_preparation_required": True,
                     "dump_sha256": checksum(archive)}
@@ -245,7 +256,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     creation = commands.add_parser("create", help="create a private backup directory")
     creation.add_argument("parent", type=Path)
-    creation.add_argument("--external", action="store_true", help="use the external NAS template's pgtools client")
+    database = creation.add_mutually_exclusive_group()
+    database.add_argument("--pg-service", help="Compose PostgreSQL service name (default postgres)")
+    database.add_argument("--external", action="store_true", help="use the external NAS template's pgtools client")
     creation.add_argument("--data-snapshot", type=Path, required=True, help="quiescent, independent /data snapshot; never stop or modify the source")
 
     restore = commands.add_parser("drill", help="verify a backup in a disposable PostgreSQL 18 instance")
@@ -254,7 +267,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == "create":
-        create(args.parent, args.data_snapshot, external=args.external)
+        create(args.parent, args.data_snapshot, external=args.external, pg_service=args.pg_service)
     else:
         drill(args.bundle, args.image)
 

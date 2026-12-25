@@ -2629,22 +2629,22 @@ test("failed output check keeps the saved task and retry never starts a scan", a
   assert.deepEqual(writes,["/api/v1/sync-tasks",...Array(2).fill("/api/v1/sync-tasks/a/diagnostics/filesystem")]);
 });
 
-test("setup requires matching passwords and exchanges a one-time code",async t=>{
+test("first login requires a new password and the temporary password",async t=>{
   let sent;
   const page=await consolePage(t,{autoLogin:false,sessionHandle(req){
-    if(req.method()==="GET") return {status:401,headers:{"x-vane-login":"setup"},json:{}};
+    if(req.method()==="GET") return {status:401,headers:{"x-vane-login":"temporary"},json:{}};
     if(req.method()==="PUT"){sent=req.postDataJSON();return {status:401,json:{}};}
   }});
-  await page.getByLabel("一次性初始化码").fill("fixture-setup-code");
-  await page.getByLabel("管理密码",{exact:true}).fill("fixture8");
+  await page.getByLabel("临时密码").fill("fixture-setup-code");
+  await page.getByLabel("新管理密码",{exact:true}).fill("fixture8");
   await page.getByLabel("再次输入密码").fill("mismatch");
-  await page.getByRole("button",{name:"进入控制台"}).click();
+  await page.getByRole("button",{name:"保存并进入控制台"}).click();
   await page.getByText(/两次输入须相同/).waitFor();
   assert.equal(sent,undefined);
   await page.getByLabel("再次输入密码").fill("fixture8");
-  await page.getByRole("button",{name:"进入控制台"}).click();
-  await page.getByText(/初始化码无效/).waitFor();
-  assert.deepEqual(sent,{password:"fixture8",setup_code:"fixture-setup-code"});
+  await page.getByRole("button",{name:"保存并进入控制台"}).click();
+  await page.getByText(/临时密码无效/).waitFor();
+  assert.deepEqual(sent,{password:"fixture8",temporary_password:"fixture-setup-code"});
 });
 
 test("library groups shared and independent destinations without mixing server bindings", async t => {
@@ -3829,7 +3829,24 @@ test("webhook client credentials can be created with one-time token and revoked 
   assert.deepEqual(calls, [{ create: { name: "MoviePilot" } }, { revoke: "wc-1" }]);
 });
 
-test("admin password change validates locally, rotates browser CSRF session, and shows reset CLI hint", async (t) => {
+test("managed password survives login and does not offer online rotation", async t => {
+  const page = await consolePage(t, {autoLogin:false, sessionHandle(req, session) {
+    if (req.method() === "GET") return {status:401,headers:{"x-vane-login":"managed"},json:{}};
+    if (req.method() === "PUT") {
+      session.active = true;
+      session.csrf = "a".repeat(64);
+      return {json:{csrf_token:session.csrf,expires_at:session.expires_at}};
+    }
+  }});
+  await page.getByLabel("管理密码",{exact:true}).fill("fixture-pass");
+  await page.getByRole("button",{name:"进入控制台"}).click();
+  await page.getByRole("button",{name:"退出"}).waitFor();
+  await go(page,"settings/security");
+  await page.getByText("管理密码由环境变量指定").waitFor();
+  assert.equal(await page.getByLabel("当前管理密码").count(),0);
+});
+
+test("admin password change validates locally, rotates browser CSRF session, and shows reset environment hint", async (t) => {
   const newCsrf = "b".repeat(64);
   const passwordCalls = [];
   let sawNewCsrf = false;
@@ -3884,9 +3901,9 @@ test("admin password change validates locally, rotates browser CSRF session, and
   await page.getByText("已进入维护暂停模式").waitFor();
   assert.equal(sawNewCsrf, true);
 
-  // Logging out in password mode displays the offline CLI reset hint.
+  // Logging out in password mode displays the environment reset hint.
   await page.getByRole("button", { name: "退出" }).click();
-  await page.getByText(/vane reset-password/).waitFor();
+  await page.getByText(/VANE_ADMIN_PASSWORD/).waitFor();
 });
 
 test("managed STRM migration previews affected files asynchronously and executes after confirmation", async t => {

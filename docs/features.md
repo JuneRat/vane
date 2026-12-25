@@ -4,7 +4,7 @@
 
 ## 管理会话
 
-管理端通过 `GET /api/v1/session` 的 `X-Vane-Login` 区分 setup、password 和 token。前两种同源 PUT 提交密码，首次另带 `setup_code`，Argon2id 哈希保存在数据卷 `admin.phc`，重复提交初始化码无法重置密码。密码模式下可通过 `POST /api/v1/session/password`（需已鉴权会话与 CSRF）验证旧密码并在线改密，改密会立即撤销所有旧浏览器会话并为当前页面签发新会话；忘记密码时仅允许在宿主机离线执行 `vane reset-password` 清除普通文件 `admin.phc` 后使用 `VANE_SETUP_CODE` 重设。固定令牌模式用 POST 交换会话。CLI 使用管理凭据。
+源码版通过 `GET /api/v1/session` 的 `X-Vane-Login` 区分 `temporary`、`password`、`managed` 和 `token`。临时密码模式只接受同源 PUT 同时提交 `temporary_password` 与不同的正式 `password`，验证并原子替换密码后才签发管理员会话。首次状态和 Argon2id 哈希保存在同一份 `admin.phc`，普通哈希沿用原格式。正式密码模式同源 PUT 提交 `password`。环境变量托管时服务端拒绝在线改密，恢复方式见[部署说明](deployment.md#首次登录与密码恢复)。普通模式通过 `POST /api/v1/session/password` 验证会话、CSRF 和旧密码，改密后撤销旧会话并签发新会话。固定令牌模式用 POST 交换会话。
 
 - 浏览器使用 `X-Vane-Client: browser` 和仅限本主机、HttpOnly、SameSite=Strict、路径 `/api/v1` 的 Cookie，HTTPS 加 Secure。写请求核对 Origin 与 `X-Vane-CSRF`，nonce 只存内存。显式错误 Bearer 不回落 Cookie。TLS 反代须保留含端口的 Host。
 - 会话最多 256 个，绝对有效 12 小时、空闲 2 小时。GET 恢复，DELETE 注销，401 结束会话，临时网络错误允许重试。服务重启或管理令牌轮换撤销旧会话。媒体代理过滤管理 Cookie、CSRF、浏览器标记和对应响应 Cookie。普通转发双向去除固定逐跳头及所有 `Connection` 指定的字段，已验证的 WebSocket 握手单独处理。
@@ -168,7 +168,7 @@
 - `KEEP` 保留原目录和杂项。`MOVE_TO_TRASH_DIR` 将含残留的源目录整体移动到单独选定的网盘目录，重名时阻止执行。
 - `DELETE` 仅允许手动选择执行。清理范围限于本次勾选且就绪的文件夹。未归档的视频（含低于阈值的样片）会阻止该文件夹的清理。单独勾选文件不会清理同级文件或父目录。来源与归档目录相同或互相包含时拒绝预演。
 - 可清理 TXT、URL、HTML/HTM、LNK、TORRENT、Thumbs.db、.DS_Store 和常见图片、NFO、未匹配字幕。`preserve_sidecars: true` 保留图片、NFO 和未匹配字幕。未知扩展名及保留文件的上级目录留在原处。
-- 核对预演清单并二次确认。`POST /api/v1/organizer/runs/{id}/execute` 的 `confirm_recycle_count` 必须等于勾选项的 `cleanup` 总条数加上 `remove_source_dir=true` 的数量，零时可省略。整批媒体移动和改名核验成功后才执行 `RECYCLE`，复查文件与自底向上的空目录，再按父目录分批调用 [115 普通删除](api/115.md#目录与文件写入)。收到成功回执并核对来源树后才继续。回执不明暂停，不自动重发，不调用永久删除。回收站仍占用空间。
+- 核对预演清单并二次确认。`POST /api/v1/organizer/runs/{id}/execute` 的 `confirm_recycle_count` 必须等于勾选项的 `cleanup` 总条数加上 `remove_source_dir=true` 的数量，零时可省略。整批媒体移动和改名核验成功后才执行 `RECYCLE`，复查文件与自底向上的空目录，再按父目录分批调用 115 普通删除接口。收到成功回执并核对来源树后才继续。回执不明暂停，不自动重发，不调用永久删除。回收站仍占用空间。
 
 ### 收件箱规则
 

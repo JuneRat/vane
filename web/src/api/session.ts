@@ -34,15 +34,16 @@ export async function startSession(token: string): Promise<BrowserSession> {
 export async function restoreSession(signal?: AbortSignal): Promise<BrowserSession | undefined> {
   const response = await request("GET", { "X-Vane-Client": "browser" }, signal);
   const mode = response.headers.get("x-vane-login");
-  loginMode = mode === "setup" || mode === "password" ? mode : "token";
+  loginMode = mode === "temporary" || mode === "managed" || mode === "password" ? mode : "token";
   return response.status === 401 ? undefined : view(response);
 }
 
-export async function passwordSession(password: string, setup_code?: string) {
-  const response = await request("PUT", {"Content-Type":"application/json", "X-Vane-Client":"browser"}, undefined, JSON.stringify({password,setup_code}));
-  if (response.status === 401) throw new ApiError(401, setup_code ? "初始化码无效或已使用，请检查后刷新页面" : "管理密码无效，请重新输入");
-  loginMode = "password";
-  return view(response);
+export async function passwordSession(password: string, temporary_password?: string) {
+  const response = await request("PUT", {"Content-Type":"application/json", "X-Vane-Client":"browser"}, undefined, JSON.stringify({password,temporary_password}));
+  if (response.status === 401) throw new ApiError(401, temporary_password ? "临时密码无效或已使用，请检查后刷新页面" : "管理密码无效，请重新输入");
+  const session = await view(response);
+  if (loginMode !== "managed") loginMode = "password";
+  return session;
 }
 
 export async function endSession(session: BrowserSession): Promise<void> {

@@ -112,7 +112,7 @@ impl DbError {
                         "PG_AUTH: check the login, password and server access rules for this service"
                     }
                     Some("3D000") => {
-                        "PG_DATABASE: create the dedicated database and check VANE_PG_DB"
+                        "PG_DATABASE: create the dedicated database and check the database in VANE_DATABASE_URL"
                     }
                     Some("42501") => {
                         "PG_PERMISSION: run migrate with the database owner and verify public schema and runtime grants"
@@ -121,7 +121,7 @@ impl DbError {
                     Some("VN002") => {
                         "PG_ROLE_MISSING: create the restricted VANE_PG_RUNTIME_USER login before migration"
                     }
-                    Some("57P03" | "08001" | "08006") => CONNECTION_HINT,
+                    Some("57P03" | "08001" | "08006" | "53300") => CONNECTION_HINT,
                     _ => GENERIC_HINT,
                 },
                 sqlx::Error::Tls(_) => "PG_TLS: check VANE_PG_SSLMODE and the server certificate",
@@ -138,6 +138,18 @@ impl DbError {
         }
     }
 
+    /// Only retry connection establishment, never a migration or rejected credentials.
+    pub fn transient_connect(&self) -> bool {
+        match self {
+            Self::Sqlx(sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut) => true,
+            Self::Sqlx(sqlx::Error::Database(db)) => matches!(
+                db.code().as_deref(),
+                Some("57P03" | "08001" | "08006" | "53300")
+            ),
+            _ => false,
+        }
+    }
+
     /// Build a domain-invariant error with a message.
     pub fn invariant(msg: impl Into<String>) -> Self {
         Self::Core(vane_core::CoreError::Invariant(
@@ -146,8 +158,7 @@ impl DbError {
     }
 }
 
-const CONNECTION_HINT: &str =
-    "PG_CONNECTION: check VANE_PG_HOST, VANE_PG_PORT and network access from the container";
+const CONNECTION_HINT: &str = "PG_CONNECTION: check the host and port in VANE_DATABASE_URL, network access and PostgreSQL readiness";
 const ROLE_HINT: &str = "PG_ROLE: use a separate restricted login without memberships, object ownership, CREATE or admin privileges";
 const GENERIC_HINT: &str =
     "PG_STARTUP: check database availability, migration history and recovery state";

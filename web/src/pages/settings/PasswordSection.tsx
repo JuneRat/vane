@@ -16,6 +16,13 @@ export function PasswordSection() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  if (loginMode === "managed") {
+    return (
+      <Card title="管理密码由环境变量指定">
+        <p className="text-xs text-secondary">移除 VANE_ADMIN_PASSWORD 并重建容器后，当前密码继续有效，届时可在此修改。</p>
+      </Card>
+    );
+  }
   if (loginMode !== "password") {
     return (
       <Card
@@ -32,7 +39,7 @@ export function PasswordSection() {
   return (
     <Card
       title="修改管理密码"
-      description="修改后会立即吊销其他浏览器的活动会话，并自动为当前页面签发新会话。忘记密码时请在宿主机执行 vane reset-password。"
+      description="修改后会立即吊销其他浏览器的活动会话，并自动为当前页面签发新会话。忘记密码时可设置 VANE_ADMIN_PASSWORD 并重建容器。"
     >
       <form
         className="space-y-4"

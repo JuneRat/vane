@@ -141,6 +141,11 @@ pub(super) async fn change_password(
     };
     if let Err(err) = password::change(state.app.cfg().data_dir.clone(), body).await {
         return match err {
+            password::ChangeError::Managed => ApiError::new(
+                StatusCode::CONFLICT,
+                "password_managed",
+                "管理密码由 VANE_ADMIN_PASSWORD 指定，移除变量并重建容器后可在线修改",
+            ),
             password::ChangeError::NotPasswordMode => ApiError::new(
                 StatusCode::CONFLICT,
                 "password_mode_disabled",
@@ -155,7 +160,7 @@ pub(super) async fn change_password(
                 StatusCode::BAD_REQUEST,
                 "weak_password",
                 format!(
-                    "新密码须至少 {} 个字符、不超过 512 字节，且不能与当前密码或初始化码相同",
+                    "新密码须至少 {} 个字符、不超过 512 字节，且不能与当前密码相同",
                     password::MIN_PASSWORD_CHARS
                 ),
             ),

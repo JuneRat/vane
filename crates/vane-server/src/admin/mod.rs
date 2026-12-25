@@ -64,7 +64,7 @@ mod open115_events;
 mod organizer;
 mod organizer_naming;
 mod password;
-pub use password::reset_file as reset_password_file;
+pub use password::{initialize as initialize_admin_password, reset_file as reset_password_file};
 mod policies;
 mod previews;
 pub(crate) mod profiles;

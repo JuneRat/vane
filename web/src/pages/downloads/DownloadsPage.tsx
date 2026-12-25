@@ -63,7 +63,7 @@ export function DownloadsPage() {
     : "";
   const endpointUrl = `${origin}${endpointPath}`;
   const defaultDirId = syncTasks[0]?.remote_root_id || "0";
-  const passwordMode = loginMode === "password";
+  const passwordMode = loginMode === "password" || loginMode === "managed";
   const tokenPlaceholder = passwordMode ? "<VANE_API_KEY>" : "<VANE_ADMIN_TOKEN>";
   const scriptExample = selected
     ? `GM_xmlhttpRequest({

@@ -8,15 +8,31 @@
 
 <!-- repository-install -->
 [deploy/nas](../deploy/nas) 下的两份默认模板均使用 `ghcr.io/junerat/vane:v0.6.0` 双架构镜像，也可直接从 [GitHub Releases](https://github.com/JuneRat/vane/releases/tag/v0.6.0) 下载发布包。从源码自行构建时，在仓库根运行 `docker build -t vane:nas-local .` 并在 `.env` 设置 `VANE_IMAGE=vane:nas-local` 即可。旧版 Beta 5 三端口模板归档于 `deploy/nas/beta4/`。首次安装请使用新项目、空媒体目录和空库。
+**版本提示**　下述临时密码、环境变量重置和启动等待适用于当前源码构建的镜像。仓库模板的默认标签仍是已发布的 v0.6.0。使用该版本时请配套使用发布包，按原流程从容器首次启动输出获取初始化码。旧镜像不支持 `VANE_ADMIN_PASSWORD`。
+
 <!-- /repository-install -->
 
 1. 在 NAS 的新项目目录选择一份模板作为 `compose.yaml`。[默认模板](../deploy/nas/compose.yaml)自动启动独立的 PostgreSQL 18（数据库仅接入项目内部网络，不暴露宿主机端口），**零必填环境变量**。复用现有实例请按[外部库配置](#使用已有-postgresql)操作。`vane` 每次启动自动执行 `vane migrate` 检查并应用迁移，失败时不会开放业务端口。
 2. 按需设置以下常用环境变量（全部可选）：
    - `PUID` / `PGID` / `UMASK`：默认 `1000` / `1000` / `022`，与 NAS 媒体目录属主对齐即可读写 `./media`。
-   - `VANE_SETUP_CODE`：不填时首次启动自动生成 24 位一次性初始化码并打印在容器日志中；也可手动指定至少 16 位随机字母数字串。
+   - `VANE_ADMIN_PASSWORD` 可选，通常留空。仅在需要指定或重置密码时使用，见[首次登录与密码恢复](#首次登录与密码恢复)。
    - `VANE_BIND_ADDR`：默认 `0.0.0.0`（仅用于可信局域网），可限定为私网网卡地址。
-3. 运行 `docker compose up -d`。等服务健康后执行 `docker compose logs vane` 查看一次性初始化码，访问 `http://NAS_IP:10032` 设置管理密码（至少 8 个字符，建议使用较长的独立密码）。设置完成后初始化码立即失效，之后直接用密码登录，并可在「系统设置 → 安全与密码」在线修改密码或管理 API 密钥；忘记密码时在宿主机执行 `docker compose exec vane vane reset-password` 并重启容器即可重新生成初始化码。
+3. 运行 `docker compose up -d`。服务健康后访问 `http://NAS_IP:10032`，按[首次登录与密码恢复](#首次登录与密码恢复)完成设密。
 4. 从首页[连接 115 并新建同步目录](guide.md#从空项目到第一部影片)。源码开发版可在创建表单中首次配置 NAS 地址，通过局域网 IPv4 访问时会预填地址。已有地址和取源权限在「系统设置 → NAS 地址」管理。也可填写同 Docker 网络服务名（如 `vane`）、内网主机名、Tailscale CGNAT 或 IPv6 ULA 地址。此项决定 STRM 解析地址，不改变 Docker 端口绑定。
+
+### 首次登录与密码恢复
+
+未指定管理密码且数据卷中没有 `admin.phc` 时，在 NAS 面板的容器启动输出或 `docker compose logs vane` 中查找「首次登录临时密码」。只在生成时输出一次，重启不会重新生成。限制容器日志的访问权限，勿分享未脱敏的启动输出。
+
+在首次登录页同时填写临时密码和两次新密码。新密码须与临时密码不同，去掉首尾空白后至少 8 个字符，原始长度不超过 512 字节。保存后直接进入首页。平时可在「系统设置 → 安全与密码」改密。
+
+找不到临时密码或忘记正式密码时，保留原有挂载和数据库，按以下步骤操作。
+
+1. 在 NAS 面板为 Vane 服务设置 `VANE_ADMIN_PASSWORD`，或使用配套模板并在项目的受保护 `.env` 中设置此变量。自写 Compose 需将变量传入应用容器。不要提交含密码的文件。
+2. 重建应用容器（默认服务名下执行 `docker compose up -d --force-recreate --no-deps vane`）。直接用指定的正式密码登录。容器重建后原浏览器会话失效。变量生效时网页改密关闭。
+3. 登录成功后移除变量并再次重建应用容器，避免长期将密码保留在容器配置中。仍用最后指定的密码登录，网页改密恢复。空值等同未指定，非空但不合规的值会阻止启动并保留原密码。
+
+已有正式密码的实例沿用原哈希。不要同时设置固定令牌和管理密码。旧版 `VANE_SETUP_CODE` 不再用于标准模板。保留旧卷升级前先按[停服备份](#停服备份)保存配对数据。
 
 ### 端口说明
 
@@ -41,11 +57,11 @@
 | --- | --- |
 | `VANE_DATABASE_URL` | 必填，例如 `postgres://vane:你的密码@192.168.1.50:5432/vane`（跨不可信网络请追加 `?sslmode=verify-full` 或 `require`） |
 | `PUID` / `PGID` / `UMASK` | 可选，默认 `1000` / `1000` / `022` |
-| `VANE_SETUP_CODE` | 可选，同默认模板的首次设密流程 |
+| `VANE_ADMIN_PASSWORD` | 可选，同默认模板的[首次登录与密码恢复](#首次登录与密码恢复) |
 
 不再要求 Compose `secrets` 或预建双数据库角色，兼容 Synology Container Manager、飞牛、1Panel、Portainer、CasaOS 等各类 NAS 面板。外部模板的 `pgtools` 位于 `backup` profile，仅在备份或恢复时按需运行。若密码包含 `@`、`/`、`#` 等特殊字符，可在 URL 中百分号编码，或从 URL 中省略密码并通过 `PGPASSWORD` 单独传入。
 
-需要双数据库角色最小权限隔离的进阶用户，可参考根目录 [docker-compose.yml](../docker-compose.yml)（或先以所有者身份运行一次 `VANE_PG_EXISTING_ROLE=<受限角色> vane migrate`，随后在业务容器设置 `VANE_SKIP_MIGRATE=1`）。
+需要双数据库角色最小权限隔离的进阶用户，可参考源码仓库根目录的 `docker-compose.yml`（或先以所有者身份运行一次 `VANE_PG_EXISTING_ROLE=<受限角色> vane migrate`，随后在业务容器设置 `VANE_SKIP_MIGRATE=1`）。
 
 ### 数据库启动排查
 
@@ -58,6 +74,8 @@
 | `PG_VERSION`、`PG_DATABASE`、`PG_TARGET` | 确认 PostgreSQL 15 或更高版本，选用专用空库或该项目的现有库（已有其他业务表的非空库会被安全拒绝） |
 | `PG_PERMISSION`、`PG_ROLE`、`PG_ROLE_MISSING` | 核对数据库角色在 `public` schema 的建表授权能力；双角色模式下核对预建受限角色要求 |
 | `PG_HISTORY`、`PG_KEY` | 停止部署，核对版本和[成套备份](#停服备份)，保留现有卷和迁移历史 |
+
+标准 NAS 启动时先连接数据库，暂时不可达则从 1 秒开始退避，最长间隔 30 秒。连接成功后才迁移，不自动重放失败的迁移。账号密码、权限、版本或迁移历史错误须按上表修正。手动执行 `vane migrate` 保留单次运行方式。
 
 默认 NAS 模板和仓库根目录模板中的 PostgreSQL 健康检查设有 60 秒启动宽限期，稳定运行时每 30 秒检查一次，连续失败 3 次标记为不健康。已有部署要同步更新 Compose 模板后才会采用新周期。
 
@@ -89,7 +107,7 @@ Emby 可与 Jellyfin 只读挂载同一目录。在「NAS 地址」分别添加�
 
 ### 可选的收件箱整理写入
 
-手动策略和固定收件箱共用此开关。升级手动整理和回收站功能前，请先停写并备份现有开发库和数据目录。[开发库升级条件](database.md#迁移与版本边界)不适用于 v0.6.0 旧库。
+手动策略和固定收件箱共用此开关。升级手动整理和回收站功能前，请先停写并备份现有开发库和数据目录。源码仓库 `docs/database.md` 中的开发库升级条件不适用于 v0.6.0 旧库。
 
 只需要预演时保持默认关闭即可。需要移动或改名时，先核对收件箱、归档目录和预演结果，再在控制台完成授权（无需修改环境变量或重启容器）：
 
@@ -100,7 +118,7 @@ Emby 可与 Jellyfin 只读挂载同一目录。在「NAS 地址」分别添加�
 
 ## 其他模板
 
-根目录 [docker-compose.yml](../docker-compose.yml) 提供面向开发与安全加固场景的源码模板，配套[环境变量示例](../.env.example)：使用独立的 `migrate` 初始化容器与 `vane_runtime` 受限运行角色分离、固定 `VANE_ADMIN_TOKEN` 令牌认证、`10033` 播放端口，以及默认仅绑定宿主机回环 `127.0.0.1:10032`（可通过 `VANE_ADMIN_BIND_ADDR` 显式放开至私网网卡）。配置优先级为命令行、`VANE_*` 环境、TOML、默认值。源码用 `docker compose up -d --build`，镜像包用 `docker compose pull` 和 `docker compose up -d --no-build`。独立迁移服务场景下的整理覆盖示例见[整理候选覆盖](examples/inbox-organizer-release.compose.yml)和[授权写入覆盖](examples/inbox-organizer-write-window.compose.yml)。
+源码仓库根目录的 `docker-compose.yml` 提供面向开发与安全加固场景的源码模板，配套[环境变量示例](../.env.example)：使用独立的 `migrate` 初始化容器与 `vane_runtime` 受限运行角色分离、固定 `VANE_ADMIN_TOKEN` 令牌认证、`10033` 播放端口，以及默认仅绑定宿主机回环 `127.0.0.1:10032`（可通过 `VANE_ADMIN_BIND_ADDR` 显式放开至私网网卡）。配置优先级为命令行、`VANE_*` 环境、TOML、默认值。源码用 `docker compose up -d --build`，镜像包用 `docker compose pull` 和 `docker compose up -d --no-build`。独立迁移服务场景下的整理覆盖示例见[整理候选覆盖](examples/inbox-organizer-release.compose.yml)和[授权写入覆盖](examples/inbox-organizer-write-window.compose.yml)。
 
 ## 备份前提
 
@@ -126,7 +144,7 @@ mkdir ./vane-data-snapshot
 docker compose cp vane:/data/. ./vane-data-snapshot
 ```
 
-默认部署使用独立的 postgres 服务。外部库在下列 `create` 后加 `--external`，工具通过模板里的临时 pgtools 客户端连接原库，使用同一导出快照读取清单并执行 pg_dump。两种模式都用临时 PostgreSQL 18 演练。
+默认部署使用独立的 `postgres` 服务。若自定义服务名为 `db-custom`，在下方 `create` 命令加 `--pg-service db-custom`，同时将应用连接地址中的数据库主机改为实际服务名。应用服务改名时也要替换示例中的 `vane`。外部库在下列 `create` 后加 `--external`，工具通过模板里的临时 pgtools 客户端连接原库，使用同一导出快照读取清单并执行 pg_dump。两种模式都用临时 PostgreSQL 18 演练。
 
 ```sh
 bundle=$(python3 deploy/backup.py create ./backups --data-snapshot ./vane-data-snapshot)

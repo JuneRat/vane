@@ -5,10 +5,6 @@ random_secret() {
     od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
 }
 
-random_setup_code() {
-    od -An -N12 -tx1 /dev/urandom | tr -d ' \n'
-}
-
 # ---------------------------------------------------------------------------
 # Legacy compatibility for pinned beta3/beta4 NAS templates (`nas-start` / `nas-migrate` / `nas`).
 # ---------------------------------------------------------------------------
@@ -73,7 +69,7 @@ fi
 if [[ ${1:-} == nas ]]; then
     (( ${#VANE_SETUP_CODE} >= 16 )) || { echo "初始化码至少 16 位" >&2; exit 1; }
     VANE_ADMIN_TOKEN=$(random_secret)
-    export VANE_ADMIN_TOKEN
+    export VANE_ADMIN_TOKEN VANE_NAS_PASSWORD_MODE=1
     for dir in /media/Movies /media/TV; do
         if [[ ! -e $dir && ! -L $dir ]]; then
             mkdir -m 0755 "$dir"
@@ -99,11 +95,6 @@ UMASK=${UMASK:-022}
 [[ $PGID =~ ^[0-9]+$ ]] || { echo "PGID 必须为非负整数" >&2; exit 1; }
 [[ $UMASK =~ ^[0-7]{3,4}$ ]] || { echo "UMASK 必须为 3-4 位八进制数（如 022）" >&2; exit 1; }
 umask "$UMASK"
-
-# Treat empty Compose passthrough (`VANE_SETUP_CODE: ${VANE_SETUP_CODE:-}`) as unset.
-if [[ -z ${VANE_SETUP_CODE:-} ]]; then
-    unset VANE_SETUP_CODE
-fi
 
 run_as_user() {
     if [[ $EUID == 0 ]]; then
@@ -139,36 +130,18 @@ case "$cmd" in
 
         if [[ -n ${VANE_DATABASE_URL:-} && ${VANE_SKIP_MIGRATE:-0} != 1 ]]; then
             (
-                unset VANE_SETUP_CODE
+                unset VANE_SETUP_CODE VANE_ADMIN_PASSWORD
+                export VANE_WAIT_FOR_POSTGRES=1
                 run_as_user vane migrate
             )
         fi
 
         if [[ -z ${VANE_ADMIN_TOKEN:-} ]]; then
             VANE_ADMIN_TOKEN=$(random_secret)
-            export VANE_ADMIN_TOKEN
-            if [[ ! -e "$DATA_DIR/admin.phc" ]]; then
-                if [[ -z ${VANE_SETUP_CODE:-} ]]; then
-                    VANE_SETUP_CODE=$(random_setup_code)
-                    export VANE_SETUP_CODE
-                    cat <<EOF
-================================================================
-Vane 首次启动 — 请在 Web 管理界面设置管理密码
-一次性初始化码 (VANE_SETUP_CODE): ${VANE_SETUP_CODE}
-管理界面地址: http://<你的NAS-IP>:10032
-(设置完成后初始化码自动失效，之后使用管理密码登录)
-================================================================
-EOF
-                elif (( ${#VANE_SETUP_CODE} < 16 )); then
-                    echo "VANE_SETUP_CODE 初始化码至少 16 位" >&2
-                    exit 1
-                fi
-            fi
-        elif [[ -n ${VANE_SETUP_CODE:-} && ! -e "$DATA_DIR/admin.phc" ]]; then
-            if (( ${#VANE_SETUP_CODE} < 16 )); then
-                echo "VANE_SETUP_CODE 初始化码至少 16 位" >&2
-                exit 1
-            fi
+            export VANE_ADMIN_TOKEN VANE_NAS_PASSWORD_MODE=1
+        elif [[ -n ${VANE_ADMIN_PASSWORD:-} ]]; then
+            echo "请勿同时指定 VANE_ADMIN_TOKEN 和 VANE_ADMIN_PASSWORD" >&2
+            exit 1
         fi
 
         exec_as_user vane "$@"
