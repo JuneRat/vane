@@ -84,13 +84,13 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         setPlan(result);
         setInbox(asInbox);
       }
-      if (scan) await rules.reload();
+
     });
   };
   const isolate = async (ids: string[], hold: boolean) => {
     if (!active || !plan || !await confirmAction(`${hold ? "隔离" : "解除隔离"} ${ids.length} 项？文件保留在网盘原处。当前规则的旧预演将失效。`)) return;
     await work(active.id, async signal => {
-      await call(`/api/v1/organizer/rules/${active.id}`, "PATCH", { isolation: { rule_hash: active.rule_hash, source_ids: ids, isolate: hold, run_id: plan.run_id } }, signal);
+      await call(`/api/v1/organizer/rules/${active.id}`, "PATCH", { isolation: { rule_hash: active.rule_hash, source_ids: ids, isolate: hold, run_id: plan.run_id, plan_hash: plan.draft ? plan.plan_hash : undefined } }, signal);
       if (!signal.aborted) setPlan(null);
       await rules.reload();
     });
@@ -186,11 +186,24 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
           editing.current = id;
           setInbox(false);
         }} />
-      </Card> : <Card title="预演整理计划" description={plan.source_path ? [active?.name, plan.source_path + " → " + (plan.target_path ?? active?.target_dir_path)].join(" · ") : active?.name}>
+      </Card> : <Card title="核对整理结果" description={plan.source_path ? [active?.name, plan.source_path + " → " + (plan.target_path ?? active?.target_dir_path)].join(" · ") : active?.name}>
       {!stale && active && !active.manual && !showRetired && <Button variant="ghost" size="sm" disabled={!!busy} onClick={async () => {
         if (await confirmDiscard()) setInbox(true);
       }}>返回待处理中心</Button>}
-      <OrganizerPlanView key={JSON.stringify([plan.run_id, plan.plan_hash, !!stale, rules.data?.write_revision])} plan={plan} selection={!stale} busy={!!busy || !!stale || !!rules.error} onNaming={async (edits, retry_ai) => { if (pending.current) throw new Error("当前操作尚未完成"); const controller = new AbortController(); pending.current = controller; setBusy("naming"); try { const next = await call<OrganizerPlan>(`/api/v1/organizer/runs/${plan.run_id}/naming`, "POST", {plan_hash: plan.plan_hash, edits, retry_ai}, controller.signal); if (!controller.signal.aborted) setPlan(next); await rules.reload(); } finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; } }} onExecute={async (ids) => {
+      {plan.draft && !plan.execution && <p className="text-xs text-muted">确认执行后才会保存记录。核对结果临时保留，过期后请重新核对。</p>}
+      <OrganizerPlanView key={JSON.stringify([plan.run_id, plan.plan_hash, !!stale, rules.data?.write_revision])} plan={plan} selection={!stale} busy={!!busy || !!stale || !!rules.error} onNaming={!plan.draft || plan.execution ? undefined : async (edits, retry_ai) => {
+        if (pending.current) throw new Error("当前操作尚未完成");
+        const controller = new AbortController();
+        pending.current = controller;
+        setBusy("naming");
+        try {
+          const next = await call<OrganizerPlan>(`/api/v1/organizer/runs/${plan.run_id}/naming`, "POST", {plan_hash: plan.plan_hash, edits, retry_ai}, controller.signal);
+          if (!controller.signal.aborted) setPlan(next);
+        } finally {
+          if (!controller.signal.aborted) setBusy(null);
+          pending.current = null;
+        }
+      }} onExecute={async (ids) => {
       const chosen = plan.items.filter(i => ids.includes(i.item_id));
       const recycle = plan.cleanup_mode === "DELETE" && plan.source_path ? recycleSummary(chosen) : null;
       const files = chosen.flatMap((i) => i.files);
@@ -200,15 +213,15 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         : recycle?.count ? "归档后将清理杂项，下一步确认清单。" : "杂项和原目录全部保留。";
       if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕至 ${plan.target_path ?? active?.target_dir_path} 并按预演改名？${cleanupNote}`)) return;
       if (recycle?.count && !await confirmAction(`确认将 ${plan.source_path} 下已选条目中的 ${recycle.text} 移入 115 回收站？仅在整批归档核验通过后执行，回收站仍占用空间。`, { ackLabel: "我已核对要清理的文件和目录" })) return;
-      await work(plan.run_id!, async (signal) => { const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", { plan_hash: plan.plan_hash, selected_item_ids: ids, confirm_recycle_count: recycle?.count }, signal); if (!signal.aborted) { setExecutionId(result.execution_id); setPlan({ ...plan, execution: result }); } });
+      await work(plan.run_id!, async (signal) => { const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", { plan_hash: plan.plan_hash, selected_item_ids: ids, confirm_recycle_count: recycle?.count }, signal); if (!signal.aborted) { setExecutionId(result.execution_id); setPlan({ ...plan, draft: false, execution: result }); await rules.reload(); } });
     }} />
-      <details className="mt-3 text-xs text-muted">
+      {!plan.draft && <details className="mt-3 text-xs text-muted">
         <summary className="cursor-pointer py-2">计划标识</summary>
         <p className="font-mono wrap-anywhere">计划 ID：{plan.run_id} · 摘要：{plan.plan_hash}</p>
-      </details>
+      </details>}
       {plan.execution && <Button size="sm" variant="ghost" onClick={() => setExecutionId(plan.execution!.execution_id)}>查看此计划的执行</Button>}</Card>}
     </div>}
-    {historyRule && <Card title="整理执行历史" description="最近 50 次执行；每份预演只能消费一次。">{history.error && <p role="alert" className="text-xs text-danger">{history.error}</p>}{history.data?.executions.length === 0 && <p className="text-xs text-muted">此规则尚无执行记录。</p>}<div className="flex flex-wrap gap-2">{history.data?.executions.map((e) => <Button key={e.execution_id} variant="secondary" size="sm" onClick={() => setExecutionId(e.execution_id)}>{executionStatuses[e.status]} · {e.execution_id}</Button>)}</div></Card>}
+    {historyRule && <Card title="整理执行历史" description="最近 50 次执行；每份核对结果只能执行一次。">{history.error && <p role="alert" className="text-xs text-danger">{history.error}</p>}{history.data?.executions.length === 0 && <p className="text-xs text-muted">此规则尚无执行记录。</p>}<div className="flex flex-wrap gap-2">{history.data?.executions.map((e) => <Button key={e.execution_id} variant="secondary" size="sm" onClick={() => setExecutionId(e.execution_id)}>{executionStatuses[e.status]} · {e.execution_id}</Button>)}</div></Card>}
     {executionId && <div ref={executionPanel} tabIndex={-1} aria-label="当前整理执行" role="region" className="scroll-mt-20">
       <OrganizerExecutionView key={executionId} id={executionId} call={call} busy={!!busy} work={work} />
     </div>}

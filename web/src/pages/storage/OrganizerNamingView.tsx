@@ -22,7 +22,7 @@ export function OrganizerNamingView({ plan, busy, onNaming, onDirtyChange }: { p
   return <div className="space-y-3 rounded-lg border border-line p-3" aria-label="命名候选编辑">
     <p className="text-sm font-medium text-ink">命名候选</p>
     {plan.superseded_by && <p className="text-xs text-warn">此计划已被修改替代，请读取最近计划。</p>}
-    <p className="text-xs text-muted">修改后生成新预演，旧预演不能执行。同目录视频需使用一致的目标文件夹；字幕继续跟随原视频。</p>
+    <p className="text-xs text-muted">应用修改后请重新勾选。同目录视频使用相同的目标文件夹，字幕跟随视频。</p>
     {plan.naming_groups?.map(group => {
       const item = items.get(group.source_id);
       const rows = group.videos.map(video => {
@@ -71,6 +71,6 @@ export function OrganizerNamingView({ plan, busy, onNaming, onDirtyChange }: { p
     </section>;
     })}
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-    <div className="flex flex-wrap gap-2"><Button disabled={unavailable || !Object.keys(draft).length} onClick={() => void apply(false)}>保存为新预演</Button>{plan.ai_fallback_enabled && <Button variant="secondary" disabled={unavailable} onClick={() => void apply(true)}>重试 AI 命名失败项</Button>}</div>
+    <div className="flex flex-wrap gap-2"><Button disabled={unavailable || !Object.keys(draft).length} onClick={() => void apply(false)}>应用命名修改</Button>{plan.ai_fallback_enabled && <Button variant="secondary" disabled={unavailable} onClick={() => void apply(true)}>重试 AI 命名失败项</Button>}</div>
   </div>;
 }

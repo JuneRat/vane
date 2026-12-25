@@ -525,10 +525,7 @@ pub async fn run(
                 Value::Null
             };
             let before = calls.snapshot();
-            let plans_before: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_runs")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            let drafts = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let began = Instant::now();
             let (tx, rx) = tokio::sync::watch::channel(false);
             let monitoring = tokio::spawn(monitor(client.clone(), c.clone(), children.ids(), rx));
@@ -564,6 +561,7 @@ pub async fn run(
                     .build()
                     .unwrap();
                 let refusals = organizer_refusals.clone();
+                let completed_drafts = drafts.clone();
                 jobs.spawn(async move {
                     loop {
                         let (status, body) = http(
@@ -584,6 +582,7 @@ pub async fn run(
                             tokio::time::sleep(Duration::from_millis(2137)).await;
                         } else {
                             assert_eq!(status, 200, "organizer plan: {body}");
+                            assert_eq!(body["draft"], true);
                             assert!(
                                 body["items"]
                                     .as_array()
@@ -592,6 +591,7 @@ pub async fn run(
                                     .any(|item| item["status"] == "READY"),
                                 "organizer workload must produce actionable plans"
                             );
+                            completed_drafts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             tokio::time::sleep(Duration::from_millis(250)).await;
                         }
                     }
@@ -610,13 +610,10 @@ pub async fn run(
             }
             let samples = playback(client.clone(), ports, rounds, 0).await;
             let after = calls.snapshot();
-            let plans_after: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_runs")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            let organizer_plans = drafts.load(std::sync::atomic::Ordering::Relaxed);
             let mut background_exercised = !background
                 || (after["lists"].as_u64() > before["lists"].as_u64()
-                    && plans_after > plans_before
+                    && organizer_plans > 0
                     && (rounds < 30
                         || (after["probes"].as_u64() > before["probes"].as_u64()
                             && after["refreshes"].as_u64() > before["refreshes"].as_u64())));
@@ -674,7 +671,7 @@ pub async fn run(
             let phase = json!({"cron":cron,"listeners":n,"background":background,"duration_secs":phase_secs,"errors":errors,"statuses":statuses,"latency":summary,
             "cold":quantiles(samples.iter().filter(|s|s.kind=="cold_or_reresolve").map(|s|s.elapsed_ms)),
             "seek":quantiles(samples.iter().filter(|s|s.kind=="seek").map(|s|s.elapsed_ms)),
-            "scheduled_latency":quantiles(samples.iter().map(|s|s.scheduled_ms)),"calls_before":before,"calls_after":after,"monitor":monitoring,"requests":samples,"prewarm":prewarm,"refresh_setup":refresh_setup,"organizer_plans":plans_after-plans_before,"organizer_admission_refusals":organizer_refusals.load(std::sync::atomic::Ordering::Relaxed),"background_exercised":background_exercised});
+            "scheduled_latency":quantiles(samples.iter().map(|s|s.scheduled_ms)),"calls_before":before,"calls_after":after,"monitor":monitoring,"requests":samples,"prewarm":prewarm,"refresh_setup":refresh_setup,"organizer_plans":organizer_plans,"organizer_admission_refusals":organizer_refusals.load(std::sync::atomic::Ordering::Relaxed),"background_exercised":background_exercised});
             let mut phase = phase;
             if scheduled {
                 phase["short_latency"] = quantiles(

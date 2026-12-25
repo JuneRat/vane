@@ -59,7 +59,7 @@ export function OrganizerInbox({ plan, rule, busy, onEdit, onScan, onIsolation, 
   return <div className="space-y-3" aria-label="待处理明细">
     <div className="flex flex-wrap gap-2">
       {["待处理", "本次跳过", "已隔离"].map(tab => <Button key={tab} size="sm" variant={view === tab ? "primary" : "ghost"} onClick={() => { setView(tab); reset(initialFilters); }}>{tab}（{rows.filter(r => r.tab === tab).length}）</Button>)}
-      <Button size="sm" variant="secondary" disabled={frozen} onClick={onScan}>重新扫描并预演</Button>
+      <Button size="sm" variant="secondary" disabled={frozen} onClick={onScan}>{plan.draft ? "重新核对" : "重新核对后修正"}</Button>
     </div>
     <p className="text-xs text-muted">本次跳过仅隐藏当前列表中的条目。隔离会让这条规则持续跳过该文件或整个目录，不移动网盘文件。修改隔离清单后请重新预演。</p>
     <div className="grid gap-2 sm:grid-cols-2">
@@ -83,7 +83,7 @@ export function OrganizerInbox({ plan, rule, busy, onEdit, onScan, onIsolation, 
           <Input type="checkbox" checked={picked.includes(id)} onChange={e => setPicked(e.target.checked ? [...picked, id] : picked.filter(v => v !== id))} />
           <span className="wrap-anywhere">{name}<span className="block text-xs text-secondary">{label(code)}{plan.naming_issues?.[id] && " · " + namingIssueMessage(plan.naming_issues[id])}</span></span>
         </label>
-        {view === "待处理" && !!groups.get(id)?.videos.length && <Button size="sm" variant="ghost" disabled={frozen || !!plan.execution || !!plan.superseded_by} onClick={() => onEdit(id)}>修正命名</Button>}
+        {view === "待处理" && plan.draft && !!groups.get(id)?.videos.length && <Button size="sm" variant="ghost" disabled={frozen || !!plan.execution || !!plan.superseded_by} onClick={() => onEdit(id)}>修正命名</Button>}
         <div className="w-full space-y-1 text-xs text-secondary wrap-anywhere">
           <p>来源 ID · <code>{id}</code></p>
           {items.get(id)?.files.map(file => <p key={file.source.file_id}>

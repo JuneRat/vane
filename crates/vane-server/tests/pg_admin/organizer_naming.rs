@@ -345,7 +345,7 @@ async fn naming_settings_are_sealed_versioned_and_never_echo_credentials() {
 }
 #[tokio::test]
 #[ignore]
-async fn naming_ai_partial_results_restore_and_manual_edits_supersede_original_plan() {
+async fn naming_edits_update_only_the_draft_and_freeze_on_confirmation() {
     event_cases::with_event_database(|pool|async move{
         let (fx,_cloud)=fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;organizer_cases::chains(&fx);let wire=MockServer::start().await;let settings=provider(&fx,&wire).await;
         Mock::given(method("POST")).and(path("/chat")).respond_with(Suggestions).mount(&wire).await;
@@ -361,10 +361,12 @@ async fn naming_ai_partial_results_restore_and_manual_edits_supersede_original_p
         let requests=wire.received_requests().await.unwrap();assert_eq!(requests.len(),1);let sent=String::from_utf8(requests[0].body.clone()).unwrap();assert!(!sent.contains("PRIVATE-PICKCODE"));assert!(!sent.contains("PRIVATE-AI-KEY"));
         let (_,restored)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/organizer/runs/{run}"),Some(TOKEN),None).await;assert_eq!(restored["plan_hash"],plan["plan_hash"]);assert_eq!(wire.received_requests().await.unwrap().len(),1);
         let (status,next)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/runs/{run}/naming"),Some(TOKEN),Some(json!({"plan_hash":plan["plan_hash"],"edits":[{"file_id":"101","folder_name":"XYZ-987","file_stem":"XYZ-987"}]}))).await;
-        assert_eq!(status,200,"{next}");let new_run=Uuid::parse_str(next["run_id"].as_str().unwrap()).unwrap();assert_eq!(vane_db::repos::organizer::superseded_by(&pool,run).await.unwrap(),Some(new_run));
+        assert_eq!(status,200,"{next}");let new_run=Uuid::parse_str(next["run_id"].as_str().unwrap()).unwrap();assert_eq!(run,new_run);assert!(vane_db::repos::organizer::get_plan(&pool,run).await.unwrap().is_none());
         let (status,_)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/runs/{run}/execute"),Some(TOKEN),Some(json!({"plan_hash":plan["plan_hash"],"selected_item_ids":[plan["items"][0]["item_id"]]}))).await;assert_eq!(status,409);
         let (status,_)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/runs/{run}/naming"),Some(TOKEN),Some(json!({"plan_hash":plan["plan_hash"],"retry_ai":true}))).await;assert_eq!(status,409);
         assert_eq!(admin_call(fx.app.clone(),"DELETE","/api/v1/settings/organizer-ai",Some(TOKEN),Some(json!({"expected_version":settings["version"]}))).await.0,200);
+        let selected=next["items"].as_array().unwrap().iter().map(|i| i["item_id"].as_str().unwrap().to_owned()).collect();
+        vane_server::organizer_execution::prepare_offline(&fx.app,run,next["plan_hash"].as_str().unwrap(),selected).await.unwrap();
         let (_,frozen)=vane_db::repos::organizer::get_plan(&pool,new_run).await.unwrap().unwrap();assert!(frozen.items().iter().all(|i|i.status()==vane_organizer::ItemStatus::Ready));
         let journal=vane_organizer::ExecutionJournal::new(Uuid::now_v7().to_string(),new_run.to_string(),&frozen,frozen.items().iter().map(|i|i.item_id().to_owned()).collect(),frozen.snapshot().entries.iter().map(|e|(e.file_id.clone(),vane_organizer::ExecutionFact::from_input(e))).collect()).unwrap();
         assert!(journal.commands().iter().any(|c|matches!(c,vane_organizer::ExecutionCommand::RenameFile{name,..} if name=="XYZ-987.mkv")));
@@ -382,7 +384,7 @@ async fn naming_unconfigured_provider_preserves_preview_and_rejects_invalid_manu
         fx.storage.dirs.lock().unwrap().insert("10".into(),vec![sfile("100","VID_final.mp4",200_000_000,"secret")]);
         let (status,p)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{rule}/plan"),Some(TOKEN),None).await;assert_eq!(status,200,"{p}");assert_eq!(p["naming_issues"]["100"]["code"],"provider_unconfigured");
         let (status,_)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/runs/{}/naming",p["run_id"].as_str().unwrap()),Some(TOKEN),Some(json!({"plan_hash":p["plan_hash"],"edits":[{"file_id":"100","folder_name":"../outside","file_stem":"ABC-123"}]}))).await;assert_eq!(status,400);
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM organizer_runs").fetch_one(&pool).await.unwrap();assert_eq!(count,1);
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM organizer_runs").fetch_one(&pool).await.unwrap();assert_eq!(count,0);
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
@@ -395,7 +397,7 @@ fn hashed(id: &'static str, name: &str, pc: &'static str) -> SimpleEntry {
 
 #[tokio::test]
 #[ignore]
-async fn naming_successor_and_execution_admission_cannot_both_consume_a_preview() {
+async fn naming_edits_and_execution_cannot_both_consume_the_same_draft_hash() {
     event_cases::with_event_database(|pool| async move {
         let (fx, _cloud) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         organizer_cases::chains(&fx);
@@ -428,68 +430,19 @@ async fn naming_successor_and_execution_admission_cannot_both_consume_a_preview(
         .await;
         assert_eq!(status, 200, "{body}");
         let preview = Uuid::parse_str(body["run_id"].as_str().unwrap()).unwrap();
-        let (_, plan) = vane_db::repos::organizer::get_plan(&pool, preview)
-            .await
-            .unwrap()
-            .unwrap();
-        let next = plan
-            .with_naming_candidates(vec![vane_organizer::NamingCandidate {
-                file_id: "100".into(),
-                folder_name: "XYZ-987".into(),
-                file_stem: "XYZ-987".into(),
-                origin: vane_organizer::NamingOrigin::Manual,
-                fields: Default::default(),
-                model: None,
-                prompt_hash: None,
-            }])
-            .unwrap();
-        let journal = vane_organizer::ExecutionJournal::new(
-            Uuid::now_v7().to_string(),
-            preview.to_string(),
-            &plan,
-            plan.items()
-                .iter()
-                .map(|i| i.item_id().to_owned())
-                .collect(),
-            plan.snapshot()
-                .entries
-                .iter()
-                .map(|e| {
-                    (
-                        e.file_id.clone(),
-                        vane_organizer::ExecutionFact::from_input(e),
-                    )
-                })
-                .collect(),
-        )
-        .unwrap();
-        let (saved, executed) = tokio::join!(
-            vane_db::repos::organizer::save_successor(&pool, rule, preview, &next),
-            vane_db::repos::organizer_executions::insert_bounded(
-                &pool,
-                &plan,
-                &journal,
-                vane_organizer::enums::OrganizerExecutionEnvironment::Offline,
-                &[],
-                32
-            ),
+        let path = format!("/api/v1/organizer/runs/{preview}/naming");
+        let hash = body["plan_hash"].as_str().unwrap();
+        let selected = vec![body["items"][0]["item_id"].as_str().unwrap().to_owned()];
+        let edit = json!({"plan_hash": hash, "edits":[{"file_id":"100","folder_name":"XYZ-987","file_stem":"XYZ-987"}]});
+        let ((status,_), executed) = tokio::join!(
+            admin_call(fx.app.clone(),"POST",&path,Some(TOKEN),Some(edit)),
+            vane_server::organizer_execution::prepare_offline(&fx.app,preview,hash,selected),
         );
-        assert_eq!(
-            usize::from(saved.is_ok()) + usize::from(executed.is_ok()),
-            1
-        );
-        let successor = vane_db::repos::organizer::superseded_by(&pool, preview)
-            .await
-            .unwrap();
-        let execution = vane_db::repos::organizer_executions::for_preview(&pool, preview)
-            .await
-            .unwrap();
-        assert_ne!(successor.is_some(), execution.is_some());
-        assert!(
-            vane_db::repos::organizer::save_successor(&pool, rule, preview, &next)
-                .await
-                .is_err()
-        );
+        assert_eq!(usize::from(status == 200) + usize::from(executed.is_ok()), 1);
+        let saved = vane_db::repos::organizer::get_plan(&pool,preview).await.unwrap();
+        assert_eq!(saved.is_some(),executed.is_ok());
+        let execution = vane_db::repos::organizer_executions::for_preview(&pool, preview).await.unwrap();
+        assert_eq!(execution.is_some(),executed.is_ok());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

@@ -144,6 +144,7 @@ export type OrganizerPlan = {
   naming_candidates?: NamingCandidate[];
   naming_issues?: Record<string, NamingIssue>;
   ai_fallback_enabled?: boolean;
+  draft?: boolean;
   run_id?: string;
   rule_id?: string;
   plan_hash: string;

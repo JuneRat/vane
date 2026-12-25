@@ -149,7 +149,18 @@ async fn paused_and_retired_rules_keep_old_plans_and_roots_without_reactivation(
         )
         .await;
         assert_eq!(status, 200, "{plan}");
-        let preview = Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap();
+        assert_eq!(plan["draft"], true);
+        let rule = organizer::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .rule()
+            .unwrap();
+        let evidence = vane_organizer::OrganizerEngine::new(rule.params().config.clone())
+            .unwrap()
+            .plan(vec![], vec![], Some(rule.binding().unwrap()))
+            .unwrap();
+        let preview = organizer::save_plan(&pool, id, &evidence).await.unwrap();
         for _ in 0..2 {
             assert_eq!(
                 admin_call(fx.app.clone(), "DELETE", &path, Some(TOKEN), None)

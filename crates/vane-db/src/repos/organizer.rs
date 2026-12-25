@@ -219,24 +219,6 @@ pub async fn recent(pool: &PgPool, ids: &[Uuid]) -> Result<Vec<RunSummary>> {
 }
 
 pub async fn save_plan(pool: &PgPool, rule: Uuid, plan: &OrganizerPlan) -> Result<Uuid> {
-    save_plan_inner(pool, rule, plan, None).await
-}
-
-pub async fn save_successor(
-    pool: &PgPool,
-    rule: Uuid,
-    parent: Uuid,
-    plan: &OrganizerPlan,
-) -> Result<Uuid> {
-    save_plan_inner(pool, rule, plan, Some(parent)).await
-}
-
-async fn save_plan_inner(
-    pool: &PgPool,
-    rule: Uuid,
-    plan: &OrganizerPlan,
-    parent: Option<Uuid>,
-) -> Result<Uuid> {
     let mut tx = pool.begin().await?;
     let current = get_for_share(&mut tx, rule)
         .await?
@@ -257,38 +239,26 @@ async fn save_plan_inner(
     if !current.matches_plan(plan)? {
         return Err(DbError::invariant("organizer rule changed"));
     }
-    if let Some(parent) = parent {
-        let original: Option<(Uuid, serde_json::Value, String)> = sqlx::query_as(
-            "SELECT rule_id,stats_json,plan_hash FROM organizer_runs WHERE id=$1 FOR UPDATE",
-        )
-        .bind(parent)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let (owner, stats, _) =
-            original.ok_or_else(|| DbError::invariant("original naming plan missing"))?;
-        let consumed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM organizer_executions WHERE preview_run_id=$1)",
-        )
-        .bind(parent)
-        .fetch_one(&mut *tx)
-        .await?;
-        if owner != rule || !stats["superseded_by"].is_null() || consumed {
-            return Err(DbError::invariant(
-                "original naming plan is consumed or superseded",
-            ));
-        }
-    }
+    let id = Uuid::now_v7();
+    insert_snapshot(&mut tx, id, rule, plan).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Caller holds the matching rule row and owns the admission transaction.
+pub(super) async fn insert_snapshot(
+    conn: &mut PgConnection,
+    id: Uuid,
+    rule: Uuid,
+    plan: &OrganizerPlan,
+) -> Result<()> {
     let snapshot = serde_json::to_value(plan.snapshot())?;
     // Round-trip validation fences callers and catches accidental snapshot corruption.
     OrganizerPlan::restore(plan.snapshot().clone(), plan.hash())?;
     let stats = serde_json::json!({"items":plan.items().len(),"ready":plan.items().iter().filter(|i| i.status()==vane_organizer::ItemStatus::Ready).count()});
-    let id = sqlx::query_scalar("INSERT INTO organizer_runs (rule_id,mode,status,plan_hash,plan_json,stats_json,finished_at) VALUES ($1,$2,$3,$4,$5,$6,now()) RETURNING id")
-        .bind(rule).bind(OrganizerRunMode::DryRun.as_str()).bind(OrganizerRunStatus::Planned.as_str()).bind(plan.hash()).bind(snapshot).bind(stats).fetch_one(&mut *tx).await?;
-    if let Some(parent) = parent {
-        sqlx::query("UPDATE organizer_runs SET stats_json=stats_json || jsonb_build_object('superseded_by',$2::uuid::text) WHERE id=$1").bind(parent).bind(id).execute(&mut *tx).await?;
-    }
-    tx.commit().await?;
-    Ok(id)
+    sqlx::query("INSERT INTO organizer_runs (id,rule_id,mode,status,plan_hash,plan_json,stats_json,finished_at) VALUES ($1,$2,$3,$4,$5,$6,$7,now())")
+        .bind(id).bind(rule).bind(OrganizerRunMode::DryRun.as_str()).bind(OrganizerRunStatus::Planned.as_str()).bind(plan.hash()).bind(snapshot).bind(stats).execute(conn).await?;
+    Ok(())
 }
 
 #[derive(sqlx::FromRow)]

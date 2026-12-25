@@ -124,6 +124,8 @@ pub struct App {
     pub proxy: Arc<ProxyState>,
     /// Recent sanitized service and playback logs, never persisted to the DB.
     pub logs: Arc<crate::logs::LogStore>,
+    pub(crate) organizer_drafts:
+        moka::future::Cache<uuid::Uuid, (uuid::Uuid, Arc<vane_organizer::OrganizerPlan>)>,
     pub(crate) organizing: crate::organizer_execution::ActiveAccounts,
     pub(crate) profiles: crate::admin::profiles::Profiles,
     pub(crate) offline_quotas: crate::admin::offline_quota::Quotas,
@@ -405,6 +407,11 @@ impl App {
             traffic,
             recovery_lease: Mutex::new(Some(recovery_lease)),
             logs,
+            organizer_drafts: moka::future::Cache::builder()
+                .max_capacity(8)
+                .eviction_policy(moka::policy::EvictionPolicy::lru())
+                .time_to_live(Duration::from_secs(15 * 60))
+                .build(),
             organizing: Default::default(),
             profiles: crate::admin::profiles::Profiles::default(),
             offline_quotas: crate::admin::offline_quota::Quotas::default(),

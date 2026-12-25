@@ -31,6 +31,11 @@ impl ExecutionAdmissionStore for Store<'_> {
         Ok(())
     }
     async fn preview(&self, id: Uuid) -> Result<Option<OrganizerPlan>> {
+        if !self.1
+            && let Some((_, draft)) = self.0.organizer_drafts.get(&id).await
+        {
+            return Ok(Some((*draft).clone()));
+        }
         Ok(rules::get_plan(&self.0.pool, id)
             .await?
             .map(|(_, plan)| plan))
@@ -104,6 +109,20 @@ impl ExecutionAdmissionStore for Store<'_> {
         Ok(())
     }
     async fn insert(&self, lease: &Lease, execution: &ExecutionRun) -> Result<()> {
+        // Edits and admission share the rule lease. An edit may have won
+        // between the initial lookup and reserve. Never freeze the old view.
+        let id = Uuid::parse_str(&execution.journal().snapshot().preview_run_id)
+            .map_err(|_| ExecutionError::BindingChanged)?;
+        let source = if self.1 {
+            repo::AdmissionSource::Automatic
+        } else if let Some((_, draft)) = self.0.organizer_drafts.get(&id).await {
+            if draft.hash() != execution.plan().hash() {
+                return Err(ExecutionError::BindingChanged);
+            }
+            repo::AdmissionSource::Draft
+        } else {
+            repo::AdmissionSource::Saved
+        };
         repo::insert_for_admission(
             &self.0.pool,
             execution.plan(),
@@ -116,9 +135,12 @@ impl ExecutionAdmissionStore for Store<'_> {
                 .resources
                 .params()
                 .organizer_unfinished,
-            self.1,
+            source,
         )
         .await?;
+        if source == repo::AdmissionSource::Draft {
+            self.0.organizer_drafts.invalidate(&id).await;
+        }
         Ok(())
     }
     async fn request_resume(&self, id: Uuid) -> Result<()> {

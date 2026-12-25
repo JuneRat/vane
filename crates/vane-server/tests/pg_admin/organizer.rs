@@ -115,7 +115,7 @@ async fn admitted_organizer_preview_waits_for_slow_account_slots() {
 
 #[tokio::test]
 #[ignore]
-async fn organizer_crud_preview_persistence_and_write_gate() {
+async fn organizer_drafts_are_ephemeral_and_respect_write_gate() {
     event_cases::with_event_database(|pool|async move {
         let fx=fixture(&pool).await;chains(&fx);
         let account=create_account(&fx.app,"organizer-account").await;
@@ -135,7 +135,7 @@ async fn organizer_crud_preview_persistence_and_write_gate() {
         assert_eq!(status,409);assert_eq!(blocked["error"]["code"],"organizer_write_disabled");
         assert_eq!(fx.storage.download_calls().len(),before);
         let (_,list)=admin_call(fx.app.clone(),"GET","/api/v1/organizer/rules",Some(TOKEN),None).await;
-        assert_eq!(list["rules"][0]["latest_run"]["run_id"],run);assert_eq!(list["write_enabled"],false);
+        assert!(list["rules"][0]["latest_run"].is_null());assert_eq!(plan["draft"],true);assert_eq!(list["write_enabled"],false);
         let (status,updated)=admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),Some(json!({"name":"Renamed rule"}))).await;
         assert_eq!(status,200,"{updated}");assert_eq!(updated["config"]["cleanup_mode"],"DELETE");
         // Persist a custom, ordered capture pipeline; saved previews retain their original configuration.
@@ -151,7 +151,7 @@ async fn organizer_crud_preview_persistence_and_write_gate() {
         let (status,original)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/organizer/runs/{run}"),Some(TOKEN),None).await;
         assert_eq!(status,200);assert_eq!(original,plan);
         let (status,_)=admin_call(fx.app.clone(),"DELETE",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),None).await;
-        assert_eq!(status,204);assert!(organizer::get_plan(&pool,Uuid::parse_str(run).unwrap()).await.unwrap().is_some());
+        assert_eq!(status,204);assert!(organizer::get_plan(&pool,Uuid::parse_str(run).unwrap()).await.unwrap().is_none());
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
@@ -193,22 +193,51 @@ async fn organizer_rejects_root_overlap_wrong_paths_and_busy_rules() {
 
 #[tokio::test]
 #[ignore]
-async fn organizer_snapshot_tampering_and_upstream_failures_leave_no_partial_plan() {
-    event_cases::with_event_database(|pool|async move {
-        let fx=fixture(&pool).await;chains(&fx);
-        let account=create_account(&fx.app,"organizer-fault").await;let id=create(&fx,account).await;
-        fx.storage.dirs.lock().unwrap().insert("10".into(),vec![sfile("100","ABP-123.mp4",4_294_967_296,"play1")]);
-        for _ in 0..4 { fx.storage.listing_errors.lock().unwrap().push_back(vane_drivers::DriverError::Protocol("must-not-echo-secret".into())); }
-        let (status,error)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{id}/plan"),Some(TOKEN),None).await;
-        assert_eq!(status,502);assert!(!error.to_string().contains("must-not-echo-secret"));
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM organizer_runs").fetch_one(&pool).await.unwrap();assert_eq!(count,0);
+async fn organizer_upstream_failures_leave_no_partial_plan() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        chains(&fx);
+        let account = create_account(&fx.app, "organizer-fault").await;
+        let id = create(&fx, account).await;
+        fx.storage.dirs.lock().unwrap().insert(
+            "10".into(),
+            vec![sfile("100", "ABP-123.mp4", 4_294_967_296, "play1")],
+        );
+        for _ in 0..4 {
+            fx.storage.listing_errors.lock().unwrap().push_back(
+                vane_drivers::DriverError::Protocol("must-not-echo-secret".into()),
+            );
+        }
+        let (status, error) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/organizer/rules/{id}/plan"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 502);
+        assert!(!error.to_string().contains("must-not-echo-secret"));
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_runs")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
         fx.storage.listing_errors.lock().unwrap().clear();
-        let (status,plan)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{id}/plan"),Some(TOKEN),None).await;
-        assert_eq!(status,200,"{plan}");let run=Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap();
-        sqlx::query("UPDATE organizer_runs SET plan_json=jsonb_set(plan_json,'{entries,0,size_bytes}','\"1\"') WHERE id=$1").bind(run).execute(&pool).await.unwrap();
-        assert!(organizer::get_plan(&pool,run).await.is_err());
+        let (status, plan) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/organizer/rules/{id}/plan"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{plan}");
+        let run = Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap();
+        assert!(organizer::get_plan(&pool, run).await.unwrap().is_none());
         fx.app.shutdown(Duration::from_secs(1)).await;
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -384,7 +413,7 @@ async fn live_organizer_only_computes_until_explicit_review_and_rejects_source_d
                 .fetch_one(&pool)
                 .await
                 .unwrap(),
-            1
+            0
         );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

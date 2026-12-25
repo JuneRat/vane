@@ -1581,11 +1581,11 @@ async fn retiring_rule_keeps_unknown_write_and_claims_and_allows_abandon_without
         let (status,body)=admin_call(fx.app.clone(),"POST","/api/v1/sync-tasks",Some(TOKEN),Some(json!({"name":"archive-claim","account_id":account.to_string(),"remote_root_id":"20","remote_root_path":"/Archive","local_root":local}))).await;
         assert_eq!(status,201,"{body}");
         let task=TaskId::from_uuid(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap());
+        let stored=prepare_offline(&fx.app,preview,&hash,selected).await.unwrap();
         let (_, plan) = vane_db::repos::organizer::get_plan(&pool, preview)
             .await
             .unwrap()
             .unwrap();
-        let stored=prepare_offline(&fx.app,preview,&hash,selected).await.unwrap();
         let id=execution_id(&stored);
         let mut journal=stored.journal;
         sqlx::query("UPDATE organizer_executions SET environment='OPEN115' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
@@ -2048,4 +2048,26 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn draft_snapshot_and_journal_commit_together_and_reject_tampering() {
+    event_cases::with_event_database(|pool| async move {
+        use vane_db::repos::organizer;
+        let fx = fixture(&pool).await;
+        let (_, _, run, hash, selected) = setup(&fx).await;
+        assert!(organizer::get_plan(&pool, run).await.unwrap().is_none());
+        sqlx::query("ALTER TABLE organizer_executions ADD CONSTRAINT reject_test_insert CHECK (false)").execute(&pool).await.unwrap();
+        assert!(prepare_offline(&fx.app, run, &hash, selected.clone()).await.is_err());
+        assert!(organizer::get_plan(&pool, run).await.unwrap().is_none());
+        sqlx::query("ALTER TABLE organizer_executions DROP CONSTRAINT reject_test_insert").execute(&pool).await.unwrap();
+        let stored = prepare_offline(&fx.app, run, &hash, selected.clone()).await.unwrap();
+        assert!(prepare_offline(&fx.app, run, &hash, selected).await.is_err());
+        assert_eq!(organizer::get_plan(&pool, run).await.unwrap().unwrap().1.hash(), hash);
+        assert!(vane_db::repos::organizer_executions::get(&pool, execution_id(&stored)).await.unwrap().is_some());
+        sqlx::query("UPDATE organizer_runs SET plan_json=jsonb_set(plan_json,'{entries,0,size_bytes}','\"1\"') WHERE id=$1").bind(run).execute(&pool).await.unwrap();
+        assert!(organizer::get_plan(&pool,run).await.is_err());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
 }

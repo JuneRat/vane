@@ -160,6 +160,7 @@ pub(super) struct Patch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IsolationEdit {
+    plan_hash: Option<String>,
     rule_hash: String,
     source_ids: Vec<String>,
     isolate: bool,
@@ -436,20 +437,27 @@ pub(super) async fn patch(
                 let run = change
                     .run_id
                     .ok_or_else(|| ApiError::bad_request("请选择预演"))?;
-                if repo::recent(&state.app.pool, &[id])
-                    .await?
-                    .first()
-                    .is_none_or(|r| r.run_id != run)
-                {
-                    return Err(ApiError::conflict("请使用最近一次预演"));
-                }
-                let (owner, plan) = repo::get_plan(&state.app.pool, run)
-                    .await?
-                    .ok_or_else(|| ApiError::not_found("run"))?;
-                if owner != id
-                    || plan.snapshot().binding.as_ref() != Some(&binding)
-                    || repo::superseded_by(&state.app.pool, run).await?.is_some()
-                {
+                let (owner, plan) =
+                    if let Some((owner, draft)) = state.app.organizer_drafts.get(&run).await {
+                        if change.plan_hash.as_deref() != Some(draft.hash()) {
+                            return Err(ApiError::conflict("核对结果已变化，请重新核对"));
+                        }
+                        (owner, draft)
+                    } else {
+                        if repo::recent(&state.app.pool, &[id])
+                            .await?
+                            .first()
+                            .is_none_or(|r| r.run_id != run)
+                            || repo::superseded_by(&state.app.pool, run).await?.is_some()
+                        {
+                            return Err(ApiError::conflict("请使用最近一次核对结果"));
+                        }
+                        let (owner, plan) = repo::get_plan(&state.app.pool, run)
+                            .await?
+                            .ok_or_else(|| ApiError::not_found("run"))?;
+                        (owner, Arc::new(plan))
+                    };
+                if owner != id || plan.snapshot().binding.as_ref() != Some(&binding) {
                     return Err(ApiError::conflict("规则或预演已变化，请重新预演"));
                 }
                 let eligible: std::collections::BTreeSet<_> = plan
@@ -690,7 +698,21 @@ fn review(plan: OrganizerPlan, review: Option<Review>) -> ApiResult<OrganizerPla
     apply_edits(plan, review.edits)
 }
 
-pub(super) fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
+pub(super) async fn draft_view(
+    app: &App,
+    id: Uuid,
+    rule: Uuid,
+    plan: OrganizerPlan,
+) -> ApiResult<Json<Value>> {
+    let mut view = plan_view(write_enabled(app).await?, id, rule, &plan);
+    view["draft"] = json!(true);
+    app.organizer_drafts
+        .insert(id, (rule, Arc::new(plan)))
+        .await;
+    Ok(Json(view))
+}
+
+fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
     let mut supported = Vec::new();
     let mut blocked = BTreeMap::new();
     for item in plan
@@ -766,13 +788,7 @@ pub(super) async fn selection(
         .await?;
         let plan = review(plan, body.review)?;
         let plan = super::organizer_naming::enhance(&state.app, &plan).await?;
-        let run = repo::save_plan(&state.app.pool, id, &plan).await?;
-        Ok(Json(plan_view(
-            write_enabled(&state.app).await?,
-            run,
-            id,
-            &plan,
-        )))
+        draft_view(&state.app, Uuid::now_v7(), id, plan).await
     })
     .await
 }
@@ -792,13 +808,7 @@ pub(super) async fn plan(
             super::organizer_naming::enhance(&state.app, &plan).await
         })
         .await?;
-        let run = repo::save_plan(&state.app.pool, id, &plan).await?;
-        Ok(Json(plan_view(
-            write_enabled(&state.app).await?,
-            run,
-            id,
-            &plan,
-        )))
+        draft_view(&state.app, Uuid::now_v7(), id, plan).await
     })
     .await
 }
@@ -807,6 +817,11 @@ pub(super) async fn run(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
+    if let Some((rule, plan)) = state.app.organizer_drafts.get(&id).await {
+        let mut view = plan_view(write_enabled(&state.app).await?, id, rule, &plan);
+        view["draft"] = json!(true);
+        return Ok(Json(view));
+    }
     let (rule, plan) = repo::get_plan(&state.app.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("run"))?;
@@ -815,6 +830,7 @@ pub(super) async fn run(
         .await?
         .ok_or_else(|| ApiError::not_found("rule"))?
         .rule()?;
+    value["draft"] = json!(false);
     value["write_enabled"] = json!(value["write_enabled"] == true && current.runnable());
     value["superseded_by"] = json!(repo::superseded_by(&state.app.pool, id).await?);
     value["execution"] =
@@ -843,17 +859,19 @@ pub(super) async fn execute(
         return Err(ApiError::bad_request("选中条目数量无效"));
     }
     let permit = organizer_admission(&state.app).await?;
-    if repo::superseded_by(&state.app.pool, id).await?.is_some() {
-        return Err(ApiError::conflict("此预演已被修改替代，请读取当前计划"));
-    }
-    let (_, plan) = repo::get_plan(&state.app.pool, id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("run"))?;
-    if body.plan_hash != plan.hash()
-        || body.selected_item_ids.is_empty()
-        || body.selected_item_ids.len() > 10000
-    {
-        return Err(ApiError::bad_request("计划摘要或选中条目无效"));
+    let plan = if let Some((_, plan)) = state.app.organizer_drafts.get(&id).await {
+        plan
+    } else {
+        if repo::superseded_by(&state.app.pool, id).await?.is_some() {
+            return Err(ApiError::conflict("此预演已被修改替代，请读取当前计划"));
+        }
+        let (_, plan) = repo::get_plan(&state.app.pool, id)
+            .await?
+            .ok_or_else(|| ApiError::conflict("核对结果已过期，请重新核对"))?;
+        Arc::new(plan)
+    };
+    if body.plan_hash != plan.hash() {
+        return Err(ApiError::conflict("核对结果已变化，请重新核对"));
     }
     let mut ids = std::collections::HashSet::new();
     let ready: std::collections::HashSet<_> = plan

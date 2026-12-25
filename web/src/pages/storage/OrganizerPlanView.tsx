@@ -114,8 +114,8 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
       {selection && <div className="space-y-2 rounded-lg border border-warn-line bg-warn-soft p-3">
         <p className="text-xs text-warn">已选 {selected.length} 项，拟移动 {chosen.reduce((n, i) => n + i.files.filter((f) => !f.subtitle).length, 0)} 个视频、{chosen.reduce((n, i) => n + i.files.filter((f) => f.subtitle).length, 0)} 个字幕。{keep ? "杂项与原目录全部保留。" : trash ? "残留源目录及杂项将移入杂项回收目录。" : recycle ? `归档核验后移入 115 回收站 · ${recycleSummary(chosen).text}。` : "云端删除模式仅支持预演，请改用保留杂项或杂项回收目录。"}</p>
         <Button disabled={busy || namingDirty || !!plan.execution || !!plan.superseded_by || !plan.write_enabled || !executableCleanup || !selected.length || selected.some((id) => !supported(id)) || !onExecute} loading={busy} onClick={() => onExecute?.(selected)}>执行选中整理（{selected.length}）</Button>
-        {namingDirty && <p className="text-xs text-warn">命名修改尚未保存，请先保存为新预演再执行。</p>}
-        <p className="text-xs text-warn">{plan.execution ? "此预演已消费，请查看执行记录。" : plan.write_enabled ? "确认后按预演逐步执行，每次写入都核对云端事实。" : "云端整理写入开关已关闭，当前仅支持预演。"}</p>
+        {namingDirty && <p className="text-xs text-warn">请先应用或撤销命名修改。</p>}
+        <p className="text-xs text-warn">{plan.execution ? "此预演已消费，请查看执行记录。" : plan.write_enabled ? "确认后会复核来源和目标，检查通过才开始整理。" : "云端整理写入开关已关闭，当前仅支持预演。"}</p>
       </div>}
       {detail && <Drawer title="拟清理的杂项" description={detail.source.source_name} onClose={() => setDetail(null)}>
         <ul className="space-y-2 text-xs text-secondary">{detail.cleanup.map((entry) => <li key={entry.file_id} className="wrap-anywhere"><code>{entry.relative_path}</code>（{entry.is_dir ? "目录" : `${entry.size_bytes} 字节`}）</li>)}

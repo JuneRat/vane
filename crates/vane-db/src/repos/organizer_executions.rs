@@ -161,7 +161,23 @@ pub async fn insert_bounded(
     claims: &[Uuid],
     fallback: usize,
 ) -> Result<()> {
-    insert_for_admission(pool, plan, journal, environment, claims, fallback, false).await
+    insert_for_admission(
+        pool,
+        plan,
+        journal,
+        environment,
+        claims,
+        fallback,
+        AdmissionSource::Saved,
+    )
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionSource {
+    Draft,
+    Saved,
+    Automatic,
 }
 
 pub async fn insert_for_admission(
@@ -171,7 +187,7 @@ pub async fn insert_for_admission(
     environment: OrganizerExecutionEnvironment,
     claims: &[Uuid],
     fallback: usize,
-    automatic: bool,
+    source: AdmissionSource,
 ) -> Result<()> {
     if !(1..=1024).contains(&fallback) {
         return Err(DbError::invariant("invalid organizer capacity"));
@@ -184,11 +200,15 @@ pub async fn insert_for_admission(
     ExecutionJournal::restore(plan, s.clone())?;
     let preview = Uuid::parse_str(&s.preview_run_id)
         .map_err(|_| DbError::invariant("invalid preview UUID"))?;
-    let (rule, saved) = super::organizer::get_plan(pool, preview)
-        .await?
-        .ok_or_else(|| DbError::invariant("missing preview"))?;
-    if saved.hash() != plan.hash() || rule.to_string() != s.rule_id {
-        return Err(DbError::invariant("execution preview mismatch"));
+    let rule = Uuid::parse_str(&s.rule_id)
+        .map_err(|_| DbError::invariant("invalid organizer rule UUID"))?;
+    if source != AdmissionSource::Draft {
+        let (owner, saved) = super::organizer::get_plan(pool, preview)
+            .await?
+            .ok_or_else(|| DbError::invariant("missing preview"))?;
+        if saved.hash() != plan.hash() || owner != rule {
+            return Err(DbError::invariant("execution preview mismatch"));
+        }
     }
     if s.status != OrganizerExecutionStatus::Pending {
         return Err(DbError::invariant("journal must start pending"));
@@ -200,7 +220,7 @@ pub async fn insert_for_admission(
         .execute(&mut *tx)
         .await?;
     // Serialize automatic admission with events arriving during remote preflight.
-    if automatic
+    if source == AdmissionSource::Automatic
         && sqlx::query(
             "UPDATE organizer_checks c SET checked_at=now(),attempts=0
         FROM organizer_rules r WHERE r.id=c.rule_id AND c.rule_id=$1 AND c.rule_updated_at=r.updated_at AND c.event_due IS NULL
@@ -233,14 +253,18 @@ pub async fn insert_for_admission(
     if !current_rule.runnable() || !current_rule.matches_plan(plan)? {
         return Err(DbError::invariant("organizer rule is inactive"));
     }
-    let superseded: Option<String> = sqlx::query_scalar(
-        "SELECT stats_json->>'superseded_by' FROM organizer_runs WHERE id=$1 FOR UPDATE",
-    )
-    .bind(preview)
-    .fetch_one(&mut *tx)
-    .await?;
-    if superseded.is_some() {
-        return Err(DbError::invariant("organizer preview was superseded"));
+    if source == AdmissionSource::Draft {
+        super::organizer::insert_snapshot(&mut tx, preview, rule, plan).await?;
+    } else {
+        let superseded: Option<String> = sqlx::query_scalar(
+            "SELECT stats_json->>'superseded_by' FROM organizer_runs WHERE id=$1 FOR UPDATE",
+        )
+        .bind(preview)
+        .fetch_one(&mut *tx)
+        .await?;
+        if superseded.is_some() {
+            return Err(DbError::invariant("organizer preview was superseded"));
+        }
     }
     sqlx::query("INSERT INTO organizer_executions(id,preview_run_id,rule_id,status,state_hash,state_json,environment) VALUES ($1,$2,$3,$4,$5,$6,$7)")
         .bind(id).bind(preview).bind(rule).bind(s.status.as_str()).bind(journal.hash()?).bind(serde_json::to_value(s)?).bind(environment.as_str()).execute(&mut *tx).await?;

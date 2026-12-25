@@ -283,22 +283,22 @@ pub(super) async fn edit(
         return Err(ApiError::bad_request("请选择修改或重试命名失败项"));
     }
     let _permit = organizer::organizer_admission(&state.app).await?;
-    let (owner, _) = repo::get_plan(&state.app.pool, id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("run"))?;
+    let expired = || ApiError::conflict("核对结果已过期或已执行，请重新核对");
+    let (owner, _) = state
+        .app
+        .organizer_drafts
+        .get(&id)
+        .await
+        .ok_or_else(expired)?;
     organizer::locked(&state.app, owner, async {
-        let (_, plan) = repo::get_plan(&state.app.pool, id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("run"))?;
+        let (_, plan) = state
+            .app
+            .organizer_drafts
+            .get(&id)
+            .await
+            .ok_or_else(expired)?;
         if plan.hash() != body.plan_hash {
-            return Err(ApiError::conflict("预演摘要已变化，请重新读取"));
-        }
-        if repo::superseded_by(&state.app.pool, id).await?.is_some()
-            || vane_db::repos::organizer_executions::for_preview(&state.app.pool, id)
-                .await?
-                .is_some()
-        {
-            return Err(ApiError::conflict("此预演已被替代或消费，请读取当前计划"));
+            return Err(ApiError::conflict("核对结果已变化，请重新核对"));
         }
         let rule = repo::get(&state.app.pool, owner)
             .await?
@@ -311,17 +311,11 @@ pub(super) async fn edit(
         {
             return Err(ApiError::conflict("整理规则已变化，请重新扫描预演"));
         }
-        let mut next = apply_edits(plan, body.edits)?;
+        let mut next = apply_edits((*plan).clone(), body.edits)?;
         if body.retry_ai {
             next = enhance(&state.app, &next).await?;
         }
-        let new_id = repo::save_successor(&state.app.pool, owner, id, &next).await?;
-        Ok(Json(organizer::plan_view(
-            crate::organizer_execution::write_enabled(&state.app).await?,
-            new_id,
-            owner,
-            &next,
-        )))
+        organizer::draft_view(&state.app, id, owner, next).await
     })
     .await
 }
