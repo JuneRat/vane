@@ -6,12 +6,20 @@
 | --- | --- |
 | 部署 | [事件调度与输出补偿](nas-postgres.md#事件调度与输出补偿) · [安装与首次登录](nas-postgres.md#安装与首次登录) · [Beta 7 预发布](nas-postgres.md#beta-7-预发布) · [Beta 5 预发布](nas-postgres.md#beta-5-预发布) · [Beta 4 与 511237a](nas-postgres.md) · [通知与发布](release-notification-2026-12-17.md) · [ba808dd](nas-candidate-ba808dd.md) · [旧单镜像](nas-single-image.md) · [Beta 1](#nas-beta-1) |
 | 版本与迁移 | [家庭版隔离回归](#家庭版隔离回归) · [2026-12-23 UID 基线](#uid-基线与受管-strm) · [2026-12-12 新基线](current-architecture-migration-2026-12-12.md) · [本地镜像切换](local-image-switch-2026-12-11.md) · [固定候选](mainline-candidate-2026-12-11.md)（[数据](mainline-candidate-2026-12-11.json)） · [真实入库与播放](mainline-e2e-2026-12-11.md) · [早期交付](redesign-delivery.md) |
-| 真实环境 | [管理页面与日常操作](#管理页面与日常操作) · [自动归档事件核对](#自动归档事件核对) · [生活事件积压恢复](#生活事件积压恢复) · [人工反馈](manual-acceptance.md) · [客户端记录与模板](client-acceptance.md) · [媒体发现](media-discovery-prewarm-2026-12-12.md) · [节点隔离与重启](proxy-node-restart-2026-12-12.md) |
+| 真实环境 | [下载至播放整体验收](#下载至播放整体验收) · [管理页面与日常操作](#管理页面与日常操作) · [自动归档事件核对](#自动归档事件核对) · [生活事件积压恢复](#生活事件积压恢复) · [人工反馈](manual-acceptance.md) · [客户端记录与模板](client-acceptance.md) · [媒体发现](media-discovery-prewarm-2026-12-12.md) · [节点隔离与重启](proxy-node-restart-2026-12-12.md) |
 | 115 | [接口事实](../api/115.md) · [事件](../api/115-events.md) · [受控缺失样本](open115-missing-controlled-2026-12-10.json) · [接续证明](open115-missing-controlled-2026-12-10-proof.json) |
 | 媒体协议 | 2026-12-23 [VidHub 实机续播](../api/emby.md#vidhub-实机续播对照) · [10 部随机分组](../api/emby.md#vidhub-随机分组续播试验) · [115 分段对照](../api/115.md#缓存直链短时拒绝对照) · 真实 115 直放 [Emby](../api/emby.md#真实-115-直放与续播) · [Jellyfin](../api/jellyfin.md#真实-115-直放与续播) · 模拟片源续播对照 [Emby](../api/emby.md#41030-续播对照) · [Jellyfin](../api/jellyfin.md#1240-续播对照) · [Emby 与双端预热](../api/emby.md) · [Jellyfin](../api/jellyfin.md) |
 | 目录核对 | [轮转](library-rotation-verification-2026-12-11.md) · [子树](library-subtree-reconciliation-2026-12-10.md) · [清理门控](library-cleanup-unification-2026-12-11.md) · [子树恢复](recovery-library-subtree-candidate-2026-12-10.md) · [清理恢复](recovery-library-cleanup-candidate-2026-12-11.md) |
 | 整理 | [真实 KEEP](organizer-live-handoff-2026-12-12.md) · [多视频与字幕](organizer-multi-video-handoff-2026-12-12.md) · [双媒体刷新](organizer-library-media-handoff-2026-12-12.md) · [AI 命名](organizer-ai-naming-2026-12-12.md) · [兼容修复](organizer-ai-compatibility-2026-12-12.md) |
 | 容量 | [基线与失败样本](capacity-baseline.md) · [当前架构](capacity-current-2026-12-12.md) · [物化准备](materialization-performance-2026-12-12.md) · [吞吐](materialization-throughput-2026-12-12.md) · [查询与短窗](backend-queries-2026-12-14.md) · [调度复测](scheduled-playback-2026-12-14.md) · [原始 JSON](evidence) |
+
+## 下载至播放整体验收
+
+2026-12-25 北京时间，macOS OrbStack 的 `vane-115-lab` 从 `fe9dfd8` 升至 `da27699`，包含 `05192b8`。离线 dev 构建使用已提交的页面产物。仅停 Vane，成套保存 PostgreSQL 18 备份、数据卷、媒体、配置与镜像标识。旧镜像断网还原、新镜像在另一断网副本迁移并还原核验均通过，主密钥和凭据可用。实库 11 条迁移成功，最新 `2026122506`。健康检查通过，其余三个容器未重建。
+
+- **下载与整理**　桌面和 390 px 模拟触控浏览器仅放行本机 GET 与登录退出。首次未选位置不能提交，可明确选根目录、切换到同步目录核对去向、关闭重开保留草稿。脚本示例使用受限密钥占位、目标与幂等键。新策略默认字幕跟随、NFO 与图片不跟随。抽查已完成执行的未匹配交接可进入同步目录。31 条既有交接均为 NO_MATCH，未验证真实归档自动入库。
+- **入库与播放**　15 个托管文件本地内容匹配，两个媒体库均有推荐。已有完整扫描记录，选择根目录未启动扫描。已有手动、事件入库回执可分别进入两个实例自检，需复核的回执未给播放捷径。[Emby](../api/emby.md#整体验收分段直放) 与 [Jellyfin](../api/jellyfin.md#整体验收分段直放) 串行读取同片，四次 302 → 206，无 403，结束后无播放、转码或探测进程残留。未验收手机或电视实际解码。
+- **安全边界**　未提交下载、签发密钥、新建整理或启动同步、刷新、预热。管理员密码文件、主密钥、媒体指纹、绑定、规则、整理执行与交接、事件标识及代次均未变。84 条事件中待执行 0 条，原有 7 条待人工复核未处置。升级前后均为 138 条入库请求、138 次运行、9 条整理记录、6 次已完成执行，无自动收件箱。独立 PostgreSQL 与模拟网盘复测 7 项云下载及受限推送、1 项首次扫描状态，均通过。提交前 179 项浏览器回归和隔离后端贯通测试覆盖改选目标、清理保护及后补绑定。
 
 ## 第六阶段隔离验证
 

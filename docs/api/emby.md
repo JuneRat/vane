@@ -178,3 +178,7 @@ B、C、D 首播协商都有内部媒体探测，首轮卡住前均有从片头�
 ### 第五阶段媒体库只读核对
 
 2026-12-25，`vane-115-lab`，Vane `fe9dfd8`，Emby 4.10.3.0。直连测试实例 `GET /emby/Items?Recursive=true&MediaTypes=Video&Fields=Path,RunTimeTicks&Limit=100`，按完整路径匹配全部 15 个受管 STRM。15 条均返回非零时长。未触发刷新、探测或播放。
+
+### 整体验收分段直放
+
+2026-12-25，OrbStack 上的 Emby 4.10.3.0、Vane `da27699`。用临时用户会话按既有 STRM 路径唯一定位条目，串行请求代理端口 10033 的 `GET /emby/Videos/{id}/stream?Static=true`。片头和偏移 1 MiB 各取 64 KiB。入口分别在 228、12 ms 返回 302。只向核对过的 115 HTTPS 地址转发同一 UA 与 Range，不转发用户凭据。两次均为 206，范围和长度正确，含读取分别耗时 854、456 ms。与 [Jellyfin 同片对照](jellyfin.md#整体验收分段直放)字节一致。续播点未变，退出本次会话返回 204。单次分段取样不衡量客户端解码、连续播放或转码。

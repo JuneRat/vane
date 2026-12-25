@@ -84,3 +84,7 @@
 ### 第五阶段媒体库只读核对
 
 2026-12-25，`vane-115-lab`，Vane `fe9dfd8`，Jellyfin 12.4.0。直连测试实例 `GET /Items?Recursive=true&MediaTypes=Video&Fields=Path,RunTimeTicks&Limit=100`，按完整路径匹配全部 15 个受管 STRM。仅 1 条返回非零时长。单独请求 Path 和显式追加 RunTimeTicks 时结果一致。未取得升级前的同口径时长基线，不能据此推断升级回归或播放失败。会话检查使用 X-Emby-Token 返回 401，按该版本约定改用 MediaBrowser 授权头后返回 200。未触发刷新、探测或播放。
+
+### 整体验收分段直放
+
+2026-12-25，OrbStack 上的 Jellyfin 12.4.0、Vane `da27699`。在 [Emby 对照](emby.md#整体验收分段直放)结束后，用独立的 MediaBrowser 用户令牌请求 10034 的 `GET /Videos/{id}/stream?Static=true`。同片片头及偏移 1 MiB 处各 64 KiB，入口分别在 187、10 ms 返回 302。跟随一次跳转均为 206，含读取耗时 884、619 ms。范围、长度和内容与对照一致。续播点未变，退出本次会话返回 204。未并发读取，未请求 PlaybackInfo、转码或上报进度。
