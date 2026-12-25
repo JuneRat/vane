@@ -18,7 +18,7 @@ pub(super) struct Lease {
     pub(super) task_guards: Vec<PgAdvisoryLockGuard>,
     claims: Vec<Uuid>,
 }
-pub(super) struct Store<'a>(pub(super) &'a App, pub(super) bool);
+pub(super) struct Store<'a>(pub(super) &'a App, pub(super) Option<Uuid>);
 
 #[async_trait::async_trait]
 impl ExecutionAdmissionStore for Store<'_> {
@@ -31,7 +31,7 @@ impl ExecutionAdmissionStore for Store<'_> {
         Ok(())
     }
     async fn preview(&self, id: Uuid) -> Result<Option<OrganizerPlan>> {
-        if !self.1
+        if self.1.is_none()
             && let Some((_, draft)) = self.0.organizer_drafts.get(&id).await
         {
             return Ok(Some((*draft).clone()));
@@ -94,7 +94,7 @@ impl ExecutionAdmissionStore for Store<'_> {
                 target_path,
                 environment: Environment::Open115,
             } => {
-                if self.1 && rules::unresolved(&self.0.pool, rule_id).await? {
+                if self.1.is_some() && rules::unresolved(&self.0.pool, rule_id).await? {
                     return Err(ExecutionError::Busy);
                 }
                 repo::affected_tasks(&self.0.pool, rule_id, target_path.as_deref()).await?
@@ -113,8 +113,8 @@ impl ExecutionAdmissionStore for Store<'_> {
         // between the initial lookup and reserve. Never freeze the old view.
         let id = Uuid::parse_str(&execution.journal().snapshot().preview_run_id)
             .map_err(|_| ExecutionError::BindingChanged)?;
-        let source = if self.1 {
-            repo::AdmissionSource::Automatic
+        let source = if let Some(observation) = self.1 {
+            repo::AdmissionSource::Automatic { observation }
         } else if let Some((_, draft)) = self.0.organizer_drafts.get(&id).await {
             if draft.hash() != execution.plan().hash() {
                 return Err(ExecutionError::BindingChanged);
@@ -160,10 +160,14 @@ impl ExecutionAdmissionStore for Store<'_> {
 #[async_trait::async_trait]
 impl ExecutionAdmissionObserver for Store<'_> {
     type Error = ExecutionError;
-    async fn baseline(&self, plan: &OrganizerPlan) -> Result<ExecutionWorld> {
-        if self.1 {
+    async fn baseline(
+        &self,
+        plan: &OrganizerPlan,
+    ) -> Result<(ExecutionWorld, Option<OrganizerPlan>)> {
+        if self.1.is_some() {
             return crate::organizer_workflow::confirm(self.0, plan)
                 .await
+                .map(|(world, current)| (world, Some(current)))
                 .map_err(|_| ExecutionError::Scan);
         }
         let (info, _) = checked_binding(self.0, plan, None).await?;
@@ -176,7 +180,7 @@ impl ExecutionAdmissionObserver for Store<'_> {
         let actual = world(self.0, &info, plan, None, false, &reads).await?;
         let paths = reads.finish().map_err(|_| ExecutionError::BindingChanged)?;
         checked_binding(self.0, plan, Some(paths)).await?;
-        Ok(actual)
+        Ok((actual, None))
     }
 }
 

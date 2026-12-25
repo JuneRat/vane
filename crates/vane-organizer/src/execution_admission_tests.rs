@@ -158,9 +158,12 @@ impl ExecutionAdmissionStore for Harness {
 #[async_trait::async_trait]
 impl ExecutionAdmissionObserver for Harness {
     type Error = Denied;
-    async fn baseline(&self, _: &OrganizerPlan) -> Result<ExecutionWorld, Denied> {
+    async fn baseline(
+        &self,
+        _: &OrganizerPlan,
+    ) -> Result<(ExecutionWorld, Option<OrganizerPlan>), Denied> {
         self.memory.lock().unwrap().observations += 1;
-        Ok(self.journal.expected(false).unwrap())
+        Ok((self.journal.expected(false).unwrap(), None))
     }
 }
 

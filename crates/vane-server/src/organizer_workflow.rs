@@ -384,7 +384,7 @@ pub(crate) async fn selected_plan(
 pub(crate) async fn confirm(
     app: &App,
     prior: &OrganizerPlan,
-) -> WorkflowResult<vane_organizer::ExecutionWorld> {
+) -> WorkflowResult<(vane_organizer::ExecutionWorld, OrganizerPlan)> {
     let binding = prior
         .snapshot()
         .binding
@@ -414,10 +414,7 @@ pub(crate) async fn confirm(
     )
     .await?;
     roots.recheck(app).await?;
-    if plan.hash() != prior.hash() {
-        return Err(WorkflowError::ScanChanged);
-    }
-    Ok(world)
+    Ok((world, plan))
 }
 
 async fn observe(
@@ -603,7 +600,7 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
             return Ok(None);
         }
         // Selection is provisional. Admission repeats the complete preview
-        // under all locks and compares its hash before journaling any write.
+        // under all locks and compares each destination before journaling any write.
         if enabled
             && let Some(hash) = check.previous.as_deref()
             && let Some(run) = repo::available_preview(&app.pool, id, hash).await?

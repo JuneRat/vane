@@ -177,7 +177,7 @@ pub async fn insert_bounded(
 pub enum AdmissionSource {
     Draft,
     Saved,
-    Automatic,
+    Automatic { observation: Uuid },
 }
 
 pub async fn insert_for_admission(
@@ -202,7 +202,11 @@ pub async fn insert_for_admission(
         .map_err(|_| DbError::invariant("invalid preview UUID"))?;
     let rule = Uuid::parse_str(&s.rule_id)
         .map_err(|_| DbError::invariant("invalid organizer rule UUID"))?;
-    if source != AdmissionSource::Draft {
+    let automatic = matches!(source, AdmissionSource::Automatic { .. });
+    let changed =
+        matches!(source, AdmissionSource::Automatic { observation } if observation != preview);
+    let freeze = source == AdmissionSource::Draft || changed;
+    if !freeze {
         let (owner, saved) = super::organizer::get_plan(pool, preview)
             .await?
             .ok_or_else(|| DbError::invariant("missing preview"))?;
@@ -219,7 +223,7 @@ pub async fn insert_for_admission(
     sqlx::query("SELECT revision FROM route_config_state WHERE singleton=TRUE FOR UPDATE")
         .execute(&mut *tx)
         .await?;
-    if source == AdmissionSource::Automatic {
+    if automatic {
         let active: Option<Uuid> = sqlx::query_scalar("SELECT id FROM application_settings WHERE key='organizer_write' AND value='true' FOR SHARE").fetch_optional(&mut *tx).await?;
         if plan
             .snapshot()
@@ -232,13 +236,15 @@ pub async fn insert_for_admission(
         }
     }
     // Serialize automatic admission with events arriving during remote preflight.
-    if source == AdmissionSource::Automatic
+    if automatic
         && sqlx::query(
-            "UPDATE organizer_checks c SET checked_at=now(),attempts=0
+            "UPDATE organizer_checks c SET checked_at=now(),attempts=0,
+        event_due=CASE WHEN $2 THEN now()+interval '60 seconds' END
         FROM organizer_rules r WHERE r.id=c.rule_id AND c.rule_id=$1 AND c.rule_updated_at=r.updated_at AND c.event_due IS NULL
         AND c.attempts>0 AND c.checked_at IS NULL AND c.stable_hash IS NULL AND r.enabled AND r.retired_at IS NULL RETURNING c.rule_id",
         )
         .bind(rule)
+        .bind(changed)
         .fetch_optional(&mut *tx)
         .await?
         .is_none()
@@ -265,7 +271,7 @@ pub async fn insert_for_admission(
     if !current_rule.runnable() || !current_rule.matches_plan(plan)? {
         return Err(DbError::invariant("organizer rule is inactive"));
     }
-    if source == AdmissionSource::Draft {
+    if freeze {
         super::organizer::insert_snapshot(&mut tx, preview, rule, plan).await?;
     } else {
         let superseded: Option<String> = sqlx::query_scalar(

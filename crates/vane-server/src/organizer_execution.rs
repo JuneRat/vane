@@ -345,7 +345,7 @@ pub(crate) async fn prepare(
     environment: Environment,
     automatic: bool,
 ) -> Result<ExecutionReservation> {
-    let adapter = admission::Store(app, automatic);
+    let adapter = admission::Store(app, automatic.then_some(preview));
     vane_organizer::ExecutionAdmissionService::new(&adapter, &adapter)
         .prepare(preview, plan_hash, selected, environment)
         .await
@@ -363,7 +363,7 @@ async fn reserve_resume(
     environment: Environment,
     explicit: bool,
 ) -> Result<ExecutionReservation> {
-    let adapter = admission::Store(app, false);
+    let adapter = admission::Store(app, None);
     vane_organizer::ExecutionAdmissionService::new(&adapter, &adapter)
         .resume(id, environment, explicit)
         .await

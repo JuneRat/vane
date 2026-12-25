@@ -1852,8 +1852,12 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
             .execute(&pool)
             .await
             .unwrap();
+        // A later upload gets no command until it has two matching observations.
+        fx.storage.dirs.lock().unwrap().get_mut("10").unwrap().push(hashed("104","XYZ-789-ch.mp4"));
         tokio::join!(tick(), tick());
         assert_eq!(p.calls.load(SeqCst), 6);
+        assert!(fx.storage.dirs.lock().unwrap()["10"].iter().any(|e|e.id=="104"));
+        assert!(sqlx::query_scalar::<_,bool>("SELECT event_due IS NOT NULL AND stable_hash IS NULL FROM organizer_checks").fetch_one(&pool).await.unwrap());
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM organizer_executions WHERE status='COMPLETED'"
@@ -1863,6 +1867,12 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
             .unwrap(),
             1
         );
+        for expected in [6,9] {
+            sqlx::query("UPDATE organizer_checks SET event_due=now() WHERE event_due IS NOT NULL").execute(&pool).await.unwrap();
+            tick().await;
+            assert_eq!(p.calls.load(SeqCst),expected);
+        }
+        assert!(!fx.storage.dirs.lock().unwrap()["10"].iter().any(|e|e.id=="104"));
         vane_db::repos::organizer::set_enabled(&pool, rule, false)
             .await
             .unwrap();
@@ -1949,7 +1959,7 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
         assert_eq!(p.calls.load(SeqCst), 0);
         assert!(organizer::due_checks(&pool).await.unwrap().is_empty());
 
-        // A second upload during the confirmation window invalidates the observation.
+        // New hints keep the first observation. Only a complete second read can admit a work.
         let source = events::source(&pool, account).await.unwrap().unwrap();
         assert!(events::poll_context(&pool, account).await.unwrap().unwrap().inbox_pending);
         let wake = |generation, parent: &'static str| {
@@ -1980,7 +1990,7 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
         assert!(wake(source.generation, "20").await);
         assert!(stable().await);
         assert!(wake(source.generation, "10").await);
-        assert!(!stable().await);
+        assert!(stable().await);
         let row = organizer::get(&pool, rule).await.unwrap().unwrap();
         assert!(
             organizer::begin_check(&pool, &row)
@@ -1993,7 +2003,7 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
             .await
             .unwrap()
             .unwrap();
-        assert!(check.previous.is_none());
+        assert!(check.previous.is_some());
         assert!(wake(source.generation, "10").await);
         assert!(
             !organizer::finish_check(&pool, &row, None)
@@ -2011,9 +2021,9 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
             .unwrap();
         fx.app.events.tick(&fx.app).await.unwrap();
         assert!(stable().await);
-        // A changed inbox without a corresponding hint must invalidate the
+        // A changed target without a corresponding hint must invalidate the
         // confirmation before any write, even on a healthy event source.
-        fx.storage.dirs.lock().unwrap().get_mut("10").unwrap().push(hashed("104","XYZ-789.mp4"));
+        fx.storage.dirs.lock().unwrap().get_mut("20").unwrap().push(hashed("104","XYZ-789.mp4"));
         advance().await;
         tick().await;
         assert_eq!(p.calls.load(SeqCst), 0);
@@ -2022,7 +2032,7 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
             "SELECT checked_at IS NULL AND next_check<=now()+interval '1 minute' FROM organizer_checks"
         ).fetch_one(&pool).await.unwrap();
         assert!(retry_due);
-        fx.storage.dirs.lock().unwrap().get_mut("10").unwrap().pop();
+        fx.storage.dirs.lock().unwrap().get_mut("20").unwrap().pop();
         sqlx::query("UPDATE organizer_checks SET next_check=now()").execute(&pool).await.unwrap();
         assert_eq!(organizer::due_checks(&pool).await.unwrap(),vec![rule]);
         // Inline paths avoid the independent parent lookup during final

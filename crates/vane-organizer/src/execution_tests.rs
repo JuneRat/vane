@@ -581,3 +581,61 @@ fn automatic_candidates_exclude_conflicts_missing_identity_and_incomplete_subtit
         Some(vec![last.item_id().to_owned()])
     );
 }
+
+#[test]
+fn automatic_second_read_can_only_narrow_a_batch_and_keeps_shared_targets_together() {
+    let (prior, _, _) = fixture_with_auto(&["Film-old.mkv", "Other-old.mkv"], true);
+    let ids = automatic_selection(&prior).unwrap();
+    let mut snapshot = prior.snapshot().clone();
+    let engine = OrganizerEngine::new(snapshot.config.clone()).unwrap();
+    snapshot.entries[0].sha1 = Some("b".repeat(40));
+    let fresh = engine.plan_from_snapshot(snapshot.clone()).unwrap();
+    assert_eq!(
+        fresh.stable_selection(&prior, &ids).unwrap(),
+        [fresh.items()[1].item_id()]
+    );
+    assert!(fresh.stable_selection(&prior, &ids[..1]).is_err());
+    snapshot.entries[1].size_bytes = "12".into();
+    assert!(
+        engine
+            .plan_from_snapshot(snapshot)
+            .unwrap()
+            .stable_selection(&prior, &ids)
+            .is_err()
+    );
+    let (seed, _, _) = fixture_with_auto(
+        &["ShowA.2024.S01E02.1080p.mkv", "ShowB.2025.S01E01.1080p.mkv"],
+        true,
+    );
+    let mut snapshot = seed.snapshot().clone();
+    snapshot.config =
+        serde_json::from_str(include_str!("../../../web/src/pages/storage/series.json")).unwrap();
+    snapshot.config.merge_existing_folders = true;
+    snapshot.config.auto_execute = true;
+    snapshot.existing_target_names = vec![
+        "ShowA (2024)".into(),
+        "ShowA (2024)/Season 01".into(),
+        "ShowA (2024)/Season 01/ShowA - S01E01.mkv".into(),
+    ];
+    let engine = OrganizerEngine::new(snapshot.config.clone()).unwrap();
+    let before = engine.plan_from_snapshot(snapshot.clone()).unwrap();
+    let mut later = snapshot.entries[0].clone();
+    later.file_id = "400".into();
+    later.name = "ShowA - S01E01.zh.ass".into();
+    later.relative_path = later.name.clone();
+    snapshot.entries.push(later);
+    let after = engine.plan_from_snapshot(snapshot).unwrap();
+    assert_eq!(automatic_selection(&after).unwrap().len(), 3);
+    let selected = after
+        .stable_selection(&before, &automatic_selection(&before).unwrap())
+        .unwrap();
+    assert_eq!(
+        selected,
+        [after
+            .items()
+            .iter()
+            .find(|i| i.source_id() == "101")
+            .unwrap()
+            .item_id()]
+    );
+}

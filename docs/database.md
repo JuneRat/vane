@@ -40,7 +40,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[嵌入迁
 | media | 媒体实例、任务绑定、持久刷新意向、预热策略/进度与逐视频发现目标 |
 | 管理与播放 | 全局 NAS 取源列表、维护暂停与恢复模式开关（`recovery_admission`，区分 `maintenance` 与 `recovery`）、主密钥校验（`master_key_check`）、配置修订、运行历史、告警和有界观测 |
 
-`organizer_checks` 按规则保存事件到期时间、规则版本和稳定摘要。新事件重置摘要与尝试次数。仅检查中断后使用 `next_check` 和 `attempts` 有限重试。Web 写入许可存入 `application_settings.organizer_write`（见[事件检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
+`organizer_checks` 按规则保存事件到期时间、规则版本和稳定摘要。同版规则等待期间的新事件保留摘要与较早的到期时间。检查开始即消费摘要，检查过程中新事件会取消本次准入。按作品分批时将最新完整快照、执行日志和下次观察时间一并提交。仅检查中断后使用 `next_check` 和 `attempts` 有限重试。Web 写入许可存入 `application_settings.organizer_write`（见[事件检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
 
 持久行经所属域受检构造还原，非法枚举、ID、状态、版本或配额不能变成默认实体。账号状态归 cloud，入库运行和审批状态归 library，SQL 约束与领域 wire 值由测试核对。
 

@@ -353,7 +353,10 @@ pub(super) async fn wake_inboxes(
             AND entry->>'is_dir'='true' AND entry->>'file_id'=ANY($2::text[])))
         ORDER BY r.id
         ON CONFLICT(rule_id) DO UPDATE SET rule_updated_at=excluded.rule_updated_at,
-            event_due=excluded.event_due,stable_hash=NULL,attempts=0 RETURNING rule_id)
+            event_due=CASE WHEN organizer_checks.rule_updated_at=excluded.rule_updated_at
+                THEN least(organizer_checks.event_due,excluded.event_due) ELSE excluded.event_due END,
+            stable_hash=CASE WHEN organizer_checks.rule_updated_at=excluded.rule_updated_at
+                THEN organizer_checks.stable_hash END,attempts=0 RETURNING rule_id)
         SELECT r.source_dir_id FROM woken w JOIN organizer_rules r ON r.id=w.rule_id
         WHERE r.source_dir_id=ANY($2::text[])",
     )

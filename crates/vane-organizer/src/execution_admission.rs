@@ -79,7 +79,11 @@ pub trait ExecutionAdmissionStore: Send + Sync {
 pub trait ExecutionAdmissionObserver: Send + Sync {
     type Error: StdError + Send + Sync + 'static;
     /// Verify current binding before and after a complete baseline scan.
-    async fn baseline(&self, plan: &OrganizerPlan) -> Result<ExecutionWorld, Self::Error>;
+    /// Only automatic checks supply a second complete observation.
+    async fn baseline(
+        &self,
+        plan: &OrganizerPlan,
+    ) -> Result<(ExecutionWorld, Option<OrganizerPlan>), Self::Error>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -172,7 +176,7 @@ where
                 )
                 .await
                 .map_err(ExecutionAdmissionError::Infrastructure)?;
-            let actual = self
+            let (actual, confirmation) = self
                 .observer
                 .baseline(&plan)
                 .await
@@ -181,6 +185,13 @@ where
                 .require(environment)
                 .await
                 .map_err(ExecutionAdmissionError::Infrastructure)?;
+            let (plan, selected, preview) = match confirmation {
+                Some(current) if current.hash() != plan.hash() => {
+                    let stable = current.stable_selection(&plan, &selected)?;
+                    (current, stable, Uuid::now_v7())
+                }
+                _ => (plan, selected, preview),
+            };
             let journal = ExecutionJournal::new(
                 Uuid::now_v7().to_string(),
                 preview.to_string(),

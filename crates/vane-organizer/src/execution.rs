@@ -649,7 +649,7 @@ fn check_recycle(world: &ExecutionWorld, id: &str, parent: &str) -> Result<(), E
     Ok(())
 }
 
-/// Only consecutive eligible observations of the same plan may trigger writes.
+/// A saved observation can nominate candidates. Admission must confirm them under the write leases.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AutomaticDecision<'a> {
     Ineligible,
@@ -658,6 +658,77 @@ pub enum AutomaticDecision<'a> {
 }
 
 impl OrganizerPlan {
+    // Item IDs include the whole snapshot hash. Compare the underlying facts instead.
+    // A changing directory vetoes its entire destination, including sibling episodes.
+    pub(crate) fn stable_selection(
+        &self,
+        prior: &Self,
+        nominated: &[String],
+    ) -> Result<Vec<String>, Error> {
+        let before = prior.snapshot();
+        let now = self.snapshot();
+        let mut config = before.config.clone();
+        if let (Some(old), Some(current)) = (&mut config.inbox_baseline, &now.config.inbox_baseline)
+        {
+            old.downloading.clone_from(&current.downloading);
+        }
+        if config != now.config
+            || now.binding != before.binding
+            || now.video_extensions != before.video_extensions
+            || now.existing_target_names != before.existing_target_names
+            || now.existing_trash_names != before.existing_trash_names
+            || automatic_selection(prior).as_deref() != Some(nominated)
+        {
+            return Err(Error::ExecutionFactsChanged);
+        }
+        let current = automatic_selection(self).ok_or(Error::ExecutionFactsChanged)?;
+        let eligible: BTreeSet<_> = current.iter().map(String::as_str).collect();
+        let group = |item: &crate::PlanItem| {
+            now.config
+                .append_folder
+                .as_deref()
+                .or(item.folder_name())
+                .map(|s| s.nfc().collect::<String>().to_lowercase())
+        };
+        let groups = |plan: &Self, ids: &BTreeSet<&str>| -> Result<_, Error> {
+            let mut children = BTreeMap::<_, Vec<_>>::new();
+            for entry in &plan.snapshot().entries {
+                if let Some(dir) = entry.relative_path.split('/').next() {
+                    children.entry(dir).or_default().push(entry);
+                }
+            }
+            let mut result = BTreeMap::<String, Vec<_>>::new();
+            for item in plan.items() {
+                let Some(folder) = group(item) else { continue };
+                let mut facts = item.clone();
+                facts.item_id.clear();
+                let subtree = children.get(item.source().source_name.as_str());
+                result.entry(folder).or_default().push(digest(&(
+                    facts,
+                    subtree,
+                    ids.contains(item.item_id()),
+                ))?);
+            }
+            Ok(result)
+        };
+        let past = groups(prior, &nominated.iter().map(String::as_str).collect())?;
+        let present = groups(self, &eligible)?;
+        let selected: Vec<_> = self
+            .items()
+            .iter()
+            .filter(|item| {
+                eligible.contains(item.item_id())
+                    && group(item).is_some_and(|g| past.get(&g) == present.get(&g))
+            })
+            .map(|item| item.item_id().to_owned())
+            .collect();
+        if selected.is_empty() {
+            return Err(Error::ExecutionFactsChanged);
+        }
+        ExecutionJournal::validate_selection(self, &selected)?;
+        Ok(selected)
+    }
+
     pub fn automatic_decision(
         &self,
         previous: Option<&str>,
