@@ -279,6 +279,12 @@ export function archiveSummary(tasks: Task[] | undefined, draft: OrganizerDraft,
   return syncSummary(tasks, draft.account_id, path, !!draft.config.append_folder) ?? "仅整理 · 归档目标不在同步范围内";
 }
 
+export function renameSummary(tasks: Task[] | undefined, draft: OrganizerDraft, path: string) {
+  if (!draft.auto_trigger_sync) return "仅改名 · 未开启入库";
+  if (!tasks || !path) return "尚未核实入库范围";
+  return syncSummary(tasks, draft.account_id, path) ?? "仅改名 · 所在目录不在同步范围内";
+}
+
 export function syncSummary(tasks: Task[], accountId: string, path: string, append = false) {
   const roots = tasks.filter(t => t.account_id === accountId && !t.source_task_id &&
     (path === t.remote_root_path || path.startsWith(t.remote_root_path === "/" ? "/" : t.remote_root_path + "/")))

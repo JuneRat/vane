@@ -1,3 +1,4 @@
+import { PlaybackAddress } from "../components/domain/PlaybackAddress";
 import { mappedRoots } from "../lib/mappedRoots";
 import { formatError } from "../lib/format";
 import { Button } from "../components/ui/Button";
@@ -200,7 +201,7 @@ function DiagnosticForm({
     setBusy(true);
     setReport(null);
     setError("");
-    const credentials = playback
+    const credentials = playback && bound && target?.enabled && sample
       ? {
           proxy_base: proxyBase.trim().replace(/\/$/, ""),
           user_token: userToken,
@@ -294,6 +295,7 @@ function DiagnosticForm({
               <span>{requested ? "验证样本（包含指定影片）" : "验证样本（最近 30 个活跃视频）"}</span>
               <Select value={sample} onChange={(e) => {
                 setSample(e.target.value);
+                setPlayback(false);
                 setItemId("");
                 setUserToken("");
               }}>
@@ -315,6 +317,12 @@ function DiagnosticForm({
               <p className="text-warn">{paths.length ? "存在多个候选挂载目录" : "没有匹配的挂载目录"} · <a href={actions.mapping[1]}>核对路径映射</a></p>}
             {!samples.length && <p>暂无视频样本。可先检查目录读写，扫描入库后再验证播放。</p>}
           </div>}
+          {target && bound && target.enabled && <section aria-label="客户端试播" className="space-y-1 text-sm">
+            <div className="flex flex-wrap items-center gap-2">客户端播放地址 · {target.name}
+              <PlaybackAddress server={target} peers={servers} />
+            </div>
+            <p className="text-xs text-secondary">在电视或手机上添加此地址，用原媒体服务器账号登录。使用反向代理或端口映射时请改用实际对外地址。请核对影片、声音和拖动，302 跳转成功仍需实际试播。</p>
+          </section>}
           <details className="rounded-xl border border-line bg-subtle/25 p-3.5">
             <summary className="cursor-pointer text-xs font-semibold text-ink">
               进阶：端到端 302 播放模拟与样本条目定位
@@ -332,7 +340,7 @@ function DiagnosticForm({
               </Field>
               <p className="text-xs text-secondary">仅向受信任的 Vane 播放入口发送对应实例的用户令牌。切换服务器后需重新填写。</p>
               <Switch
-                disabled={!bound || !target?.enabled}
+                disabled={!bound || !target?.enabled || !sample}
                 checked={playback}
                 onChange={(checked) => {
                   setPlayback(checked);

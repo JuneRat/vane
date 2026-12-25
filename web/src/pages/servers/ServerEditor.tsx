@@ -21,7 +21,7 @@ import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
-import { toast } from "../../components/ui/Toast";
+import { PlaybackAddress } from "../../components/domain/PlaybackAddress";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { StickySaveBar } from "../../components/ui/StickySaveBar";
 import { ArrowLeft, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
@@ -444,20 +444,10 @@ export function ServerEditor({
 }
 
 function PlaybackEntry({ server, peers, sources }: { server: Server; peers: Server[]; sources?: string[] }) {
-  const host = server.route_host || window.location.hostname;
-  const shadowed = !server.route_host && peers.some(s => s.enabled && s.route_host === host);
-  const port = server.listen_port;
-  const url = !shadowed && port ? `http://${host}:${port}` : null;
   const task = server.bound_tasks?.[0];
   return <Card title="客户端播放地址" description="在手机或电视上添加此服务器，用原媒体服务器账号登录。试播时核对画面、声音、拖动和续播。使用反向代理或修改过端口映射时，请改用实际对外地址。">
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      {url ? <>
-        <code className="select-all wrap-anywhere">{url}</code>
-        <Button size="sm" variant="secondary" type="button" onClick={async () => {
-          try { await navigator.clipboard.writeText(url); toast("已复制播放入口"); }
-          catch { toast("请选中地址手动复制。", true); }
-        }}>复制播放入口</Button>
-      </> : <span className="text-muted">{shadowed ? "当前域名已指向其他服务器，请核对播放域名。" : "请使用反向代理对外提供的域名和端口。"}</span>}
+      <PlaybackAddress server={server} peers={peers} />
       {task && <ButtonLink size="sm" variant="ghost" href={href("settings/diagnostics", {task_id:task,media_server_id:server.id})}>检查播放连接</ButtonLink>}
     </div>
     {sources?.length === 0 && <p className="mt-2 text-xs text-warn">内部取源仅允许本机回环。跨容器或跨设备访问时，请在<a href={href("settings/nas")}>NAS 地址</a>中允许媒体服务器的直连 IP。</p>}

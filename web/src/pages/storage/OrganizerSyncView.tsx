@@ -62,11 +62,16 @@ export function OrganizerSyncView({ id, call, completed }: { id: string; call: C
     {sync.data && !sync.data.captured && <p className="text-xs text-muted">{completed ? "此历史执行没有捕获同步请求，不会自动补扫。" : "整理尚未全部完成，未触发同步。"}</p>}
     {sync.data?.items.map((item) => <div key={item.request_id} className="space-y-1 rounded-lg border border-line p-2 text-xs wrap-anywhere">
       <div className="flex flex-wrap items-center gap-2"><Badge tone={item.status === "NEEDS_REVIEW" ? "warn" : "neutral"}>{statuses[item.status]}</Badge><span>{item.directory.absolute_path}</span></div>
-      <p className="text-muted">目录 ID：{item.directory.directory_id}{item.task && ` · 原任务：${item.task.task_id}`}</p>
+      {completed && (item.status === "NO_MATCH" || item.status === "SKIPPED") &&
+        <p>本次仅整理，未提交入库。需要生成 STRM 时，请到<a className="text-brand underline" href="#/tasks">同步目录</a>核对覆盖范围并手动扫描，无需重新整理。</p>}
+      {completed && item.status === "PENDING" && <p>整理已完成，等待后台提交入库。可以离开本页。</p>}
+      {completed && item.status === "NEEDS_REVIEW" && <p className="text-warn">入库需要核对，请先确认目录和任务归属，不要重复整理。</p>}
+      <details className="text-muted"><summary className="cursor-pointer">交接详情</summary>目录 ID：{item.directory.directory_id}{item.task && ` · 原任务：${item.task.task_id}`}</details>
       {completed && (item.library_request?.state === "failed" || item.sync_run?.status === "ABORTED_ERROR") &&
         <p className="font-medium text-warn">整理已完成 · 入库失败。请核对下方入库记录，无需重新归档。</p>}
       {completed && item.library_request?.state === "succeeded" &&
-        <p>整理已完成 · 入库请求已完成。请逐个确认输出与媒体库收录。</p>}
+        <p>整理已完成 · 入库请求已完成。{item.task && !item.sync_run?.archived &&
+          <a className="text-brand underline" href={`#/activity/files?task_id=${encodeURIComponent(item.task.task_id)}`}>查看该目录的媒体文件</a>}</p>}
       {item.issue_code && <p className="text-warn">{issues[item.issue_code] || "请查看请求记录并核对"}</p>}
       {item.task && item.library_request && <p><a className="text-brand underline" href={`#/tasks/${item.task.task_id}/sync?request_id=${item.request_id}`}>查看入库请求 · {item.library_request.state === "needs_review" ? "需要核对" : item.library_request.state === "cancelled" ? "已取消" : item.library_request.state === "failed" ? "执行失败" : item.library_request.state === "succeeded" ? "已完成" : "等待或运行中"}</a></p>}
       {item.sync_run?.archived ? <p>{runStatuses[item.sync_run.status] || item.sync_run.status} · 同步任务已删除</p> : item.sync_run && <p><a className="text-brand underline" href={`#/activity/runs?run_id=${encodeURIComponent(item.sync_run.id)}`}>{runStatuses[item.sync_run.status] || item.sync_run.status} · 查看同步运行</a></p>}

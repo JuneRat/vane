@@ -66,7 +66,7 @@ const task = (id, name, fields = {}) => ({
   summary: {
     active_run: null,
     server_count: "1",
-    bound_servers: [{ id: "srv-1", name: "nas-emby", server_kind: "EMBY" }],
+    bound_servers: [{ id: "srv-1", name: "nas-emby", server_kind: "EMBY", enabled: true }],
     conflict_count: "0",
     pending_delete_count: "0",
     events_pending: "0",
@@ -1549,6 +1549,8 @@ test("organizer sync status paginates readonly requests and keeps review separat
   await sync.getByText(/整理已完成 · 入库失败/).waitFor();
   await sync.getByText("同步待人工核对", { exact: true }).waitFor();
   await sync.getByText("没有匹配的同步任务", { exact: true }).waitFor();
+  await sync.getByText(/本次仅整理，未提交入库/).waitFor();
+  assert.equal(await sync.getByRole("link",{name:"同步目录",exact:true}).getAttribute("href"),"#/tasks");
   assert.equal(await sync.getByRole("link", { name: "同步已中止 · 查看同步运行" }).getAttribute("href"), "#/activity/runs?run_id=retained-run");
   assert.equal(await sync.getByRole("button", { name: "下一页同步", exact: true }).isDisabled(), true);
   await page.getByText("已完成", { exact: true }).waitFor();
@@ -2199,8 +2201,29 @@ test("overview opens the original request for a managed run", async (t) => {
   assert.equal(await dialog.getByText("请求编号").isVisible(), false);
   assert.equal(await dialog.getByText(/取消仅停止/).count(), 0);
   assert.equal(await dialog.getByRole("link", { name: "查看绑定与刷新" }).getAttribute("href"), "#/tasks/a/media");
-  await dialog.getByRole("link", { name: "播放自检" }).click();
-  await page.waitForURL("**/#/settings/diagnostics?task_id=a");
+  assert.equal(await dialog.getByRole("link",{name:"查看本输出的媒体文件"}).getAttribute("href"),"#/activity/files?task_id=a");
+  await dialog.getByRole("link", { name: "nas-emby · 播放自检" }).click();
+  await page.waitForURL("**/#/settings/diagnostics?task_id=a&media_server_id=srv-1");
+});
+
+test("organizer requests distinguish STRM-only and bound outputs without another scan", async t => {
+  const request = {request_id:"ok", task_id:"a", path:"Movie", source:"organizer", state:"succeeded", actions:"upsert"};
+  const tasks = [task("a","电影",{summary:{bound_servers:[]}}),task("b","副本",{source_task_id:"a", summary:{bound_servers:[
+    {id:"emby",name:"主服",enabled:true},{id:"jf",name:"副服",enabled:false}
+  ]}})];
+  const page = await consolePage(t,{extra:{
+    "/api/v1/sync-tasks":tasks,
+    "/api/v1/sync-tasks/a/library-requests/ok":{request,run:null,organizer_execution_id:"ex"},
+    "/api/v1/sync-tasks/b/library-requests/ok":{request:{...request,task_id:"b"},run:null}
+  }});
+  const dialog=page.getByRole("dialog",{name:"入库请求详情"});
+  await go(page,"tasks/a/sync?request_id=ok");
+  await dialog.getByText(/仅生成 STRM，无需配置媒体服务器/).waitFor();
+  assert.equal(await dialog.getByText(/播放自检|交接不能克隆/).count(),0);
+  assert.equal(await dialog.getByRole("link",{name:"整理归档"}).getAttribute("href"),"#/storage/organizer?execution_id=ex");
+  await go(page,"tasks/b/sync?request_id=ok");
+  await dialog.getByText("副服 已停用").waitFor();
+  assert.equal(await dialog.getByRole("link",{name:/播放自检/}).getAttribute("href"),"#/settings/diagnostics?task_id=b&media_server_id=emby");
 });
 
 test("organizer naming profile accepts multiple required fields typed with a comma", async (t) => {
@@ -3737,7 +3760,7 @@ test("empty mount offers recovery without selecting or creating the root", async
 test("first play isolates credentials and evidence across instances", async t => {
   const probes = [];
   const page = await consolePage(t, {viewport:{width:390,height:844},extra:{
-    "/api/v1/media-servers":[server("srv-1","主服"),server("srv-2","副服",{path_prefix_map:[]}),server("srv-3","未授权")],
+    "/api/v1/media-servers":[server("srv-1","主服",{listen_port:10033}),server("srv-2","副服",{path_prefix_map:[]}),server("srv-3","未授权")],
     "/api/v1/sync-tasks/a/servers":[{media_server_id:"srv-1"},{media_server_id:"srv-2"}],
     "/api/v1/sync-tasks/a/diagnostic-samples":[{id:"f1",path:"movie.strm"}],
   },handle(req){
@@ -3751,6 +3774,10 @@ test("first play isolates credentials and evidence across instances", async t =>
   }});
   await go(page,"settings/diagnostics?task_id=a&media_server_id=srv-1");
   await page.getByText(/主服 预计读取/).waitFor();
+  const client = page.getByRole("region",{name:"客户端试播"});
+  await client.getByText("http://10.0.0.60:10033",{exact:true}).waitFor();
+  assert.equal(await client.getByRole("button",{name:"复制播放入口"}).getAttribute("type"),"button");
+  assert.equal(probes.length,0);
   await page.getByText(/进阶：端到端/).click();
   const toggle = page.getByRole("switch",{name:/附加模拟用户/});
   await toggle.click();
@@ -3759,6 +3786,7 @@ test("first play isolates credentials and evidence across instances", async t =>
   const target = page.getByLabel("自检媒体服务器");
   await target.selectOption("srv-2");
   await page.getByText(/副服 预计读取/).waitFor();
+  assert.equal(await client.getByRole("button",{name:"复制播放入口"}).count(),0);
   await toggle.click();
   assert.equal(await page.getByLabel("代理入口地址").inputValue(),"");
   assert.equal(await page.getByLabel("媒体用户令牌（临时）").inputValue(),"");
@@ -5039,7 +5067,7 @@ test("drive browser previews a targetless policy and confirms rename without arc
   await page.getByRole("region",{name:"预演结果"}).getByLabel("选择 旧片名.mkv",{exact:true}).check();
   await button("执行选中整理（1）").click();
   const dialog=page.getByRole("dialog",{name:"确认操作"});
-  await dialog.getByText(/原地改名 1 项.*不移动、不清理/).waitFor();
+  await dialog.getByText(/原地改名 1 项.*不移动、不清理.*仅改名 · 所在目录不在同步范围内/).waitFor();
   await page.keyboard.press("Escape");
 });
 
@@ -5053,7 +5081,10 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   let created, selected;
   const reads=[], calculations=[];
   const writes=[];
-  const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
+  const page=await consolePage(t,{viewport:{width:390,height:844},extra:{
+    "/api/v1/sync-tasks":[task("movies","家庭影院",{remote_root_path:alternate.path}),
+      task("other","其他账号",{account_id:"other",remote_root_path:archive.path})]
+  },handle(req){
     const url=new URL(req.url());
     if(url.pathname.endsWith("/organizer/rules")){
       if(req.method()==="POST"){created=req.postDataJSON();policy.config=created.config;return {status:201,json:policy};}
@@ -5147,10 +5178,11 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   assert.deepEqual(reads,beforeRename);
   assert.equal(await button("更改本次归档目标").count(), 0);
   await renameOnly.uncheck();
+  await page.getByText(/归档至 .*归档目录.*仅整理 · 归档目标不在同步范围内/).waitFor();
   await button("更改本次归档目标").click();
   await page.getByRole("region",{name:"网盘目录选择"}).getByRole("button",{name:/家庭电影/}).click();
   await button("选择当前目录").click();
-  await page.getByText(/归档至 .*家庭电影/).waitFor();
+  await page.getByText(/归档至 .*家庭电影.*预计入库 · 家庭影院.*nas-emby/).waitFor();
   await button("加载所选文件夹预览").click();
   await button("修正 独立电影.mkv").click();
   const loaded=reads.slice();
@@ -5180,6 +5212,7 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   await page.getByLabel("选择 ABP-123-ch",{exact:true}).check();
   await button("执行选中整理（1）").click();
   const dialog=page.getByRole("dialog",{name:"确认操作"});
+  await dialog.getByText(/家庭电影.*预计入库 · 家庭影院.*nas-emby/).waitFor();
   await dialog.getByRole("button",{name:"确认",exact:true}).click();
   await dialog.getByText(/1 个文件（100 字节）、1 个空目录 移入 115 回收站/).waitFor();
   const approve=dialog.getByRole("button",{name:"确认",exact:true});

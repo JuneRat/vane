@@ -341,7 +341,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                 act={act}
                 revision={revision}
               />}
-              <LibraryRequests key={task.id} taskId={task.id} call={call} seconds={seconds} revision={revision} />
+              <LibraryRequests key={task.id} task={task} call={call} seconds={seconds} revision={revision} />
               </>
             )}
           </>

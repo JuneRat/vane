@@ -16,7 +16,7 @@ import { OrganizerAiSettings } from "./OrganizerAiSettings";
 import { OrganizerEditor } from "./OrganizerEditor";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { OrganizerExecutionView } from "./OrganizerExecutionView";
-import { archiveSummary, recycleSummary, cleanupLabels, executionStatuses, type OrganizerExecution, type OrganizerPlan, type OrganizerRule, type OrganizerRules } from "./organizer";
+import { archiveSummary, renameSummary, recycleSummary, cleanupLabels, executionStatuses, type OrganizerExecution, type OrganizerPlan, type OrganizerRule, type OrganizerRules } from "./organizer";
 
 export function OrganizerPage({browser = false}: {browser?: boolean}) {
   const { call } = useConsole();
@@ -31,7 +31,10 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
   const manual = editor === "manual" || !!existing?.manual;
   const available = (accounts.data ?? []).filter(supportsOrganizer);
   const [plan, setPlan] = useState<OrganizerPlan | null>(null);
-  const tasks = usePollingQuery<Task[]>(call, editor || plan || rules.data?.rules.some(r => r.config.auto_execute && !r.retired_at) ? "/api/v1/sync-tasks" : null);
+  const showDestinations = editor || plan || rules.data?.rules.some(r =>
+    !r.retired_at && (browser ? r.manual && r.enabled !== false && r.auto_trigger_sync : r.config.auto_execute));
+  const tasks = usePollingQuery<Task[]>(call, showDestinations ? "/api/v1/sync-tasks" : null);
+  const destinations = tasks.error ? undefined : tasks.data;
   const [inbox, setInbox] = useState(false);
   const [filters, setFilters] = useState(initialFilters);
   const editing = useRef<string | null>(null);
@@ -70,6 +73,9 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
   };
 
   const active = rules.data?.rules.find(r => r.id === plan?.rule_id);
+  const handoff = active && plan ? (plan.rename_only
+    ? renameSummary(destinations, active, plan.source_path ?? "")
+    : archiveSummary(destinations, active, plan.target_path ?? active.target_dir_path)) : "";
   const stale = plan && (!active || active.enabled === false || active.retired_at ||
     (plan.rule_hash && plan.rule_hash !== active.rule_hash));
   const loadPlan = async (rule: OrganizerRule, scan: boolean, asInbox: boolean, review?: Review) => {
@@ -99,7 +105,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
   return <div className="space-y-4">
     {browser ? <>
       <div hidden={!!plan}>
-        <DriveBrowser accounts={available} rules={rules.data?.rules ?? []} busy={!!busy}
+        <DriveBrowser tasks={destinations} accounts={available} rules={rules.data?.rules ?? []} busy={!!busy}
           create={id => { setPreferred(id); setEditor("manual"); }}
           preview={(rule, page, ids, addon_order, target, review, rename_only) => void work(rule.id, async signal => {
             const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/selection`, "POST", {
@@ -142,12 +148,12 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       <div className="space-y-3">{rules.data?.rules.map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
         <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : !rule.manual && rule.config.cleanup_mode === "DELETE" ? "云端删除（仅预演）" : cleanupLabels[rule.config.cleanup_mode]}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.manual ? "手动选择" : rule.source_dir_path}</code> → <code>{rule.target_dir_path || "原地改名或临时选目标"}</code></p>
-        {rule.config.auto_execute && !rule.retired_at && <p className="mt-1 text-xs text-secondary wrap-anywhere">{archiveSummary(tasks.data,rule)}</p>}
+        {rule.config.auto_execute && !rule.retired_at && <p className="mt-1 text-xs text-secondary wrap-anywhere">{archiveSummary(destinations,rule)}</p>}
         {rule.policy_id && <p className="text-xs text-secondary">整理策略 · {rules.data?.rules.find(r => r.id === rule.policy_id)?.name ?? "已关联"}</p>}
         {rule.config.auto_execute && <p className="mt-2 text-xs text-secondary">自动归档 · {!rules.data?.write_enabled ? "写入关闭" :
             rule.baseline_revision && rule.baseline_revision === rules.data.write_revision ? `已保护 ${rule.protected_count} 项存量，仅处理新增资源` :
             <>已暂停，请先核对存量。<Button size="sm" disabled={!!busy || !rule.enabled || !!rule.retired_at} onClick={async () => {
-              if (await confirmAction(`只读核对当前顶层文件和目录，全部保留。以后新增的资源将自动归档到 ${rule.target_dir_path}，旧目录内新增的文件需手动处理。${archiveSummary(tasks.data,rule)}`)) {
+              if (await confirmAction(`只读核对当前顶层文件和目录，全部保留。以后新增的资源将自动归档到 ${rule.target_dir_path}，旧目录内新增的文件需手动处理。${archiveSummary(destinations,rule)}`)) {
                 await work(rule.id,async signal => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled:true},signal); await rules.reload(); });
               }
             }}>核对存量并启用</Button></>}</p>}
@@ -169,7 +175,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
             <summary className="cursor-pointer py-2">管理规则</summary>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="ghost" disabled={!!busy} onClick={async () => {
-                if (rule.enabled === false && rule.config.auto_execute && !await confirmAction(`核对存量并自动归档新增资源至 ${rule.target_dir_path}？${archiveSummary(tasks.data,rule)}`)) return;
+                if (rule.enabled === false && rule.config.auto_execute && !await confirmAction(`核对存量并自动归档新增资源至 ${rule.target_dir_path}？${archiveSummary(destinations,rule)}`)) return;
                 void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled: rule.enabled === false}, signal); await rules.reload(); }); }}>{rule.enabled === false ? "启用规则" : "停用规则"}</Button>
               <Button size="sm" variant="ghost" disabled={!!busy || !!rule.retired_at} onClick={async () => { if (!await confirmAction(`永久退役规则“${rule.name}”？保留所有计划、执行与占用依据，不能重新启用。`)) return; void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "DELETE", undefined, signal); setPlan(null); await rules.reload(); }); }}>退役规则</Button>
             </div>
@@ -185,10 +191,11 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
           editing.current = id;
           setInbox(false);
         }} />
-      </Card> : <Card title="核对整理结果" description={plan.source_path ? [active?.name, plan.source_path + " → " + (plan.target_path ?? active?.target_dir_path)].join(" · ") : active?.name}>
+      </Card> : <Card title="核对整理结果" description={plan.source_path ? [active?.name, plan.rename_only ? "原地改名 · " + plan.source_path : plan.source_path + " → " + (plan.target_path ?? active?.target_dir_path)].join(" · ") : active?.name}>
       {!stale && active && !active.manual && !showRetired && <Button variant="ghost" size="sm" disabled={!!busy} onClick={async () => {
         if (await confirmDiscard()) setInbox(true);
       }}>返回待处理中心</Button>}
+      {!stale && plan.draft && !plan.execution && handoff && <p className="text-sm wrap-anywhere">{handoff}</p>}
       {plan.draft && !plan.execution && <p className="text-xs text-muted">确认执行后才会保存记录。核对结果临时保留，过期后请重新核对。</p>}
       <OrganizerPlanView key={JSON.stringify([plan.run_id, plan.plan_hash, !!stale, rules.data?.write_revision])} plan={plan} selection={!stale} busy={!!busy || !!stale || !!rules.error} onNaming={!plan.draft || plan.execution ? undefined : async (edits, retry_ai) => {
         if (pending.current) throw new Error("当前操作尚未完成");
@@ -211,7 +218,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       const cleanupNote = plan.cleanup_mode === "MOVE_TO_TRASH_DIR"
         ? "残留源目录及杂项将移入杂项回收目录（不执行永久删除）。"
         : recycle?.count ? "归档后将清理杂项，下一步确认清单。" : "杂项和原目录全部保留。";
-      if (!await confirmAction(plan.rename_only ? `在 ${plan.source_path} 原地改名 ${ids.length} 项？不移动、不清理。` : `执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles - metadata} 个视频、${subtitles} 个字幕${metadata ? `、${metadata} 个附属文件` : ""}至 ${plan.target_path ?? active?.target_dir_path} 并按预演改名？${cleanupNote}${active ? archiveSummary(tasks.data,active,plan.target_path ?? active.target_dir_path) : ""}`)) return;
+      if (!await confirmAction(plan.rename_only ? `在 ${plan.source_path} 原地改名 ${ids.length} 项？不移动、不清理。${handoff}` : `执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles - metadata} 个视频、${subtitles} 个字幕${metadata ? `、${metadata} 个附属文件` : ""}至 ${plan.target_path ?? active?.target_dir_path} 并按预演改名？${cleanupNote}${handoff}`)) return;
       if (recycle?.count && !await confirmAction(`确认将 ${plan.source_path} 下已选条目中的 ${recycle.text} 移入 115 回收站？仅在整批归档核验通过后执行，回收站仍占用空间。`, { ackLabel: "我已核对要清理的文件和目录" })) return;
       await work(plan.run_id!, async (signal) => { const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", { plan_hash: plan.plan_hash, selected_item_ids: ids, confirm_recycle_count: recycle?.count }, signal); if (!signal.aborted) { setExecutionId(result.execution_id); setPlan({ ...plan, draft: false, execution: result }); await rules.reload(); } });
     }} />
@@ -225,7 +232,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
     {executionId && <div ref={executionPanel} tabIndex={-1} aria-label="当前整理执行" role="region" className="scroll-mt-20">
       <OrganizerExecutionView key={executionId} id={executionId} call={call} busy={!!busy} work={work} />
     </div>}
-    {editor && <OrganizerEditor tasks={tasks.data} rules={rules.data?.rules ?? []} key={existing?.id ?? String(editor)} manual={manual} rule={existing ?? undefined}
+    {editor && <OrganizerEditor tasks={destinations} rules={rules.data?.rules ?? []} key={existing?.id ?? String(editor)} manual={manual} rule={existing ?? undefined}
       accounts={manual && browser ? available.filter(a => a.id === preferred) : available}
       call={call} onClose={() => setEditor(null)} save={async draft => {
         await call("/api/v1/organizer/rules" + (existing ? "/" + existing.id : ""), existing ? "PATCH" : "POST",

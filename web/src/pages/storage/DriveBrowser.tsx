@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, File, Folder, RefreshCw } from "lucide-react";
 import { DirectoryBrowser } from "../../components/domain/DirectoryBrowser";
-import type { Account, Directory } from "../../api";
+import type { Account, Directory, Task } from "../../api";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Input, Select } from "../../components/ui/FormControls";
@@ -10,11 +10,12 @@ import { useConsole } from "../../lib/console";
 import { bytes, formatError } from "../../lib/format";
 import { useRoute } from "../../lib/router";
 import { AddonOrder } from "./OrganizerAddons";
-import type { OrganizerRule } from "./organizer";
+import { archiveSummary, renameSummary, type OrganizerRule } from "./organizer";
 
 import { OrganizerLivePreview, listingEntries, type Listing, type Review } from "./OrganizerLivePreview";
 type Props = {
   accounts: Account[];
+  tasks?: Task[];
   rules: OrganizerRule[];
   busy: boolean;
   create: (account: string) => void;
@@ -36,7 +37,7 @@ export function DriveBrowser(props: Props) {
   </Card>;
 }
 
-function DirectoryContents({account, rules, busy, create, preview}: Props & {account: Account}) {
+function DirectoryContents({account, tasks, rules, busy, create, preview}: Props & {account: Account}) {
   const {call} = useConsole();
   const route = useRoute();
   const [parent, setParent] = useState("0");
@@ -133,7 +134,11 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
         <AddonOrder title={rule.name} addons={rule.config.addons} order={order} disabled={busy} change={order => setOverride({key,order})} />
       </div>}
       {rule && !atRoot && <label className="flex items-center gap-2 text-sm"><Input type="checkbox" checked={renameOnly} disabled={busy} onChange={e => setMode({key,rename:e.target.checked})} />原地改名</label>}
-      {rule && !renameOnly && <p className="text-xs text-secondary wrap-anywhere">{target || rule.target_dir_id ? "归档至 " + (target?.path ?? rule.target_dir_path) : "请先选择本次归档目标"} · {rule.auto_trigger_sync ? "整理后触发入库" : "不触发入库"}</p>}
+      {rule && !atRoot && page && !error && <p className="text-xs text-secondary wrap-anywhere">
+        {renameOnly ? renameSummary(tasks, rule, page.current.path) : target || rule.target_dir_id
+          ? <>归档至 {target?.path ?? rule.target_dir_path} · {archiveSummary(tasks, rule, target?.path ?? rule.target_dir_path)}</>
+          : "请先选择本次归档目标"}
+      </p>}
       {rule && !renameOnly && <div className="flex gap-2">
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => setPicking(true)}>{rule.target_dir_id || target ? "更改本次归档目标" : "选择本次归档目标"}</Button>
         {target && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDestination(undefined)}>{rule.target_dir_id ? "恢复默认目标" : "清除目标"}</Button>}

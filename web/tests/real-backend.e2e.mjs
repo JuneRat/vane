@@ -248,6 +248,9 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await page.reload();
     await page.getByRole("dialog").getByLabel("同步运行详情").waitFor();
     await page.getByRole("dialog").getByLabel("同步结果汇总").getByText("已生成",{exact:true}).waitFor();
+    const receipt = page.getByRole("dialog",{name:"入库请求详情"});
+    await receipt.getByText(/仅生成 STRM，无需配置媒体服务器/).waitFor();
+    assert.equal(await receipt.getByRole("link",{name:/播放自检/}).count(),0);
     const requestUrl = `/api/v1/sync-tasks/${taskId}/run`;
     assert.equal((await browserMutation(page,requestUrl,"POST",{directory:"/"},false)).status,403);
     assert.equal((await browserMutation(page,`/api/v1/sync-tasks/${taskId}`,"PATCH",{enabled:false})).status,200);
@@ -291,7 +294,10 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal(bound.data[0].library_id, "library-browser");
     await page.getByRole("status").filter({ hasText: "媒体库绑定已保存" }).waitFor();
 
-    await go(page, "activity/files?task_id=" + taskId);
+    await go(page, `tasks/${taskId}/sync?request_id=${runId}`);
+    const diagnostic = receipt.getByRole("link",{name:fixture.server_name + " · 播放自检"});
+    assert.equal(await diagnostic.getAttribute("href"), `#/settings/diagnostics?task_id=${taskId}&media_server_id=${bound.data[0].media_server_id}`);
+    await receipt.getByRole("link",{name:"查看本输出的媒体文件"}).click();
     await page.getByText("BrowserMovie.mkv", { exact: true }).waitFor();
     await page.getByText("BrowserMovie.mkv", { exact: true }).click();
     const fileDialog = page.getByRole("dialog");

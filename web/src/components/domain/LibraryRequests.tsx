@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Call, LibraryRequest, Run } from "../../api";
+import type { Call, LibraryRequest, Run, Task } from "../../api";
 import { retryLibraryRequest } from "../../api/libraryRetry";
 import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -38,11 +38,12 @@ const label = (request: LibraryRequest) => request.cancel_requested && !terminal
 const tone = (request: LibraryRequest) => request.state === "succeeded" ? "good" : request.state === "failed" ? "danger" : request.state === "needs_review" ? "warn" : "info";
 const ignoreUpdate = () => {};
 
-type Props = { taskId: string; call: Call; seconds: number; revision?: number };
+type Props = { task: Task; call: Call; seconds: number; revision?: number };
 export function LibraryRequests(props: Props) {
-  return <RequestList key={props.taskId} {...props} />;
+  return <RequestList key={props.task.id} {...props} />;
 }
-function RequestList({ taskId, call, seconds, revision }: Props) {
+function RequestList({ task, call, seconds, revision }: Props) {
+  const taskId = task.id;
   const { idlePaused } = useConsole();
   const route = useRoute();
   const selected = route.query.get("request_id");
@@ -75,12 +76,12 @@ function RequestList({ taskId, call, seconds, revision }: Props) {
       </div>
     </Card>
     {selected && <Drawer title="入库请求详情" onClose={() => navigate(`tasks/${taskId}/sync`)}>
-      <RequestDetail key={selected} endpoint={`${endpoint}/${selected}`} call={call} seconds={seconds ? 2 : 0} onChanged={reload} />
+      <RequestDetail task={task} key={selected} endpoint={`${endpoint}/${selected}`} call={call} seconds={seconds ? 2 : 0} onChanged={reload} />
     </Drawer>}
   </>;
 }
 
-function RequestDetail({ endpoint, call, seconds, onChanged }: { endpoint: string; call: Call; seconds: number; onChanged: () => Promise<unknown> }) {
+function RequestDetail({ task, endpoint, call, seconds, onChanged }: { task: Task; endpoint: string; call: Call; seconds: number; onChanged: () => Promise<unknown> }) {
   const { idlePaused } = useConsole();
   const query = usePollingQuery<{ request: LibraryRequest; run: Run | null; retry_of?: string | null; organizer_execution_id?: string | null }>(
     call, endpoint, data => seconds || (idlePaused && (data?.request.state === "running" || data?.request.state === "waiting") ? 2 : 0),
@@ -117,17 +118,25 @@ function RequestDetail({ endpoint, call, seconds, onChanged }: { endpoint: strin
           navigate(`tasks/${request.task_id}/sync`, { request_id: next.request_id });
         }, "原目标重试已受理")}>按原目标重试</Button>
       </div>}
-      {request.state === "succeeded" && request.source === "manual" && (
-        <div className="space-y-2 rounded-lg border border-line p-3">
-          <p className="text-sm">扫描已完成。请确认媒体库已发现影片，再用客户端试播。</p>
-          <div className="flex flex-wrap gap-2">
-            <ButtonLink size="sm" href={href(`tasks/${request.task_id}/media`)}>查看绑定与刷新</ButtonLink>
-            <ButtonLink size="sm" variant="secondary" href={href("settings/diagnostics", { task_id: request.task_id })}>播放自检</ButtonLink>
-          </div>
-        </div>
-      )}
+      {request.state === "succeeded" && request.task_id === task.id && <OutputLinks task={task} />}
       {query.data?.run ? <RunDetail run={query.data.run} pollSeconds={0} onUpdate={ignoreUpdate} /> : <p className="text-xs text-muted">{terminal(request) ? "本请求未启动扫描。" : "尚未分配运行，等待期间可以取消请求。"}</p>}
     </>}
+  </div>;
+}
+
+function OutputLinks({ task }: { task: Task }) {
+  const servers = task.summary?.bound_servers;
+  return <div className="space-y-2 rounded-lg border border-line p-3">
+    <p className="text-sm wrap-anywhere">本输出 · {task.local_root} · {!servers ? "请核对媒体服务器绑定" :
+      !servers.length ? "仅生成 STRM，无需配置媒体服务器" : "请按实例核对收录，再用客户端试播"}</p>
+    <div className="flex flex-wrap gap-2">
+      <ButtonLink size="sm" href={href("activity/files", { task_id:task.id })}>查看本输出的媒体文件</ButtonLink>
+      <ButtonLink size="sm" variant="secondary" href={href(`tasks/${task.id}/media`)}>查看绑定与刷新</ButtonLink>
+      {servers?.map(s => s.enabled
+        ? <ButtonLink key={s.id} size="sm" variant="secondary" href={href("settings/diagnostics", { task_id:task.id, media_server_id:s.id })}>{s.name} · 播放自检</ButtonLink>
+        : <span className="text-xs text-warn" key={s.id}>{s.name} 已停用</span>)}
+    </div>
+    {!!servers?.length && <p className="text-xs text-muted">自检默认使用该输出的样本。核对指定影片时，从媒体文件详情选择「自检这部影片」。</p>}
   </div>;
 }
 
@@ -136,8 +145,8 @@ function NextStep({ request, organizerExecution }: { request: LibraryRequest; or
   return <div className="space-y-2 text-xs text-muted">
     {request.cancel_requested && !terminal(request) && <p>等待执行器释放后结算，结算前不能创建重试。</p>}
     {request.state === "needs_review" && <p>不会自动更换目标或重试。先查看运行和目标事实，取消本请求并等待结算，再选择允许的后续操作。</p>}
-    {request.source === "event_batch" && <p>事件批次保留原成员代次。取消结算后到<a className="text-brand underline" href={`#/tasks/${task}/sync`}>事件队列</a>核对具体提示并显式重试。</p>}
-    {request.source === "organizer" && <p>整理交接不能克隆为普通重试。到<a className="text-brand underline" href={`#/storage/organizer${organizerExecution ? `?execution_id=${organizerExecution}` : ""}`}>整理归档</a>核对归档和占用；交接失败不回滚已完成的整理。</p>}
+    {request.state !== "succeeded" && request.source === "event_batch" && <p>事件批次保留原成员代次。取消结算后到<a className="text-brand underline" href={`#/tasks/${task}/sync`}>事件队列</a>核对具体提示并显式重试。</p>}
+    {request.source === "organizer" && <p>{request.state === "succeeded" ? "查看" : "整理交接不能克隆为普通重试。到"}<a className="text-brand underline" href={`#/storage/organizer${organizerExecution ? `?execution_id=${organizerExecution}` : ""}`}>整理归档</a>{request.state !== "succeeded" && "核对归档和占用。交接失败不回滚已完成的整理。"}</p>}
     {["rate_limited", "cloud_unavailable"].includes(request.issue || "") &&
       <p>先在<a href="#/storage/sources">网盘账号</a>核对授权和冷却状态。等待中的请求会自动重试。</p>}
     {request.issue === "execution_failed" && <p>检查下方运行错误和失败目录，确认原目标仍有效后再决定是否重试。</p>}
