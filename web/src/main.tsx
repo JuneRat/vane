@@ -324,6 +324,7 @@ function Console({
     <ConsoleContext.Provider value={context}>
       <ConfirmDialog />
       <CommandPalette
+        call={call}
         open={cmdOpen}
         onClose={() => setCmdOpen(false)}
         onTheme={setTheme}

@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Stethoscope,
 } from "lucide-react";
+import type { Call, ManagedFilePage } from "../../api";
 import { navigate } from "../../lib/router";
 
 export type CommandItem = {
@@ -33,17 +34,36 @@ export function CommandPalette({
   open,
   onClose,
   onTheme,
+  call,
   extra = [],
 }: {
   open: boolean;
   onClose: () => void;
   onTheme: (t: "light" | "dark" | "system") => void;
+  call: Call;
   extra?: CommandItem[];
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+
+  const [matches, setMatches] = useState<{term: string; page?: ManagedFilePage}>();
+  const term = open ? query.trim() : "";
+  useEffect(() => {
+    if (!term) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      const params = new URLSearchParams({category: "VIDEO", status: "ACTIVE", limit: "8", q: term});
+      try {
+        const page = await call<ManagedFilePage>(`/api/v1/media-files?${params}`, "GET", undefined, controller.signal);
+        if (!controller.signal.aborted) setMatches({term, page});
+      } catch {
+        if (!controller.signal.aborted) setMatches({term});
+      }
+    }, 250);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [call, term]);
 
   const items = useMemo<CommandItem[]>(() => {
     const go = (path: string, params?: Record<string, string>) => () => {
@@ -75,7 +95,7 @@ export function CommandPalette({
     ];
     const q = query.trim().toLowerCase();
     if (!q) return base;
-    return base
+    const commands = base
       .filter((item) =>
         `${item.label} ${item.hint || ""} ${item.keywords || ""} ${item.group}`
           .toLowerCase()
@@ -86,13 +106,26 @@ export function CommandPalette({
         const bLabel = b.label.toLowerCase().includes(q) ? 0 : 1;
         return aLabel - bLabel;
       });
-  }, [extra, onClose, onTheme, query]);
+    if (matches?.term === term) {
+      for (const file of matches.page?.items ?? []) {
+        const task = extra.find(item => item.id === `task-${file.task_id}`);
+        commands.push({
+          id: `film-${file.id}`, group: "已入库影片", icon: PlayCircle,
+          label: file.remote_rel_path.split("/").pop() || file.remote_rel_path,
+          hint: [task?.label, file.local_rel_path || file.remote_rel_path].filter(Boolean).join(" · "),
+          run: () => { onClose(); navigate("activity/files", {file: file.id, task_id: file.task_id}); },
+        });
+      }
+    }
+    return commands;
+  }, [extra, onClose, onTheme, query, matches, term]);
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
     if (open) {
       setQuery("");
+      setMatches(undefined);
       setActive(0);
       if (!dialog.open) dialog.showModal();
       setTimeout(() => inputRef.current?.focus(), 0);
@@ -124,10 +157,12 @@ export function CommandPalette({
           type="search"
           value={query}
           onChange={(e) => {
+            setMatches(undefined);
             setQuery(e.target.value);
             setActive(0);
           }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
               setActive((i) => (items.length ? (i + 1) % items.length : 0));
@@ -139,7 +174,7 @@ export function CommandPalette({
               items[bounded].run();
             }
           }}
-          placeholder="搜索页面、操作、任务或外观…"
+          placeholder="搜索影片、同步目录、账号或功能…"
           className="w-full bg-transparent text-sm text-ink placeholder:text-muted outline-none"
         />
         <kbd className="rounded border border-line bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-muted">
@@ -149,7 +184,7 @@ export function CommandPalette({
       <div className="max-h-[55vh] overflow-y-auto p-2">
         {items.length === 0 ? (
           <p className="px-3 py-8 text-center text-xs text-muted">
-            没有匹配的页面或操作
+            {term && matches?.term !== term ? "正在查找已入库影片…" : term && !matches?.page ? "本地影片查询失败，请重试" : "没有匹配的影片、账号、目录或操作"}
           </p>
         ) : (
           items.map((item, idx) => {

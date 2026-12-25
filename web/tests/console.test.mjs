@@ -533,7 +533,7 @@ test("Daily navigation, account tabs, current routes and Cmd+K palette work clea
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog", { name: "快捷命令面板" });
   await palette.waitFor();
-  await palette.getByPlaceholder("搜索页面、操作、任务或外观…").fill("部署自检");
+  await palette.getByPlaceholder("搜索影片、同步目录、账号或功能…").fill("部署自检");
   await page.keyboard.press("Enter");
   await page.getByRole("heading", { name: "部署与播放自检" }).waitFor();
 });
@@ -5658,3 +5658,30 @@ for (const combined of [true,false]) {
     assert.equal(checks.length,1);
   });
 }
+
+test("command palette debounces local film search and opens the selected output", async t => {
+  const searches = [], remote = [];
+  const file=managedFile("f1",{remote_rel_path:"Movies/测试影片.mkv"});
+  const page=await consolePage(t,{extra:{"/api/v1/media-files/f1":{file,task:{id:"a",name:"电影",remote_root_path:"/Movies",local_root:"/out"},local:{state:"MISSING"}}},
+    handle(req){
+      const url=new URL(req.url());
+      if (/directories|drive-browser|remote-files/.test(url.pathname)) remote.push(url.pathname);
+      if(url.pathname==="/api/v1/media-files" && url.searchParams.has("q")){
+        searches.push(Object.fromEntries(url.searchParams));
+        return {json:{items:[{...file,id:"f2",task_id:"b",local_rel_path:"alternate.strm"},file],next:null}};
+      }
+    }});
+  await page.keyboard.press("Control+k");
+  const palette=page.getByRole("dialog",{name:"快捷命令面板"});
+  const input=palette.getByRole("searchbox");
+  await input.fill("测试");
+  await input.fill("测试影片");
+  const hits = palette.getByRole("button",{name:/测试影片/});
+  await hits.nth(1).waitFor();
+  assert.equal(await hits.count(), 2);
+  await hits.filter({hasText:"f1.strm"}).click();
+  await page.waitForURL(/activity\/files\?file=f1&task_id=a/);
+  await page.getByRole("dialog",{name:"文件详情与进度"}).getByRole("heading",{name:"测试影片.mkv"}).waitFor();
+  assert.deepEqual(searches,[{category:"VIDEO",status:"ACTIVE",limit:"8",q:"测试影片"}]);
+  assert.deepEqual(remote,[]);
+});
