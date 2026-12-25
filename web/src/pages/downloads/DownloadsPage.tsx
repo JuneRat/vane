@@ -32,7 +32,7 @@ async function copyText(text: string, label: string) {
 }
 
 export function DownloadsPage() {
-  const { call, seconds } = useConsole();
+  const { call, seconds, overview } = useConsole();
   const route = useRoute();
   const resolved = resolveRoute(route);
   const [apiDrawer, setApiDrawer] = useState(false);
@@ -185,6 +185,8 @@ export function DownloadsPage() {
             key={`tasks:${selected.id}:${selected.status}`}
             account={selected}
             syncTasks={syncTasks}
+            quickAdd={route.query.get("add") === "1" && !!overview && !overview.recovery?.held}
+            closeQuickAdd={() => navigate("storage/downloads", { account_id: selected.id })}
           />
 
           {apiDrawer && (
@@ -296,7 +298,7 @@ export function DownloadsPage() {
                           onClick={() => setApiDrawer(false)}
                           className="font-semibold underline"
                         >
-                          系统设置 → 安全与密码
+                          设置 → 安全与密码
                         </a>{" "}
                         签发具有「云下载」权限的专用 API 密钥，再将 <code>&lt;VANE_API_KEY&gt;</code> 替换为该密钥。切勿公开分享含密钥的脚本。
                       </>
@@ -308,7 +310,7 @@ export function DownloadsPage() {
                           onClick={() => setApiDrawer(false)}
                           className="font-semibold underline"
                         >
-                          系统设置 → 安全与密码
+                          设置 → 安全与密码
                         </a>{" "}
                         签发仅限云下载权限的专用 API 密钥。油猴中使用 <code>GM_xmlhttpRequest</code> 可直接跨站投递，切勿公开分享含令牌的脚本。
                       </>

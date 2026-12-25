@@ -10,6 +10,7 @@ import { resolveRoute } from "../lib/navigation";
 import { ManagedFiles } from "./ManagedFilesPage";
 import { RunHistory } from "../components/domain/RunDetailPanel";
 import { Approvals } from "./ApprovalsPage";
+import { MediaPage } from "./media/MediaPage";
 import { LogsPage } from "./LogsPage";
 import type { Task, Pending } from "../api";
 
@@ -23,22 +24,16 @@ export function ActivityPage() {
   return (
     <div className="space-y-5">
       <SegmentedControl
-        label="文件与记录视图"
+        label="活动记录视图"
         value={sub}
-        onChange={(next) => navigate(`activity/${next}`)}
+        onChange={(next) => navigate(next === "diagnostics" ? "media/diagnostics" : `activity/${next}`)}
         items={[
           [
             "runs",
             "运行记录",
             pos("active_runs") ? <Badge tone="info">{counts!.active_runs}</Badge> : null,
           ],
-          [
-            "files",
-            "托管文件",
-            pos("conflict_files") ? (
-              <Badge tone="danger">{counts!.conflict_files}</Badge>
-            ) : null,
-          ],
+          ["diagnostics", "播放诊断"],
           [
             "approvals",
             "删除审批",
@@ -49,8 +44,8 @@ export function ActivityPage() {
           ["logs", "实时日志"],
         ]}
       />
-      {sub === "files" ? (
-        <FilesPage key={route.key} />
+      {sub === "diagnostics" ? (
+        <MediaPage />
       ) : sub === "approvals" ? (
         <ApprovalsPage />
       ) : sub === "logs" ? (

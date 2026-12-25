@@ -314,7 +314,7 @@ export function ServerEditor({
               </div>
               {v.path_prefix_map.length === 0 && (
                 <p className="text-xs text-muted">
-                  路径一致可留空。在系统设置的 NAS 地址中允许媒体服务器访问内部解析入口。
+                  路径一致可留空。在「设置 → NAS 地址」中允许媒体服务器访问内部解析入口。
                 </p>
               )}
               <div className="flex flex-wrap items-center gap-2">

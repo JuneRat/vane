@@ -9,6 +9,11 @@ import {
   LogOut,
   RefreshCw,
   Menu,
+  Plus,
+  Ellipsis,
+  LayoutDashboard,
+  FolderOpen,
+  DownloadCloud,
   Sun,
   Moon,
   Monitor,
@@ -40,7 +45,7 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { StoragePage } from "./pages/storage/StoragePage";
 import { TasksPage } from "./pages/tasks/TasksPage";
 import { MediaPage } from "./pages/media/MediaPage";
-import { ActivityPage } from "./pages/AuditPages";
+import { ActivityPage, FilesPage } from "./pages/AuditPages";
 import { SettingsPage } from "./pages/SettingsPage";
 import { driverOf } from "./lib/drivers";
 import { date } from "./lib/format";
@@ -202,7 +207,7 @@ function Console({
       const value = c.organizer_needs_review;
       return { value, label: `整理写入待核验 ${value}`, tone: "warn" };
     }
-    if (section === "storage") {
+    if (section === "settings") {
       const notices = [
         ["accounts_reauth_required", "需重新授权"],
         ["accounts_expiring_soon", "授权即将到期"],
@@ -227,15 +232,11 @@ function Console({
           tone: "warn",
         };
     }
-    if (section === "activity") {
-      const total =
-        Number(c.pending_deletes || 0) + Number(c.conflict_files || 0);
-      if (total > 0)
-        return {
-          value: String(total),
-          label: `待审批 ${c.pending_deletes || 0} · 冲突 ${c.conflict_files || 0}`,
-          tone: positive("conflict_files") ? "danger" : "warn",
-        };
+    if (section === "activity/files" && positive("conflict_files")) {
+      return { value: c.conflict_files, label: `文件冲突 ${c.conflict_files}`, tone: "danger" };
+    }
+    if (section === "activity" && positive("pending_deletes")) {
+      return { value: c.pending_deletes, label: `待审批 ${c.pending_deletes}`, tone: "warn" };
     }
   };
 
@@ -301,6 +302,14 @@ function Console({
     [call, session, updateSession, controller, seconds, idlePaused, query.data, query.reload],
   );
 
+  const downloadBlocked = query.data?.recovery?.held;
+  const addDownload = () => {
+    const account = destination?.id === "storage/downloads"
+      ? route.query.get("account_id") || resolved.itemId : "";
+    navigate("storage/downloads", {account_id: account || "", add: "1"});
+    setDrawer(false);
+  };
+
   const cyclePolling = () => {
     setPoll(pollSteps[(pollSteps.indexOf(poll) + 1) % pollSteps.length]);
   };
@@ -362,6 +371,9 @@ function Console({
             </kbd>
           </button>
 
+          <div className="mb-4 hidden md:grid"><Button disabled={downloadBlocked} title={downloadBlocked ? "维护或恢复保护中，暂不可添加下载" : undefined} onClick={addDownload}>
+            <Plus size={16} />添加下载
+          </Button></div>
           <nav aria-label="主导航" className="flex-1 space-y-5">
             {navGroups.map((group) => (
               <div key={group.group}>
@@ -546,7 +558,7 @@ function Console({
             </div>
           </header>
 
-          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 pt-5 pb-20 md:px-6 lg:px-8 lg:pt-6">
+          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 pt-5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-20 md:px-6 lg:px-8 lg:pt-6">
             {query.error && (
               <p
                 className="mb-4 rounded-xl border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn wrap-anywhere"
@@ -565,14 +577,18 @@ function Console({
                   : `${resolved.nav}:${resolved.sub}:${resolved.itemId || ""}`
               }
             >
-              {resolved.nav === "tasks" ? (
+              {destination?.id === "settings" && resolved.nav !== "settings" &&
+                <button className="mb-3 cursor-pointer text-sm font-medium text-accent" onClick={() => navigate("settings")}>‹ 全部设置</button>}
+              {destination?.id === "activity" ? (
+                <ActivityPage />
+              ) : resolved.nav === "tasks" ? (
                 <TasksPage />
               ) : resolved.nav === "storage" ? (
                 <StoragePage />
               ) : resolved.nav === "media" ? (
                 <MediaPage />
               ) : resolved.nav === "activity" ? (
-                <ActivityPage />
+                <FilesPage key={route.key} />
               ) : resolved.nav === "settings" ? (
                 <SettingsPage />
               ) : (
@@ -580,6 +596,26 @@ function Console({
               )}
             </div>
           </main>
+          {!drawer && <nav aria-label="底部导航" className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
+            {([
+              ["overview", "首页", LayoutDashboard],
+              ["storage/files", "网盘", FolderOpen],
+              ["add", "添加下载", Plus],
+              ["storage/downloads", "下载", DownloadCloud],
+              ["more", "更多", Ellipsis],
+            ] as const).map(([id, label, Icon]) => {
+              const active = id === destination?.id;
+              return <button key={id} type="button" aria-label={label}
+                aria-current={active ? "page" : undefined}
+                disabled={id === "add" && downloadBlocked}
+                aria-controls={id === "more" ? "console-navigation" : undefined}
+                onClick={() => id === "more" ? setDrawer(true) : id === "add" ? addDownload() : navigate(id)}
+                className={`flex h-16 min-w-0 flex-col items-center justify-center gap-1 text-xs font-medium disabled:opacity-50 ${active ? "text-accent" : "text-secondary"}`}>
+                {id === "add" ? <span className="rounded-full bg-primary-bg p-2.5 text-primary-fg"><Icon size={22}/></span>
+                  : <><Icon size={20}/>{label}</>}
+              </button>;
+            })}
+          </nav>}
         </div>
       </div>
     </ConsoleContext.Provider>

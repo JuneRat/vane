@@ -500,10 +500,10 @@ test("Daily navigation, account tabs, current routes and Cmd+K palette work clea
   const page = await consolePage(t);
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
   assert.deepEqual(navButtons.map(s => s.replace(/[0-9!]+$/, "")), [
-    "首页", "同步目录", "网盘管理", "云下载", "整理归档", "连接管理", "播放与诊断", "文件与记录", "系统设置",
+    "首页", "网盘", "云下载", "媒体文件", "整理", "同步目录", "活动记录", "设置",
   ]);
   const nav = page.getByRole("navigation", { name: "主导航" });
-  for (const [name, heading] of [["整理归档", "整理归档规则"], ["云下载", "下载账号"]]) {
+  for (const [name, heading] of [["整理", "整理归档规则"], ["云下载", "下载账号"]]) {
     const button = nav.getByRole("button", { name, exact: true });
     await button.click();
     await page.getByRole("heading", { name: heading }).waitFor();
@@ -613,9 +613,14 @@ test("mobile task form keeps binding changes when leaving is cancelled", async (
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
   await page.screenshot({ path: new URL("../../target/web-console-review/create-390.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
   await toggle.click();
-  await page.getByRole("button", { name: "返回同步目录列表" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
-  assert.equal(await toggle.isChecked(), true);
+  for (const button of [
+    page.getByRole("navigation", { name: "底部导航" }).getByRole("button",{name:"添加下载"}),
+    page.getByRole("button", { name: "返回同步目录列表" }),
+  ]) {
+    await button.click();
+    await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+    assert.equal(await toggle.isChecked(), true);
+  }
 });
 
 test("disabled sole server is not preselected for new tasks", async (t) => {
@@ -2444,6 +2449,77 @@ test("first scan links to the active run and root selection never starts a scan"
   assert.deepEqual(writes, []);
 });
 
+test("mobile bottom navigation opens the existing download form, never submits, and keeps scoped links", async t => {
+  const writes = [];
+  const page = await consolePage(t, {viewport:{width:360,height:780},hasTouch:true,handle(req){
+    if (req.method() !== "GET" && req.url().includes("/offline-tasks")) writes.push(req.method());
+  }});
+  const bottom = page.getByRole("navigation", {name:"底部导航"});
+  const tap = name => bottom.getByRole("button",{name,exact:true}).tap();
+  assert.equal(await bottom.getByRole("button").count(),5);
+  await tap("网盘");
+  await page.waitForURL("**/#/storage/files");
+  await tap("添加下载");
+  const dialog=page.getByRole("dialog",{name:"添加云下载任务"});
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({state:"hidden"});
+  await page.waitForURL("**/#/storage/downloads?account_id=acct");
+  await tap("添加下载");
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({state:"hidden"});
+  await tap("首页");
+  await page.waitForURL("**/#/overview");
+  await tap("下载");
+  await page.waitForURL("**/#/storage/downloads");
+  await tap("更多");
+  const nav = page.getByRole("navigation",{name:"主导航"});
+  await nav.getByRole("button",{name:/媒体文件/}).tap();
+  await page.waitForURL("**/#/activity/files");
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  assert.deepEqual(writes,[]);
+});
+
+test("recovery protection blocks download shortcuts and organizer write access", async t => {
+  const page = await consolePage(t,{extra:{
+    "/api/v1/overview":{recovery:{held:true,mode:"recovery"}},
+    "/api/v1/organizer/rules":{rules:[],web_enabled:false,write_enabled:false,write_revision:null},
+  }});
+  await go(page,"storage/downloads?add=1");
+  await page.getByText("维护或恢复保护中，暂不可添加下载。").waitFor();
+  assert.equal(await page.getByRole("dialog",{name:"添加云下载任务"}).count(),0);
+  assert.equal(await page.getByRole("button",{name:"添加下载",exact:true}).isDisabled(),true);
+  await page.setViewportSize({width:360,height:780});
+  assert.equal(await page.getByRole("button",{name:"添加下载",exact:true}).isDisabled(),true);
+  await go(page,"settings/security");
+  await page.getByText("维护或恢复保护中，暂不可更改整理写入权限。").waitFor();
+  assert.equal(await page.getByRole("button",{name:"开启全局整理写入"}).isDisabled(),true);
+});
+
+test("primary navigation keeps legacy areas and detail links under their new owners", async t => {
+  const page = await consolePage(t);
+  const nav=page.getByRole("navigation",{name:"主导航"});
+  for (const [path,title] of [
+    ["activity/files?task_id=a&file=existing","媒体文件"],["storage/sources/acct?tab=auth","设置"],
+    ["media/servers/srv-1","设置"],["media/rules","设置"],["media/diagnostics?task_id=a&server_id=srv-1","活动记录"],
+    ["activity/approvals?task_id=a","活动记录"],["tasks/a/files","同步目录"],["storage/downloads/acct","云下载"],
+  ]) {
+    await go(page,path);
+    await page.getByRole("heading",{level:1,name:title,exact:true}).waitFor();
+    assert.equal(new URL(page.url()).hash,"#/"+path);
+    assert.equal(await nav.locator('[aria-current="page"] span.truncate').innerText(),title);
+  }
+  await go(page,"settings");
+  const settings=page.getByRole("navigation",{name:"系统设置导航"});
+  await settings.getByRole("button",{name:"网盘账号"}).click();
+  await page.waitForURL("**/#/storage/sources");
+  await page.getByText("‹ 全部设置").click();
+  await settings.getByRole("button",{name:"AI 服务"}).click();
+  await page.getByRole("button",{name:"AI 接口设置"}).click();
+  await page.getByRole("dialog",{name:"AI 命名接口"}).waitFor();
+});
+
 test("mobile header keeps navigation, commands and refresh on a single row", async (t) => {
   const page = await consolePage(t, { viewport: { width: 390, height: 844 } });
   const header = page.locator("header").first();
@@ -2803,7 +2879,7 @@ test("keyboard navigation preserves focus across connection pages and narrow tab
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false);
   }
   await go(page,"activity/runs");
-  const views = page.getByRole("tablist",{name:"文件与记录视图"});
+  const views = page.getByRole("tablist",{name:"活动记录视图"});
   await views.getByRole("tab",{name:"运行记录"}).press("End");
   await views.getByRole("tab",{name:"实时日志",selected:true}).waitFor({timeout:3000});
   await page.waitForFunction(() => document.activeElement?.textContent === "实时日志",null,{timeout:3000});
@@ -2854,6 +2930,8 @@ test("organizer write permission toggles directly in Web UI with confirmation", 
     }
   }});
   await go(page,"storage/organizer");
+  await page.getByRole("link",{name:"管理整理写入权限"}).click();
+  await page.waitForURL("**/#/settings/security");
   const panel=page.getByLabel("整理写入权限");
   const enable=panel.getByRole("button",{name:"开启全局整理写入"});
   await panel.getByText("仅预演",{exact:true}).waitFor();
@@ -3414,14 +3492,14 @@ test("organizer attention links to the exact unresolved execution", async t => {
 test("playback tabs preserve scope across legacy links, settings starts at NAS", async t => {
   const page = await consolePage(t);
   await go(page, "settings/diagnostics?task_id=a&media_server_id=srv-1&sample_id=f1");
-  await page.getByRole("heading",{level:1,name:"播放与诊断"}).waitFor();
+  await page.getByRole("heading",{level:1,name:"设置"}).waitFor();
   const nav = page.getByRole("navigation",{name:"主导航"});
-  assert.equal(await nav.locator('[aria-current="page"]').innerText(),"播放与诊断");
+  assert.equal(await nav.locator('[aria-current="page"]').innerText(),"设置");
   await page.getByRole("tab",{name:"播放监控"}).click();
   await page.waitForURL("**/#/media/diagnostics?task_id=a&server_id=srv-1");
   await page.getByRole("tab",{name:"链路自检"}).click();
   await page.waitForURL("**/#/settings/diagnostics?task_id=a&media_server_id=srv-1");
-  await nav.getByText("系统设置").click();
+  await nav.getByText("设置",{exact:true}).click();
   await page.getByLabel("NAS IP").waitFor();
   await page.getByRole("button",{name:"通知告警",exact:true}).click();
   await page.waitForURL("**/#/settings/notifications");

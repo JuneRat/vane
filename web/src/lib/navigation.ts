@@ -1,9 +1,8 @@
 import {
   Activity,
-  PlayCircle,
+  Film,
   Inbox,
   DownloadCloud,
-  Cloud,
   FolderSync,
   FolderOpen,
   LayoutDashboard,
@@ -31,37 +30,47 @@ export const navGroups = [
     group: "日常使用",
     items: [
       { id: "overview", label: "首页", icon: LayoutDashboard },
-      { id: "tasks", label: "同步目录", icon: FolderSync },
-      { id: "storage/files", label: "网盘管理", icon: FolderOpen },
+      { id: "storage/files", label: "网盘", icon: FolderOpen },
       { id: "storage/downloads", label: "云下载", icon: DownloadCloud },
-      { id: "storage/organizer", label: "整理归档", icon: Inbox },
+      { id: "activity/files", label: "媒体文件", icon: Film },
     ],
   },
   {
-    group: "连接与播放",
+    group: "自动化与管理",
     items: [
-      { id: "storage", label: "连接管理", icon: Cloud },
-      { id: "media/diagnostics", label: "播放与诊断", icon: PlayCircle },
+      { id: "storage/organizer", label: "整理", icon: Inbox },
+      { id: "tasks", label: "同步目录", icon: FolderSync },
     ],
   },
   {
     group: "记录与设置",
     items: [
-      { id: "activity", label: "文件与记录", icon: Activity },
-      { id: "settings", label: "系统设置", icon: Settings },
+      { id: "activity", label: "活动记录", icon: Activity },
+      { id: "settings", label: "设置", icon: Settings },
     ],
   },
 ] as const;
 
-export type Destination = (typeof navGroups)[number]["items"][number]["id"];
+const destinations = navGroups.flatMap(group => [...group.items]);
+export type Destination = (typeof destinations)[number]["id"];
 
-export function currentDestination(route: ResolvedRoute) {
-  const id = route.nav === "storage" && ["organizer", "downloads", "files"].includes(route.sub)
-    ? `storage/${route.sub}`
-    : route.nav === "media"
-      ? route.sub === "servers" ? "storage" : "media/diagnostics"
-      : route.nav;
-  return navGroups.flatMap(group => [...group.items]).find(item => item.id === id);
+// Keep URL parsing separate from menu ownership so existing bookmarks retain their scope.
+export function currentDestination({nav, sub}: ResolvedRoute) {
+  let id: Destination;
+  switch (nav) {
+    case "storage":
+      id = sub === "files" || sub === "downloads" || sub === "organizer" ? `storage/${sub}` : "settings";
+      break;
+    case "media":
+      id = sub === "diagnostics" ? "activity" : "settings";
+      break;
+    case "activity":
+      id = sub === "files" ? "activity/files" : "activity";
+      break;
+    default:
+      id = nav;
+  }
+  return destinations.find(item => item.id === id);
 }
 
 /** Resolves the current workspace routes. */
@@ -128,6 +137,7 @@ export function resolveRoute(route: {
       if (route.id === "diagnostics") return { nav: "media", sub: "check" };
       const valid = [
         "nas",
+        "ai",
         "security",
         "notifications",
         "retention",

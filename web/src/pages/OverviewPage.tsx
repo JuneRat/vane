@@ -157,7 +157,7 @@ export function OverviewPage() {
           )}
           <div className="flex flex-wrap gap-2">
             <ButtonLink variant="ghost" size="sm" href={href("storage/downloads")}><CloudDownload size={14} />云下载</ButtonLink>
-            <ButtonLink variant="secondary" size="sm" href={href("storage/organizer")}><Inbox size={14} />整理归档</ButtonLink>
+            <ButtonLink variant="secondary" size="sm" href={href("storage/organizer")}><Inbox size={14} />整理</ButtonLink>
             <ButtonLink variant="primary" size="sm" href={href("tasks/new")}><Plus size={14} />新建同步目录</ButtonLink>
           </div>
         </div>
@@ -215,7 +215,7 @@ function RecentVideos() {
   const latest = failures.error ? undefined : failures.data?.items[0];
   return <Card title="最近入库" flush
     description="按首次登记时间显示最近 6 条视频。打开影片可检查 STRM、刷新和播放。"
-    actions={<ButtonLink variant="ghost" size="sm" href={href("activity/files")}>全部托管文件</ButtonLink>}>
+    actions={<ButtonLink variant="ghost" size="sm" href={href("activity/files")}>全部媒体文件</ButtonLink>}>
     <div className="divide-y divide-line">
       <a className="flex flex-wrap justify-between gap-2 px-5 py-3 text-xs hover:bg-subtle" href={href("media/diagnostics", {minutes:"60"})}>
         <span className={count ? "text-warn" : "text-muted"}>{failures.error ? "播放失败记录读取失败" : count === undefined ? "正在读取播放记录…" : count ? "近 1 小时缓存中有 " + count + " 次播放请求失败" : "近 1 小时缓存中暂无失败请求"}</span>

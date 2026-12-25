@@ -1,3 +1,6 @@
+import { OrganizerAiSettings } from "./storage/OrganizerAiSettings";
+import type { OrganizerRules } from "./storage/organizer";
+import { confirmAction } from "../components/ui/ConfirmDialog";
 import { ApiKeysSection } from "./settings/ApiKeysSection";
 import { NasMaintenance } from "./settings/NasMaintenance";
 import { NasSettings } from "./settings/NasSettings";
@@ -8,7 +11,7 @@ import { useState } from "react";
 import { client, type Task, type LibraryRequest } from "../api";
 import { useConsole, usePageAction } from "../lib/console";
 import { usePollingQuery } from "../hooks/usePollingQuery";
-import { duration } from "../lib/format";
+import { duration, formatError } from "../lib/format";
 import { navigate, useRoute } from "../lib/router";
 import { resolveRoute } from "../lib/navigation";
 import { Card } from "../components/ui/Card";
@@ -20,6 +23,7 @@ import {
   RetentionSection,
 } from "./settings/PolicySettings";
 import {
+  Cloud, Server, PlayCircle, Stethoscope, Sparkles,
   Bell,
   Network,
   BookOpen,
@@ -32,15 +36,20 @@ import {
 export type { Open115Settings } from "../components/domain/Open115AppIdInline";
 
 const navItems = [
+  { id: "storage/sources", label: "网盘账号", icon: Cloud },
+  { id: "media/servers", label: "媒体服务器", icon: Server },
   { id: "nas", label: "NAS 地址", icon: Network },
+  { id: "media/rules", label: "播放规则", icon: PlayCircle },
+  { id: "settings/diagnostics", label: "链路自检", icon: Stethoscope },
+  { id: "ai", label: "AI 服务", icon: Sparkles },
   { id: "security", label: "安全与密码", icon: ShieldCheck },
   { id: "notifications", label: "通知告警", icon: Bell },
-  { id: "retention", label: "历史保留", icon: Clock },
+  { id: "webhook", label: "API 与集成", icon: Webhook },
 ] as const;
 
 const tools = [
+  { id: "retention", label: "历史保留", icon: Clock },
   { id: "resources", label: "并发与后台容量", icon: Cpu },
-  { id: "webhook", label: "定点入库联调", icon: Webhook },
   { id: "nodes", label: "服务状态", icon: Cpu },
   { id: "reference", label: "运维与备份参考", icon: BookOpen },
 ] as const;
@@ -62,7 +71,7 @@ export function SettingsPage() {
         key={item.id}
         type="button"
         aria-current={active ? "page" : undefined}
-        onClick={() => navigate(`settings/${item.id}`)}
+        onClick={() => navigate(item.id.includes("/") ? item.id : `settings/${item.id}`)}
         className={`inline-flex min-h-10 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-2 text-left text-sm font-medium transition-colors ${
           active
             ? "bg-accent-soft font-semibold text-accent"
@@ -95,9 +104,12 @@ export function SettingsPage() {
       <div className="min-w-0 space-y-5">
         {tab === "nas" ? (
           <NasSettings />
+        ) : tab === "ai" ? (
+          <AiServices />
         ) : tab === "security" ? (
           <div className="space-y-5">
             <PasswordSection />
+            <OrganizerWriteAccess />
             <ApiKeysSection />
           </div>
         ) : tab === "notifications" ? (
@@ -145,6 +157,52 @@ export function SettingsPage() {
   );
 }
 
+function AiServices() {
+  const { call } = useConsole();
+  const [open, setOpen] = useState(false);
+  return <Card title="AI 服务" description="配置整理策略可选用的命名接口。">
+    <Button onClick={() => setOpen(true)}>AI 接口设置</Button>
+    {open && <OrganizerAiSettings call={call} onClose={() => setOpen(false)} />}
+  </Card>;
+}
+
+function OrganizerWriteAccess() {
+  const { call, overview } = useConsole();
+  const rules = usePollingQuery<OrganizerRules>(call, "/api/v1/organizer/rules");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const current = rules.data;
+  const held = overview?.recovery?.held;
+  const blocked = !overview || held || rules.loading || !!rules.error || typeof current?.web_enabled !== "boolean";
+  async function toggle() {
+    if (!current || busy || blocked) return;
+    if (!current.web_enabled && !await confirmAction("开启全局整理写入？自动归档需逐个收件箱核对存量后再启用。")) return;
+    setBusy(true);
+    setError("");
+    try {
+      await call("/api/v1/organizer/write", "PUT", { enabled: !current.web_enabled, revision: current.write_revision });
+    } catch (e) {
+      setError(formatError(e));
+    } finally {
+      await rules.reload();
+      setBusy(false);
+    }
+  }
+  return <Card title="整理写入权限">
+    <section aria-label="整理写入权限" className="space-y-3 text-sm">
+      {current && <>
+        <p><strong>{current.write_enabled ? "允许整理写入" : "仅预演"}</strong> · <span>全局写入 · {current.web_enabled ? "已开启" : "已关闭"}</span></p>
+        <p>整理可能改名、移动文件或执行所选清理操作。重新开放写入后，自动归档需逐个收件箱核对存量。</p>
+        <Button variant="secondary" loading={busy} disabled={blocked} onClick={() => void toggle()}>
+          {current.web_enabled ? "关闭全局整理写入" : "开启全局整理写入"}
+        </Button>
+        {held && <p className="text-warn">维护或恢复保护中，暂不可更改整理写入权限。</p>}
+      </>}
+      {(error || rules.error) && <p role="alert" className="text-danger">{error || rules.error}</p>}
+    </section>
+  </Card>;
+}
+
 function WebhookTab({
   tasks,
   reload,
@@ -159,6 +217,9 @@ function WebhookTab({
 
   return (
     <div className="space-y-5">
+      <p className="text-sm text-secondary">在此管理定点入库 Webhook。其他接口的 API 密钥可在
+        <a className="text-accent underline" href="#/settings/security">安全与密码</a> 中管理。
+      </p>
       {activeTasks.length > 0 && current && (
         <div className="space-y-3">
           {activeTasks.length > 1 && (
@@ -290,7 +351,7 @@ function Reference() {
       <>
         在{" "}
         <a href="#/media/rules" className="text-accent hover:underline">
-          播放与诊断 → 播放规则
+          设置 → 播放规则
         </a>{" "}
         配置并实时草稿试跑
       </>,

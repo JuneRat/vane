@@ -32,7 +32,7 @@ export function ToastViewport() {
     };
   }, []);
   return (
-    <div className="pointer-events-none fixed right-4 bottom-4 z-100 flex w-[min(400px,calc(100vw-32px))] flex-col gap-2 md:right-6 md:bottom-6">
+    <div className="pointer-events-none fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-100 flex w-[min(400px,calc(100vw-32px))] flex-col gap-2 md:right-6 md:bottom-6">
       {items.map((m) => (
         <div
           className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-surface px-3.5 py-3 text-[13px] shadow-float ${

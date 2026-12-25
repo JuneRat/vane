@@ -115,7 +115,8 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         {plan && <Button size="sm" variant="secondary" disabled={!!busy} onClick={async () => {
           if (await confirmDiscard()) { setPlan(null); setError(""); }
         }}>返回网盘选择</Button>}
-        <a className="text-accent" href="#/storage/organizer">管理策略与整理写入权限</a>
+        <a className="text-accent" href="#/storage/organizer">管理策略</a>
+        <a className="text-accent" href="#/settings/security">整理写入权限</a>
         {rules.data && !rules.data.write_enabled && <span>当前仅预演，执行前需开启全局整理写入</span>}
       </div>
       {(error || rules.error || accounts.error) && <p role="alert" className="text-sm text-danger">{error || rules.error || accounts.error}</p>}
@@ -126,19 +127,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
           <strong>{rules.data.write_enabled ? "允许整理写入" : "仅预演"}</strong>
           <span>全局写入 · {rules.data.web_enabled ? "已开启" : "已关闭"}</span>
         </div>
-        {rules.data.write_enabled
-          ? <p>执行前请核对视频、字幕和杂项去向。整理会移动或改名，若选择回收目录会把残留源目录移入回收目录。</p>
-          : <p>当前仅支持试跑规则和预演文件去向。开启全局写入后即可执行整理移动或改名。</p>}
-        {!rules.data.web_enabled && <p className="text-warn">重新开放写入后，自动归档需逐个收件箱核对存量。</p>}
-        <Button size="sm" variant="secondary" disabled={!!busy} onClick={async () => {
-          const current = rules.data;
-          if (!current || (!current.web_enabled && !await confirmAction("开启全局整理写入？自动归档需逐个收件箱核对存量后再启用。"))) return;
-          void work("write", async signal => {
-            await call("/api/v1/organizer/write", "PUT", { enabled: !current.web_enabled, revision: current.write_revision }, signal);
-            setPlan(null);
-            await rules.reload();
-          });
-        }}>{rules.data.web_enabled ? "关闭全局整理写入" : "开启全局整理写入"}</Button>
+        <a className="text-accent" href="#/settings/security">管理整理写入权限</a>
       </section>}
       {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
       {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}

@@ -43,11 +43,15 @@ const lines = (text: string) =>
 export function OfflineTasks({
   account,
   syncTasks = [],
+  quickAdd = false,
+  closeQuickAdd,
 }: {
   account: Account;
   syncTasks?: Task[];
+  quickAdd?: boolean;
+  closeQuickAdd?: () => void;
 }) {
-  const { call, seconds, idlePaused } = useConsole();
+  const { call, seconds, idlePaused, overview } = useConsole();
   const driver = driverOf(account);
   const path = `/api/v1/accounts/${account.id}/offline-tasks`;
   const [auto, setAuto] = useState(true);
@@ -57,6 +61,10 @@ export function OfflineTasks({
   const [submittedPaths, setSubmittedPaths] = useState(new Map<string, string>());
   const [resolving, setResolving] = useState("");
   const [addOpen, setAddOpen] = useState(false);
+  const closeAdd = () => {
+    setAddOpen(false);
+    if (quickAdd) closeQuickAdd?.();
+  };
   const [draft, setDraft] = useState(""),
     [directory, setDirectory] = useState<Directory>({
       id: "0",
@@ -77,6 +85,7 @@ export function OfflineTasks({
   const locked = useRef(false);
 
   const active = account.status === "ACTIVE";
+  const canAdd = active && !overview?.recovery?.held;
   const inboxes = usePollingQuery<import("../storage/organizer").OrganizerRules>(
     call, active ? "/api/v1/organizer/rules" : null, 0, account.id,
   );
@@ -166,7 +175,7 @@ export function OfflineTasks({
     setBusy(false);
   }
   async function add() {
-    if (!urls.length || urls.length > 115 || fingerprint === submitted || !begin())
+    if (!canAdd || !urls.length || urls.length > 115 || fingerprint === submitted || !begin())
       return;
     setSubmitted(fingerprint);
     setBatch(null);
@@ -194,7 +203,7 @@ export function OfflineTasks({
       }
       if (accepted === urls.length) {
         setDraft("");
-        setAddOpen(false);
+        closeAdd();
       }
       setSelected([]);
       await feed.reload(accepted ? 1 : undefined);
@@ -288,7 +297,7 @@ export function OfflineTasks({
           <>
             <Button
               size="sm"
-              disabled={!active}
+              disabled={!canAdd}
               onClick={() => {
                 setAddOpen(true);
                 setError("");
@@ -543,12 +552,13 @@ export function OfflineTasks({
         )}
       </Card>
 
-      {addOpen && (
+      {overview?.recovery?.held && <p className="text-sm text-warn">维护或恢复保护中，暂不可添加下载。</p>}
+      {(addOpen || (quickAdd && active)) && (
         <Modal
           title="添加云下载任务"
           description={`投递到 [${driver.name}] ${account.name} · 每行一条磁力或 ed2k 链接（单次最多 115 条）`}
           size="md"
-          onClose={() => !busy && setAddOpen(false)}
+          onClose={() => !busy && closeAdd()}
         >
           <div className="space-y-4">
             <div className="space-y-2">
@@ -677,14 +687,14 @@ export function OfflineTasks({
                 type="button"
                 variant="secondary"
                 disabled={busy}
-                onClick={() => setAddOpen(false)}
+                onClick={closeAdd}
               >
                 关闭
               </Button>
               <Button
                 type="button"
                 loading={busy}
-                disabled={!urls.length || urls.length > 115 || fingerprint === submitted}
+                disabled={!canAdd || !urls.length || urls.length > 115 || fingerprint === submitted}
                 onClick={() => void add()}
               >
                 提交添加（{urls.length}）
