@@ -8,7 +8,7 @@
 - 新增[输出目录自检](features.md#输出目录自检)与[受管 STRM 地址迁移](features.md#受管-strm-地址迁移)，支持绑定前原子替换自检以及变更 NAS IP/端口后的一键预览与原子批量改写。
 - [入库与整理](features.md)覆盖手动、CLI、周期增量和外部触发（含免脚本生态兼容 Webhook `/api/v1/library/webhook`），支持独立输出与 `/media` 安全新建子目录、收件箱预演、授权归档（`KEEP`、`MOVE_TO_TRASH_DIR` 和手动策略确认后移入 115 回收站、单剧与整库多季 `Season XX` 自动追加、后到独立字幕自动归位）、规则优先与可选 AI 命名，并支持可选日常入库/整理完成通知。最近实机记录中整理写入关闭，AI 未配置。
 - [播放与控制台](features.md#播放与隔离)支持 Emby、Jellyfin、全局内部解析白名单、按方言校验的用户策略、直放 302 与转码回源；Web 控制台已覆盖分域持久化 API 密钥、Webhook 凭据、日常维护暂停/继续与备份恢复确认分离以及在线改密（含宿主机 `vane reset-password`）。
-- 近期代码减负将整理事后法证核验与重型恢复日志子系统精简为日常维护暂停与备份恢复确认两档开关，并修复独立输出自动补偿在连续增量与离线挂载下的漏片边界，全工作区净精简逾 2.3 万行代码；Jellyfin 认证头已统一升级为 `Authorization: MediaBrowser Token="..."` 以适配 Jellyfin 12.x 默认关闭旧认证（已在 Jellyfin 12.4.0 实测通过读库与条目查询）。全部 Rust、Playwright、Python、隔离 PostgreSQL 18 及隔离 Emby 4.9.5.0 / Jellyfin 10.10.7 权限回归通过；网盘使用模拟，[测试实例](validation/README.md#首次配置与播放核对)第三阶段复测中 Emby 取源与低码率回源通过，Jellyfin 12.4 的分段解码通过，默认读取断流、转码 500 仍待查。目标 NAS 与实体客户端仍待验。
+- 近期代码减负将整理事后法证核验与重型恢复日志子系统精简为日常维护暂停与备份恢复确认两档开关，并修复独立输出自动补偿在连续增量与离线挂载下的漏片边界，全工作区净精简逾 2.3 万行代码；Jellyfin 认证头已统一升级为 `Authorization: MediaBrowser Token="..."` 以适配 Jellyfin 12.x 默认关闭旧认证（已在 Jellyfin 12.4.0 实测通过读库与条目查询）。全部 Rust、Playwright、Python、隔离 PostgreSQL 18 及隔离 Emby 4.9.5.0 / Jellyfin 10.10.7 权限回归通过；网盘使用模拟，[测试实例](validation/README.md#首次配置与播放核对)第三阶段复测中 Emby 取源与低码率回源通过，Jellyfin 12.4 单路复测恢复，[同片并发](validation/README.md#播放释放与并发取源)仍可触发 403，副本未解决。目标 NAS 与实体客户端仍待验。
 
 ## 验收缺口与近期工作
 
