@@ -174,3 +174,7 @@ B、C、D 首播协商都有内部媒体探测，首轮卡住前均有从片头�
 ### 停止播放与转码回收
 
 2026-12-25，Emby 4.10.3.0，取消使用 `POST /emby/Videos/ActiveEncodings/Delete`。正常停止后直连和代理约 1.2 秒退出，单独取消均约 0.4 秒退出。只断连接且未上报开始时，直连 17.6 秒、代理 17.3 秒后仍运行，按本次设备与播放标识定向取消成功。早前两个断连样本在服务器记录停止后仍留有进程，核实唯一输出路径后手动终止。 详见[双端验证方法与边界](../validation/README.md#播放释放与并发取源)。
+
+### 第五阶段媒体库只读核对
+
+2026-12-25，`vane-115-lab`，Vane `fe9dfd8`，Emby 4.10.3.0。直连测试实例 `GET /emby/Items?Recursive=true&MediaTypes=Video&Fields=Path,RunTimeTicks&Limit=100`，按完整路径匹配全部 15 个受管 STRM。15 条均返回非零时长。未触发刷新、探测或播放。

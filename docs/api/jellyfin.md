@@ -80,3 +80,7 @@
 ### 停止播放与转码回收
 
 2026-12-25，Jellyfin 12.4.0，取消使用 `DELETE /Videos/ActiveEncodings`。正常停止后直连约 2.3 秒、代理约 2.0 秒退出，单独取消分别约 0.5、0.4 秒。只断连接且未上报开始时分别约 11.0、10.9 秒自动退出，转码状态可短暂滞留。清理并发干扰后，默认参数片头及续播均正常，低码率 MP4 恢复 200。 详见[双端验证方法与边界](../validation/README.md#播放释放与并发取源)。
+
+### 第五阶段媒体库只读核对
+
+2026-12-25，`vane-115-lab`，Vane `fe9dfd8`，Jellyfin 12.4.0。直连测试实例 `GET /Items?Recursive=true&MediaTypes=Video&Fields=Path,RunTimeTicks&Limit=100`，按完整路径匹配全部 15 个受管 STRM。仅 1 条返回非零时长。单独请求 Path 和显式追加 RunTimeTicks 时结果一致。未取得升级前的同口径时长基线，不能据此推断升级回归或播放失败。会话检查使用 X-Emby-Token 返回 401，按该版本约定改用 MediaBrowser 授权头后返回 200。未触发刷新、探测或播放。
