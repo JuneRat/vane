@@ -306,3 +306,39 @@ async fn offline_tasks_log_transitions_once_across_pages_without_persisting_sour
         app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn restricted_push_pins_destination_and_replays_only_matching_receipts() {
+    event_cases::with_event_database(|pool|async move{
+ let (fx,wire)=fixture_with(&pool,|wire|Box::pin(mount_instant_flow(wire))).await;
+ let app=&fx.app;
+ let account=fx.insert_account("push").await;
+ let (_,task)=create_task(app,account,format!("{}/out",fx.root()),None).await;
+ let grant=json!({"account_id":account.as_uuid(),"target":format!("sync:{task}"),"directory_id":"0","use_default":true});
+ let issue=|scopes|admin_call(app.clone(),"POST","/api/v1/api-keys",Some(TOKEN),Some(json!({"name":"integration","scopes":scopes,"push":grant})));
+ assert_eq!(issue(json!(["download_push","admin"])).await.0,400);
+ let (code,key)=issue(json!(["download_push"])).await;
+ assert_eq!(code,201);
+ let bearer=key["token"].as_str().unwrap();
+ assert_eq!(admin_call(app.clone(),"GET","/api/v1/accounts",Some(bearer),None).await.0,401);
+ assert_eq!(admin_call(app.clone(),"GET","/api/v1/push/targets",Some(bearer),None).await.0,200);
+ assert_eq!(admin_call(app.clone(),"POST","/api/v1/push/downloads",Some(bearer),Some(json!({"target":"dir:1","urls":["https://example.com/a"]}))).await.0,400);
+ Mock::given(method("POST")).and(path("/open/offline/add_task_urls"))
+ .respond_with(ResponseTemplate::new(200).set_body_json(json!({"state":true,"code":0,"data":[{"state":true,"code":0,"url":"https://example.com/a","info_hash":HASH}]}))).expect(1).mount(&wire).await;
+ let send=|link:&'static str|async move{
+ let req=axum::http::Request::builder().method("POST").uri("/api/v1/push/downloads").header("Authorization",format!("Bearer {bearer}")).header("Idempotency-Key","once").header("Content-Type","application/json").body(axum::body::Body::from(json!({"urls":[link]}).to_string())).unwrap();
+ let res=vane_server::admin::router(app.clone()).oneshot(req).await.unwrap();
+ let status=res.status().as_u16();
+ let body=http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
+ (status,serde_json::from_slice::<serde_json::Value>(&body).unwrap())
+ };
+ let first=send("https://example.com/a").await;
+ assert_eq!(first.1["results"][0]["status"],"accepted","{:?}",first);
+ assert_eq!(first,send("https://example.com/a").await);
+ assert_eq!(send("https://example.com/b").await.0,409);
+ sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1").bind(task).execute(&pool).await.unwrap();
+ assert_eq!(admin_call(app.clone(),"GET","/api/v1/push/targets",Some(bearer),None).await.0,400);
+ app.shutdown(Duration::from_secs(1)).await;
+ }).await;
+}

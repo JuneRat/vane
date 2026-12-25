@@ -17,6 +17,7 @@ const MAX_TOTAL_KEYS: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiKeyScope {
+    DownloadPush,
     OfflineDownload,
     Metrics,
     Admin,
@@ -26,6 +27,10 @@ impl ApiKeyScope {
     #[must_use]
     pub fn allows(self, method: &Method, path: &str) -> bool {
         match self {
+            Self::DownloadPush => matches!(
+                (method, path),
+                (&Method::GET, "/api/v1/push/targets") | (&Method::POST, "/api/v1/push/downloads")
+            ),
             Self::Metrics => *method == Method::GET && matches!(path, "/metrics" | "/healthz"),
             Self::OfflineDownload => {
                 if *method == Method::GET
@@ -75,6 +80,8 @@ pub(crate) struct StoredApiKey {
     pub id: Uuid,
     pub name: String,
     pub scopes: Vec<ApiKeyScope>,
+    #[serde(default)]
+    pub push: Option<push::Grant>,
     pub token_hash: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -87,6 +94,7 @@ struct ApiKeyView<'a> {
     id: Uuid,
     name: &'a str,
     scopes: &'a [ApiKeyScope],
+    push: Option<&'a push::Grant>,
     enabled: bool,
     #[serde(with = "time::serde::rfc3339")]
     created_at: OffsetDateTime,
@@ -100,6 +108,7 @@ impl StoredApiKey {
             id: self.id,
             name: &self.name,
             scopes: &self.scopes,
+            push: self.push.as_ref(),
             enabled: self.revoked_at.is_none(),
             created_at: self.created_at,
             revoked_at: self.revoked_at,
@@ -131,9 +140,13 @@ fn extract_api_key_token(req: &Request) -> Option<&str> {
 }
 
 pub(crate) fn authorize_request(keys: &[StoredApiKey], req: &Request) -> bool {
-    let Some(token) = extract_api_key_token(req) else {
-        return false;
-    };
+    authorized_key(keys, req).is_some()
+}
+pub(super) fn authorized_key<'a>(
+    keys: &'a [StoredApiKey],
+    req: &Request,
+) -> Option<&'a StoredApiKey> {
+    let token = extract_api_key_token(req)?;
     let digest = blake3::hash(token.as_bytes()).to_hex();
     let digest_bytes = digest.as_bytes();
     let mut matched: Option<&StoredApiKey> = None;
@@ -142,7 +155,7 @@ pub(crate) fn authorize_request(keys: &[StoredApiKey], req: &Request) -> bool {
             matched = Some(key);
         }
     }
-    matched.is_some_and(|key| {
+    matched.filter(|key| {
         key.scopes
             .iter()
             .any(|scope| scope.allows(req.method(), req.uri().path()))
@@ -168,6 +181,7 @@ fn generate_token() -> ApiResult<String> {
 pub(super) struct CreateApiKey {
     name: String,
     scopes: Vec<ApiKeyScope>,
+    push: Option<push::Grant>,
 }
 
 pub(super) async fn list(State(state): State<Arc<AdminState>>) -> ApiResult<Response> {
@@ -200,6 +214,13 @@ pub(super) async fn create(
         return Err(ApiError::bad_request("请至少选择一项权限范围"));
     }
 
+    match &body.push {
+        Some(g) if scopes == [ApiKeyScope::DownloadPush] => {
+            g.validate(&state.app).await?;
+        }
+        None if !scopes.contains(&ApiKeyScope::DownloadPush) => {}
+        _ => return Err(ApiError::bad_request("受限推送须单独签发并指定保存目标")),
+    }
     let current = settings::api_keys(&state.app.pool).await?;
     let expected = current.as_ref().map(|(id, _)| *id);
     let mut keys = current.map(decode_stored).transpose()?.unwrap_or_default();
@@ -225,6 +246,7 @@ pub(super) async fn create(
         id,
         name: name.to_owned(),
         scopes: scopes.clone(),
+        push: body.push,
         token_hash,
         created_at,
         revoked_at: None,
@@ -294,6 +316,7 @@ mod tests {
             scopes,
             token_hash: blake3::hash(token.as_bytes()).to_hex().to_string(),
             created_at: OffsetDateTime::now_utc(),
+            push: None,
             revoked_at: revoked.then(OffsetDateTime::now_utc),
         }
     }

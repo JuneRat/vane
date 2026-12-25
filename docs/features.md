@@ -347,3 +347,9 @@
 
 - **日常暂停与继续**：在线通过控制台「维护模式开关」调用 `POST /api/v1/recovery/pause`（或 `vane admin recovery pause`）进入 `maintenance` 暂停；通过 `POST /api/v1/recovery/resume`（或 `vane admin recovery resume`）恢复后台调度。日常继续只清除 `held`，**不**重新绑定本地目录 `(dev, ino)`、**不**清空 `library_missing`、**不**重置 `library_subtree_reviews`。若当前处于 `recovery` 恢复保护，在线 `pause` 不会将其降级，普通 `resume` 会返回 HTTP 409（`recovery_admission_required`）拒绝绕过。
 - **备份恢复确认**：[隔离恢复](deployment.md#隔离恢复)前运行离线 `vane prepare-recovery` 进入 `recovery` 保护。管理员核对账号、挂载目录和任务状态后，通过控制台「确认恢复后台调度」（或 `POST /api/v1/recovery/admit` 提交 `{"acknowledge_current_state": true}` / `vane admin recovery admit`）解除暂停；维护期间如更换了硬盘或挂载点，也可显式使用该入口。解除时会原子重新绑定当前观察到的本地目录 `(dev, ino)` 并校验唯一性、清空派生的 `library_missing` 缺失进度并重置未归档子树核验，不改变整理写开关。
+
+### 受限下载推送
+
+在「设置 → 安全与密码」单独签发 `download_push` 密钥。每把密钥固定一个账号与一个目录，可选择同步目录、收件箱或普通目录。多个位置分别签发，不能管理任务。用 Bearer 调用 `GET /api/v1/push/targets` 读取 `targets` 中的 `target`（`sync:<UUID>`、`inbox:<UUID>` 或 `dir:<目录ID>`）。向 `POST /api/v1/push/downloads` 提交 `{"target":"dir:123","urls":["https://example.org/movie"]}`。仅勾选默认位置后可省略 target。目录 ID 使用字符串，目标停用、越权或指向变更时拒绝，不自动改存根目录。
+
+可附带不超过 128 字节的 `Idempotency-Key`。同一密钥用相同标识和相同有序链接重试时返回原结果，内容不同返回 409。逐项查看 `results` 中的 `index` 和 `status`（accepted、failed、unknown）。处理中或响应丢失时先在云下载核对，勿换标识重发。服务不轮询下载完成情况。

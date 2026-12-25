@@ -101,3 +101,5 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 只读恢复入口先核对精确 schema，再读取当前账号、策略、NAS 设置与入库/整理/预热配置，不执行迁移、重放或派发。实际恢复前运行 `vane prepare-recovery` 开启维护暂停，按[恢复顺序](deployment.md#恢复顺序)核对绑定后在控制台或 CLI 解除暂停。源码和镜像验证见[验证索引](validation/README.md)。
 
 部分源码注释中的 `database.md §` 编号对应[重设计前的数据库章节](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/database-baseline.md)，仅供历史追溯。
+
+[2026122506_push_receipts.sql](../crates/vane-db/migrations/2026122506_push_receipts.sql) 在 push_receipts 按密钥 ID 和幂等标识摘要唯一占位，仅保存内容摘要和脱敏结果。提交前占位，网络请求不持有事务，未结算记录不能自动重发。随数据库备份保留。

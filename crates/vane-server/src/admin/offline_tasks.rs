@@ -406,7 +406,14 @@ pub(super) async fn add(
         FileId::new(&body.wp_path_id).map_err(|_| ApiError::bad_request("invalid wp_path_id"))?;
     let links = OfflineLinks::new(body.urls, directory)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let app = &state.app;
+    let result = submit_links(&state.app, id, links).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result)).into_response())
+}
+pub(super) async fn submit_links(
+    app: &App,
+    id: Uuid,
+    links: OfflineLinks,
+) -> ApiResult<serde_json::Value> {
     let (info, driver, cell) = account(app, AccountId::from_uuid(id)).await?;
     let mut cached = cell.lock().await;
     let _slot = slot(app).await?;
@@ -455,11 +462,7 @@ pub(super) async fn add(
     if accepted < results.len() {
         tracing::warn!(account=%id,count=results.len()-accepted,"cloud download rejected");
     }
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({"results":results})),
-    )
-        .into_response())
+    Ok(serde_json::json!({"results":results}))
 }
 
 pub(super) async fn delete(

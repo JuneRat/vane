@@ -162,7 +162,7 @@ async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool
     let expected = if previous {
         if expected.iter().map(|m| m.version).ne([
             2026122302, 2026122303, 2026122304, 2026122401, 2026122402, 2026122501, 2026122502,
-            2026122503, 2026122504, 2026122505,
+            2026122503, 2026122504, 2026122505, 2026122506,
         ]) {
             return Ok(false);
         }
@@ -183,6 +183,9 @@ async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool
                 AND to_regclass('public.library_event_hints_idx') IS NULL
                 AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.sync_tasks')
                 AND attname='catchup_dirs' AND NOT attisdropped)",
+            10 => "SELECT to_regclass('public.push_receipts') IS NULL AND EXISTS(
+                SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.prewarm_targets')
+                AND attname='source_version' AND NOT attisdropped)",
             9 => "SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.organizer_rules')
                 AND conname='organizer_optional_archive' AND convalidated)
                 AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.prewarm_targets')

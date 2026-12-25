@@ -6,16 +6,21 @@ import { date } from "../../lib/format";
 import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
-import { Input, Field } from "../../components/ui/FormControls";
+import type { Account, Task, Directory } from "../../api";
+import { DirectoryBrowser } from "../../components/domain/DirectoryBrowser";
+import { supportsOfflineDownload } from "../../lib/drivers";
+import type { OrganizerRules } from "../storage/organizer";
+import { Input, Field, Select } from "../../components/ui/FormControls";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { toast } from "../../components/ui/Toast";
 
-type ApiKeyScope = "offline_download" | "metrics" | "admin";
+type ApiKeyScope = "download_push" | "offline_download" | "metrics" | "admin";
 
 type ApiKeyItem = {
   id: string;
   name: string;
   scopes: ApiKeyScope[];
+  push?: {account_id:string;target:string;directory_id:string;use_default:boolean} | null;
   enabled: boolean;
   created_at: string;
   revoked_at: string | null;
@@ -24,6 +29,7 @@ type ApiKeyItem = {
 type ApiKeyCreated = ApiKeyItem & { token: string };
 
 const scopeMeta: Record<ApiKeyScope, { label: string; description: string }> = {
+  download_push: { label: "受限推送", description: "仅向指定位置提交链接和查询目标，不能管理下载任务" },
   offline_download: {
     label: "云下载",
     description: "供油猴脚本或外部下载器提交磁力/ed2k 链接与查看任务状态",
@@ -38,7 +44,7 @@ const scopeMeta: Record<ApiKeyScope, { label: string; description: string }> = {
   },
 };
 
-const allScopes: ApiKeyScope[] = ["offline_download", "metrics", "admin"];
+const allScopes: ApiKeyScope[] = ["download_push","offline_download", "metrics", "admin"];
 
 async function copyText(text: string, label: string) {
   try {
@@ -59,9 +65,24 @@ export function ApiKeysSection() {
   const [busy, setBusy] = useState(false);
   const [issued, setIssued] = useState<ApiKeyCreated | null>(null);
 
+  const push = scopes.includes("download_push");
+  const [account, setAccount] = useState("");
+  const [target, setTarget] = useState("");
+  const [folder, setFolder] = useState<Directory>();
+  const [browse, setBrowse] = useState(false);
+  const [useDefault,setDefault] = useState(true);
+  const accounts = usePollingQuery<Account[]>(call,push ? "/api/v1/accounts" : null);
+  const tasks = usePollingQuery<Task[]>(call,push && account ? "/api/v1/sync-tasks" : null);
+  const rules = usePollingQuery<OrganizerRules>(call,push && account ? "/api/v1/organizer/rules" : null);
+  const options = [
+    ...(tasks.data ?? []).filter(t=>t.enabled && !t.source_task_id && t.account_id===account).map(t=>({id:"sync:"+t.id,dir:t.remote_root_id,label:"同步目录 · "+t.name+" · "+t.remote_root_path})),
+    ...(rules.data?.rules ?? []).filter(r=>!r.manual && !r.retired_at && r.enabled!==false && r.account_id===account).map(r=>({id:"inbox:"+r.id,dir:r.source_dir_id,label:"收件箱 · "+r.name+" · "+r.source_dir_path})),
+    ...(folder ? [{id:"dir:"+folder.id,dir:folder.id,label:folder.path}] : []),
+  ];
+  const choice = options.find(o=>o.id===target);
   const toggleScope = (scope: ApiKeyScope) =>
     setScopes((prev) =>
-      prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope],
+      scope==="download_push" || prev.includes("download_push") ? (prev.includes(scope)?[]:[scope]) : prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope],
     );
 
   const keys = query.data || [];
@@ -123,12 +144,13 @@ export function ApiKeysSection() {
           onSubmit={async (e) => {
             e.preventDefault();
             const trimmed = name.trim();
-            if (!trimmed || !scopes.length || busy) return;
+            if (!trimmed || !scopes.length || busy || (push && !choice)) return;
             setBusy(true);
             void act(async () => {
               try {
                 const created = await call<ApiKeyCreated>("/api/v1/api-keys", "POST", {
                   name: trimmed,
+                  push:push && choice ? {account_id:account,target:choice.id,directory_id:choice.dir,use_default:useDefault}:undefined,
                   scopes,
                 });
                 setIssued(created);
@@ -188,6 +210,22 @@ export function ApiKeysSection() {
               })}
             </div>
           </fieldset>
+          {push && <div className="space-y-2 text-xs">
+            <Select aria-label="推送账号" required value={account} onChange={e=>{setAccount(e.target.value);setTarget("");setFolder(undefined);setBrowse(false);}}>
+              <option value="">选择推送账号</option>
+              {accounts.data?.filter(a=>a.status==="ACTIVE" && supportsOfflineDownload(a)).map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+            </Select>
+            {account && <>
+              <Select aria-label="推送目标" required value={target} onChange={e=>setTarget(e.target.value)}>
+                <option value="">选择允许保存的位置</option>
+                {options.map(o=><option key={o.id} value={o.id}>{o.label}</option>)}
+              </Select>
+              <Button type="button" variant="secondary" size="sm" onClick={()=>setBrowse(!browse)}>选择网盘目录</Button>
+              {browse && <DirectoryBrowser accountId={account} call={call} onClose={()=>setBrowse(false)} onSelect={d=>{setFolder(d);setTarget("dir:"+d.id);setBrowse(false);}}/>}
+              <label className="flex gap-2"><input type="checkbox" checked={useDefault} onChange={e=>setDefault(e.target.checked)}/>推送未指定目标时使用此位置</label>
+            </>}
+            {(accounts.error || tasks.error || rules.error) && <p role="alert">未能完整读取推送目标，请检查配置。</p>}
+          </div>}
         </form>
 
         {query.error && (
@@ -216,6 +254,7 @@ export function ApiKeysSection() {
                       </Badge>
                     ))}
                   </div>
+                  {item.push && <p className="wrap-anywhere">目标 {item.push.target} · 目录 {item.push.directory_id}{item.push.use_default && " · 默认"}</p>}
                   <p className="font-mono text-[11px] text-muted">
                     创建于 {date(item.created_at)}
                     {item.revoked_at ? ` · 吊销于 ${date(item.revoked_at)}` : ""}

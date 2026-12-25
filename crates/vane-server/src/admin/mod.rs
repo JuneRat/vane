@@ -64,6 +64,7 @@ mod open115_events;
 mod organizer;
 mod organizer_naming;
 mod password;
+mod push;
 pub use password::{initialize as initialize_admin_password, reset_file as reset_password_file};
 mod policies;
 mod previews;
@@ -648,6 +649,8 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/sync-runs/{id}", get(run_get))
         .route("/api/v1/sync-tasks/{id}/prewarm/run", post(prewarm_run))
         .route("/api/v1/sync-tasks/{id}/prewarm/retry", post(prewarm_retry))
+        .route("/api/v1/push/targets", get(push::targets))
+        .route("/api/v1/push/downloads", post(push::submit))
         .route("/api/v1/recovery", get(recovery::status))
         .route("/api/v1/recovery/pause", post(recovery::pause))
         .route("/api/v1/recovery/resume", post(recovery::resume))
@@ -801,6 +804,16 @@ async fn require_admin(State(state): State<Arc<AdminState>>, req: Request, next:
     {
         // Library handlers authenticate task-scoped credentials and share the limiter.
         return next.run(req).await;
+    }
+    let mut req = req;
+    if req.uri().path().starts_with("/api/v1/push/") {
+        let overrides = state.app.operator.overrides.load();
+        let Some(key) =
+            api_keys::authorized_key(&overrides.api_keys, &req).filter(|k| k.push.is_some())
+        else {
+            return ApiError::unauthorized().into_response();
+        };
+        req.extensions_mut().insert(key.clone());
     }
     let authorized = state
         .app

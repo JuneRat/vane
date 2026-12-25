@@ -156,6 +156,7 @@ function Composer({
   }
   async function add() {
     if (!canAdd || !directory || !urls.length || urls.length > 115 || locked.current) return;
+    if(new Set(urls).size!==urls.length){toast("链接重复，请去重后提交",true);return;}
     locked.current = true;
     setBusy(true);
     try {
