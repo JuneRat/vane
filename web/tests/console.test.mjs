@@ -1229,13 +1229,14 @@ test("organizer draft preview is local, invalidates stale results, saves validat
   await editor.getByLabel("杂项清理方式", { exact: true }).selectOption("KEEP");
   await editor.getByRole("button", { name: "保存规则" }).click();
   await editor.waitFor({ state: "hidden" });
-  assert.equal(requests[1].path, "/api/v1/organizer/rules/org1");
-  assert.equal(requests[1].body.config.min_video_bytes, 52428800);
-  assert.equal(requests[1].body.config.cleanup_mode, "KEEP");
-  assert.equal(requests[1].body.config.version, 2);
-  assert.equal(requests[1].body.config.filename_pipeline.steps[1].operation.replacement, "-字幕");
-  assert.equal("preserve_suffixes" in requests[1].body.config, false);
-  await page.getByRole("button", { name: "预演整理计划" }).click();
+  const saved = requests.find(r => r.method === "PATCH");
+  assert.equal(saved.path, "/api/v1/organizer/rules/org1");
+  assert.equal(saved.body.config.min_video_bytes, 52428800);
+  assert.equal(saved.body.config.cleanup_mode, "KEEP");
+  assert.equal(saved.body.config.version, 2);
+  assert.equal(saved.body.config.filename_pipeline.steps[1].operation.replacement, "-字幕");
+  assert.equal("preserve_suffixes" in saved.body.config, false);
+  await page.getByRole("button", { name: "直接核对执行计划" }).click();
   await page.getByRole("heading", { name: "预演整理计划" }).waitFor();
   const panel = page.getByRole("region", { name: "预演结果" });
   await page.locator('[aria-label="预演结果"]:focus').waitFor();
@@ -1253,6 +1254,26 @@ test("organizer draft preview is local, invalidates stale results, saves validat
   assert.equal(requests.some((r) => r.path.endsWith("/execute")), false);
 });
 
+test("organizer recheck failure clears the previous executable plan", async (t) => {
+  let scans = 0;
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: true } },
+    handle: async req => {
+      if (new URL(req.url()).pathname.endsWith("/plan")) return ++scans === 1
+        ? { json: organizerPlan } : { status: 409, json: { error: "来源已变化" } };
+    },
+  });
+  await go(page, "storage/organizer");
+  const check = page.getByRole("button", {name:"直接核对执行计划"});
+  await check.click();
+  const panel = page.getByRole("region", {name:"预演结果"});
+  await panel.waitFor();
+  await check.click();
+  await page.getByRole("alert").first().waitFor();
+  assert.equal(await panel.count(), 0);
+  assert.equal(scans, 2);
+});
+
 test("organizer editor and populated plan fit mobile and desktop themes under CSP", async (t) => {
   const page = await consolePage(t, {
     extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false } },
@@ -1264,7 +1285,7 @@ test("organizer editor and populated plan fit mobile and desktop themes under CS
     for (const theme of ["light", "dark"]) {
       await page.evaluate((next) => { document.documentElement.dataset.theme = next; }, theme);
       await go(page, "storage/organizer");
-      await page.getByRole("button", { name: "预演整理计划" }).click();
+      await page.getByRole("button", { name: "直接核对执行计划" }).click();
       await page.getByRole("heading", { name: "预演整理计划" }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-${width}-${theme}.png`, import.meta.url).pathname, fullPage: false, animations: "disabled" });
@@ -1323,26 +1344,22 @@ test("organizer pipeline steps can be added reordered disabled deleted and reset
   assert.equal(await editor.getByText("ABP-123-C.mp4", { exact: true }).count(), 0);
   await editor.getByText("更多模板与原名保留").click();
   await editor.getByRole("button", { name: "沿用目录名和视频名", exact: true }).click();
-  await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
   await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
-  assert.deepEqual(requests[1].config.filename_pipeline, { input: "VIDEO_STEM", steps: [] });
-  assert.deepEqual(requests[1].config.folder_pipeline, { input: "DIRECTORY_NAME", steps: [] });
-  assert.equal(requests[1].config.folder_fallback_to_directory, false);
+  assert.deepEqual(requests.at(-1).config.filename_pipeline, { input: "VIDEO_STEM", steps: [] });
+  assert.deepEqual(requests.at(-1).config.folder_pipeline, { input: "DIRECTORY_NAME", steps: [] });
+  assert.equal(requests.at(-1).config.folder_fallback_to_directory, false);
   await editor.getByRole("button", { name: "按编号整理", exact: true }).click();
-  await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
   await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
-  assert.equal(requests[2].config.filename_pipeline.steps.length, 11);
-  assert.equal(requests[2].config.folder_pipeline.steps.length, 4);
-  assert.equal(requests[2].config.cleanup_mode, "DELETE");
-  assert.equal(requests[2].config.folder_fallback_to_directory, true);
+  assert.equal(requests.at(-1).config.filename_pipeline.steps.length, 11);
+  assert.equal(requests.at(-1).config.folder_pipeline.steps.length, 4);
+  assert.equal(requests.at(-1).config.cleanup_mode, "DELETE");
+  assert.equal(requests.at(-1).config.folder_fallback_to_directory, true);
   await editor.getByRole("button", { name: "番号多版本", exact: true }).click();
-  await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
   await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
-  assert.equal(requests[3].config.filename_pipeline.steps.at(-1).name, "分隔版本");
-  assert.equal(requests[3].config.cleanup_mode, "DELETE");
+  assert.equal(requests.at(-1).config.filename_pipeline.steps.at(-1).name, "分隔版本");
+  assert.equal(requests.at(-1).config.cleanup_mode, "DELETE");
   for (const [label, layout] of [["剧集 / 动漫", "SEASONS"], ["原名直通", "PRESERVE"], ["轻度清洗", "PRESERVE"], ["电影多版本", undefined]]) {
     await editor.getByRole("button", { name: label, exact: true }).click();
-    await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
     await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
     assert.equal(requests.at(-1).config.layout, layout);
     assert.equal(requests.at(-1).config.ai_fallback_enabled ?? false, false);
@@ -1375,7 +1392,7 @@ test("organizer KEEP execution confirms only selected items, persists cancel, re
     },
   });
   await go(page,"storage/organizer");
-  await page.getByRole("button",{name:"预演整理计划"}).click();
+  await page.getByRole("button",{name:"直接核对执行计划"}).click();
   await page.getByLabel("选择 ABP-123-ch",{exact:true}).check();
   const execute=page.getByRole("button",{name:"执行选中整理（1）"});
   assert.equal(await execute.isEnabled(),true);
@@ -1440,7 +1457,7 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
     },
   });
   await go(page, "storage/organizer");
-  await page.getByRole("button", { name: "预演整理计划" }).click();
+  await page.getByRole("button", { name: "直接核对执行计划" }).click();
   await page.getByText("所选视频和字幕都须非空并具有 SHA1", { exact: true }).waitFor();
   await page.getByLabel("选择 collection", { exact: true }).check();
   await page.getByText("已选 1 项，拟移动 2 个视频、2 个字幕。杂项与原目录全部保留。", { exact: true }).waitFor();
@@ -1449,7 +1466,7 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
   enabled = true;
   await page.reload();
   await page.getByText("允许整理写入", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "预演整理计划" }).click();
+  await page.getByRole("button", { name: "直接核对执行计划" }).click();
   await page.getByLabel("选择 collection", { exact: true }).check();
   assert.equal(await page.getByRole("button", { name: "执行选中整理（1）" }).isEnabled(), true);
   assert.equal(await page.getByLabel("选择 missing-identity", { exact: true }).isDisabled(), true);
@@ -1495,7 +1512,7 @@ test("organizer sync status paginates readonly requests and keeps review separat
     },
   });
   await go(page, "storage/organizer");
-  await page.getByRole("button", { name: "预演整理计划", exact: true }).click();
+  await page.getByRole("button", { name: "直接核对执行计划", exact: true }).click();
   await page.getByRole("button", { name: "查看此计划的执行", exact: true }).click();
   const sync = page.getByLabel("归档后的同步状态", { exact: true });
   await sync.getByText("任务忙，等待下次派发", { exact: true }).waitFor();
@@ -1530,7 +1547,7 @@ test("organizer disposition keeps original steps visible and permanently removes
     },
   });
   await go(page, "storage/organizer");
-  await page.getByRole("button", { name: "预演整理计划", exact: true }).click();
+  await page.getByRole("button", { name: "直接核对执行计划", exact: true }).click();
   await page.getByRole("button", { name: "查看此计划的执行", exact: true }).click();
   await page.getByText("剩余计划已显式终止，占用已解除。已核验的云端效果保留，此执行不能恢复。", { exact: true }).waitFor();
   await page.getByText("已取消", { exact: true }).waitFor();
@@ -1552,7 +1569,7 @@ test("retired rule history keeps execution access and disables editing planning 
   await page.getByRole("button",{name:"退役历史",exact:true}).click();
   await page.getByText("已退役",{exact:true}).waitFor();
   assert.equal(await page.getByRole("button",{name:"编辑",exact:true}).isDisabled(),true);
-  assert.equal(await page.getByRole("button",{name:"预演整理计划",exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"直接核对执行计划",exact:true}).isDisabled(),true);
   assert.equal(await page.getByRole("button",{name:"退役规则",exact:true}).count(),0);
   assert.equal(await page.getByRole("button",{name:"启用规则",exact:true}).count(),0);
   assert.equal(await page.getByRole("button",{name:"执行记录",exact:true}).isEnabled(),true);
@@ -1573,7 +1590,7 @@ test("explicit disposition submits the displayed revision and hash for both canc
       if(url.pathname === `/api/v1/organizer/executions/${state.id}`) return {json:e};
     }});
     await go(page,"storage/organizer");
-    await page.getByRole("button",{name:"预演整理计划",exact:true}).click();
+    await page.getByRole("button",{name:"直接核对执行计划",exact:true}).click();
     await page.getByRole("button",{name:"查看此计划的执行",exact:true}).click();
     await page.getByText("移入回收目录 50 → 30",{exact:false}).waitFor();
     await page.getByRole("button",{name:"终止并解除占用",exact:true}).click();
@@ -2065,7 +2082,7 @@ test("organizer naming failures display safe HTTP diagnostics", async (t) => {
   const page=await consolePage(t,{extra:{"/api/v1/organizer/rules":{rules:[organizerRule],write_enabled:false}},handle:(req)=>{
     if(new URL(req.url()).pathname==="/api/v1/organizer/rules/org1/plan")return {json:plan};
   }});
-  await go(page,"storage/organizer");await page.getByRole("button",{name:"预演整理计划",exact:true}).click();
+  await go(page,"storage/organizer");await page.getByRole("button",{name:"直接核对执行计划",exact:true}).click();
   await page.getByText("AI 接口不接受请求，请检查地址、模型和输出模式（HTTP 400）",{exact:false}).waitFor();
   assert.equal(await page.getByRole("textbox",{name:"目标文件夹 unknown.mp4",exact:true}).isEnabled(),true);
 });
@@ -2079,7 +2096,7 @@ test("organizer manual naming creates a new preview and sends its original hash"
     if(path==="/api/v1/organizer/rules/org1/plan") return {json:initial};
     if(path==="/api/v1/organizer/runs/op1/naming") {edits.push(req.postDataJSON());return {json:{...initial,run_id:"op2",plan_hash:"b".repeat(64),naming_candidates:[{...edits[0].edits[0],origin:"manual",fields:{}}]}};}
   }});
-  await go(page,"storage/organizer");await page.getByRole("button",{name:"预演整理计划",exact:true}).click();
+  await go(page,"storage/organizer");await page.getByRole("button",{name:"直接核对执行计划",exact:true}).click();
   await page.getByRole("textbox",{name:"目标文件夹 unknown.mp4",exact:true}).fill("影片");await page.getByRole("textbox",{name:"视频基名 unknown.mp4",exact:true}).fill("影片-CD1");
   await page.getByRole("button",{name:"保存为新预演",exact:true}).click();await page.getByText("人工修改（已锁定）",{exact:false}).waitFor();
   assert.deepEqual(edits,[{plan_hash:"a".repeat(64),edits:[{file_id:"100",folder_name:"影片",file_stem:"影片-CD1"}],retry_ai:false}]);
@@ -2100,7 +2117,7 @@ test("organizer unsaved naming edits block execution of the displayed original p
     if (path.endsWith("/execute")) { executions++; return { status: 500 }; }
   } });
   await go(page, "storage/organizer");
-  await page.getByRole("button", { name: "预演整理计划", exact: true }).click();
+  await page.getByRole("button", { name: "直接核对执行计划", exact: true }).click();
   await page.getByRole("checkbox", { name: `选择 ${plan.items[0].source.source_name}`, exact: true }).check();
   const execute = page.getByRole("button", { name: "执行选中整理（1）", exact: true });
   assert.equal(await execute.isEnabled(), true);
@@ -3003,7 +3020,7 @@ test("organizer directory comparison reflects selection without issuing a write"
     if(req.method()==="POST"&&req.url().includes("/organizer/"))writes.push(req.url());
   }});
   await go(page,"storage/organizer");
-  await page.getByRole("button",{name:"预演整理计划"}).click();
+  await page.getByRole("button",{name:"直接核对执行计划"}).click();
   const tree=page.locator("details").filter({hasText:"对比整理前后目录"});
   await tree.locator("summary").click();
   await tree.getByText("Season 01/",{exact:true}).waitFor();
@@ -3051,7 +3068,7 @@ test("organizer shares a folder only within the current group and resets selecti
       }
     }});
   await go(page,"storage/organizer");
-  await page.getByRole("button",{name:"预演整理计划",exact:true}).click();
+  await page.getByRole("button",{name:"直接核对执行计划",exact:true}).click();
   const select=page.getByRole("checkbox",{name:"选择 "+source.source_name,exact:true});
   await select.check();
   const folder=page.getByLabel("目标文件夹 S01E01.mp4",{exact:true});
@@ -4680,6 +4697,7 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   const policy = {...organizerRule,manual:true,name:"电影策略",source_dir_id:"",source_dir_path:"",
     target_dir_path:archive.path,config:{...organizerConfig,cleanup_mode:"DELETE"},rule_hash:"b".repeat(64)};
   let created, selected;
+  const reads=[], calculations=[];
   const writes=[];
   const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
     const url=new URL(req.url());
@@ -4689,6 +4707,8 @@ test("drive browser creates a manual strategy, selects mixed entries across page
     }
     if(url.pathname.endsWith("/directories")){
       const parent=url.searchParams.get("parent_id");
+      reads.push(parent);
+      if(parent==="90")return {json:{current:{id:"90",path:"/下载目录/影片目录"},directories:[],files:[],next_offset:null}};
       const more=url.searchParams.get("offset")==="100";
       if(parent==="40")return {json:{current:alternate,breadcrumbs:[root,alternate],directories:[],next_offset:null}};
       if(parent==="20")return {json:{current:archive,breadcrumbs:[root,archive],directories:[],next_offset:null}};
@@ -4697,6 +4717,14 @@ test("drive browser creates a manual strategy, selects mixed entries across page
         files:more?[{id:"9007199254740995",name:"独立电影.mkv",size_bytes:"9999999999"}]:
           [{id:"102",name:"跳过我.mp4",size_bytes:"100000000"}],next_offset:more?null:"100"}};
       return {json:{current:root,breadcrumbs:[root],directories:[inbox,archive,alternate],files:[],next_offset:null}};
+    }
+    if(url.pathname.endsWith("/previews/organizer-rule")){
+      const body = req.postDataJSON();
+      calculations.push(body);
+      const video=body.entries.find(e => !e.is_dir);
+      const name=body.edits[0]?.file_stem ?? "原名";
+      return {json:{items:[{...organizerPlan.items[0],cleanup:[],remove_source_dir:false,source:{source_id:video.file_id,source_name:video.name,is_dir:false},
+        files:[{source:video,target_name:name+".mkv"}]}],naming_groups:[{source_id:video.file_id,videos:[video]}]}};
     }
     if(url.pathname.endsWith("/selection")){
       selected=req.postDataJSON();
@@ -4754,9 +4782,25 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   await page.getByRole("region",{name:"网盘目录选择"}).getByRole("button",{name:/家庭电影/}).click();
   await button("选择当前目录").click();
   await page.getByText(/归档至 .*家庭电影/).waitFor();
-  await button("应用策略并预演").click();
+  await button("加载所选文件夹预览").click();
+  await button("修正 独立电影.mkv").click();
+  const loaded=reads.slice();
+  const live=page.getByRole("region",{name:"实时整理预览"});
+  await live.getByLabel("视频基名").fill("修正名称");
+  await live.getByText("修正名称.mkv",{exact:true}).waitFor();
+  await page.getByLabel("启用附加策略 收藏").check();
+  await page.waitForFunction(() => !document.querySelector('[aria-label="实时整理预览"] [role=status]'));
+  await page.getByLabel("启用附加策略 收藏").uncheck();
+  await live.getByText("修正名称.mkv",{exact:true}).waitFor();
+  assert.deepEqual(reads,loaded);
+  assert.equal(reads.filter(id => id==="90").length,1);
+  assert.equal(selected,undefined);
+  assert.ok(calculations.length>=3);
+  assert.equal(calculations.at(-1).entries.length,2);
+  assert.equal(calculations.at(-1).edits[0].file_id,"9007199254740995");
+  await button("核对执行计划").click();
   await page.getByRole("region",{name:"预演结果"}).waitFor();
-  assert.deepEqual(selected,{target_dir_id:"40",target_dir_path:alternate.path,addon_order:["LTX"],account_id:"acct",rule_hash:policy.rule_hash,parent_id:"10",parent_path:inbox.path,ids:["90","9007199254740995"]});
+  assert.deepEqual(selected,{review:{rule_hash:policy.rule_hash,entries:calculations.at(-1).entries,edits:calculations.at(-1).edits},target_dir_id:"40",target_dir_path:alternate.path,addon_order:["LTX"],account_id:"acct",rule_hash:policy.rule_hash,parent_id:"10",parent_path:inbox.path,ids:["90","9007199254740995"]});
   await page.getByText(/下载目录 → .*家庭电影/).waitFor();
   await button("查看杂项").click();
   const detail=page.getByRole("dialog",{name:"拟清理的杂项"});

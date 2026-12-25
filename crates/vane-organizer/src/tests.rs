@@ -37,6 +37,29 @@ fn plan(rows: &[(&str, u64)], config: OrganizerRuleConfig) -> OrganizerPlan {
 const BIG: u64 = 4 * 1024 * 1024 * 1024;
 
 #[test]
+fn live_preview_protects_unarchived_video_and_its_directory() {
+    let engine = OrganizerEngine::new(OrganizerRuleConfig {
+        cleanup_mode: CleanupMode::Delete,
+        ..Default::default()
+    })
+    .unwrap();
+    let (items, _) = engine
+        .live_preview(
+            entries(&[
+                ("MUKD-586", 0),
+                ("MUKD-586/MUKD-586.mp4", BIG),
+                ("MUKD-586/sample.mp4", 1024),
+                ("MUKD-586/readme.txt", 100),
+            ]),
+            vec![],
+        )
+        .unwrap();
+    assert_eq!(items[0].status(), ItemStatus::Ready);
+    assert!(items[0].cleanup().is_empty());
+    assert!(!items[0].remove_source_dir());
+}
+
+#[test]
 fn design_truth_table_single_video_subtitle_and_advertisements() {
     let p = plan(
         &[("ABP-123-ch.mp4", BIG), ("ABP-123-ch.srt", 100)],

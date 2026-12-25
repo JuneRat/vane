@@ -4,7 +4,7 @@ import { Field, Input } from "../../components/ui/FormControls";
 import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import type { NamingEdit, OrganizerPlan } from "./organizer";
 import { namingIssueMessage } from "./organizer";
-export function OrganizerNamingView({ plan, busy, onNaming, onDirtyChange }: { plan: OrganizerPlan; busy: boolean; onNaming: (edits: NamingEdit[], retry: boolean) => Promise<void>; onDirtyChange: (dirty: boolean) => void }) {
+export function OrganizerNamingView({ plan, busy, onNaming, onDirtyChange }: { plan: Omit<OrganizerPlan,"plan_hash">; busy: boolean; onNaming: (edits: NamingEdit[], retry: boolean) => Promise<void>; onDirtyChange: (dirty: boolean) => void }) {
   const [draft, setDraft] = useState<Record<string, NamingEdit>>({});
   const [error, setError] = useState("");
   const dirty = useUnsavedChanges(!!Object.keys(draft).length);

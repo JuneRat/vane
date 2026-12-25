@@ -246,11 +246,33 @@ pub(super) struct Edit {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ManualEdit {
+pub(super) struct ManualEdit {
     file_id: String,
     folder_name: String,
     file_stem: String,
 }
+impl From<ManualEdit> for NamingCandidate {
+    fn from(edit: ManualEdit) -> Self {
+        Self {
+            file_id: edit.file_id,
+            folder_name: edit.folder_name,
+            file_stem: edit.file_stem,
+            origin: NamingOrigin::Manual,
+            fields: Default::default(),
+            model: None,
+            prompt_hash: None,
+        }
+    }
+}
+
+pub(super) fn apply_edits(plan: OrganizerPlan, edits: Vec<ManualEdit>) -> ApiResult<OrganizerPlan> {
+    if edits.is_empty() {
+        return Ok(plan);
+    }
+    plan.with_naming_candidates(edits.into_iter().map(Into::into).collect())
+        .map_err(|_| ApiError::bad_request("命名候选无效，请检查视频身份、名称和重复项"))
+}
+
 pub(super) async fn edit(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
@@ -289,22 +311,7 @@ pub(super) async fn edit(
         {
             return Err(ApiError::conflict("整理规则已变化，请重新扫描预演"));
         }
-        let candidates = body
-            .edits
-            .into_iter()
-            .map(|e| NamingCandidate {
-                file_id: e.file_id,
-                folder_name: e.folder_name,
-                file_stem: e.file_stem,
-                origin: NamingOrigin::Manual,
-                fields: Default::default(),
-                model: None,
-                prompt_hash: None,
-            })
-            .collect();
-        let mut next = plan
-            .with_naming_candidates(candidates)
-            .map_err(|_| ApiError::bad_request("命名候选无效，请检查视频身份、名称和重复项"))?;
+        let mut next = apply_edits(plan, body.edits)?;
         if body.retry_ai {
             next = enhance(&state.app, &next).await?;
         }

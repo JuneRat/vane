@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, File, Folder, RefreshCw } from "lucide-react";
 import { DirectoryBrowser } from "../../components/domain/DirectoryBrowser";
-import type { Account, Directory, DirectoryPage } from "../../api";
+import type { Account, Directory } from "../../api";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Input, Select } from "../../components/ui/FormControls";
@@ -12,13 +12,13 @@ import { useRoute } from "../../lib/router";
 import { AddonOrder } from "./OrganizerAddons";
 import type { OrganizerRule } from "./organizer";
 
-type Listing = DirectoryPage & { files: { id: string; name: string; size_bytes: string }[] };
+import { OrganizerLivePreview, listingEntries, type Listing, type Review } from "./OrganizerLivePreview";
 type Props = {
   accounts: Account[];
   rules: OrganizerRule[];
   busy: boolean;
   create: (account: string) => void;
-  preview: (rule: OrganizerRule, page: Listing, ids: string[], order?: string[], target?: Directory) => void;
+  preview: (rule: OrganizerRule, page: Listing, ids: string[], order?: string[], target?: Directory, review?: Review) => void;
 };
 
 export function DriveBrowser(props: Props) {
@@ -123,8 +123,6 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
           </Select>
         </div>
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => create(account.id)}>新增策略</Button>
-        <Button size="sm" loading={busy} disabled={!page || loading || !!error || !rule || !picked.length || atRoot}
-          onClick={() => page && rule && preview(rule, page, picked, rule.config.addons?.length ? order : undefined, target)}>应用策略并预演</Button>
       </div>
       {rule && !!rule.config.addons?.length && <div className="space-y-2 rounded-lg border border-line p-3">
         <div className="flex items-center justify-between"><span className="font-medium">附加策略 · 仅本次</span>
@@ -139,6 +137,10 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
         {picking && <DirectoryBrowser call={call} accountId={account.id} onClose={() => setPicking(false)}
           onSelect={dir => { setDestination({key, dir}); setPicking(false); }} />}
       </div>}
+      {page && rule && !atRoot && !!picked.length && !error && <OrganizerLivePreview
+        revision={key} account={account.id} source={page.current} selected={listingEntries(page).filter(e => selected.has(e.file_id))}
+        config={{...rule.config, addon_order:order}} target={target?.path ?? rule.target_dir_path} busy={busy || loading}
+        check={review => preview(rule, page, picked, rule.config.addons?.length ? order : undefined, target, review)} />}
       <p className="text-xs text-muted">{atRoot ? "请先进入独立的下载目录。根目录仅供浏览。" : "文件夹会递归整理。单选视频时请同时勾选需要的同级字幕。搜索不会取消已有勾选。"}</p>
     </div>
     {error && <p role="alert" className="p-4 text-danger">{error}</p>}

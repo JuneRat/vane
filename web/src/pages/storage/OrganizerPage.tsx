@@ -1,4 +1,5 @@
 import { supportsOrganizer } from "../../lib/drivers";
+import { OrganizerLivePreview, type Review } from "./OrganizerLivePreview";
 import { DriveBrowser } from "./DriveBrowser";
 import { OrganizerInbox, initialFilters } from "./OrganizerInbox";
 import { confirmDiscard } from "../../hooks/useUnsavedChanges";
@@ -70,11 +71,12 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
   const active = rules.data?.rules.find(r => r.id === plan?.rule_id);
   const stale = plan && (!active || active.enabled === false || active.retired_at ||
     (plan.rule_hash && plan.rule_hash !== active.rule_hash));
-  const loadPlan = async (rule: OrganizerRule, scan: boolean, asInbox: boolean) => {
+  const loadPlan = async (rule: OrganizerRule, scan: boolean, asInbox: boolean, review?: Review) => {
     if (!await confirmDiscard()) return;
     await work(rule.id, async signal => {
+      if (scan) setPlan(null);
       const result = scan
-        ? await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/plan`, "POST", undefined, signal)
+        ? await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/plan`, "POST", review && {...review, rule_hash:rule.rule_hash}, signal)
         : await call<OrganizerPlan>(`/api/v1/organizer/runs/${rule.latest_run!.run_id}`, "GET", undefined, signal);
       if (!signal.aborted) {
         editing.current = null;
@@ -98,11 +100,12 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       <div hidden={!!plan}>
         <DriveBrowser accounts={available} rules={rules.data?.rules ?? []} busy={!!busy}
           create={id => { setPreferred(id); setEditor("manual"); }}
-          preview={(rule, page, ids, addon_order, target) => void work(rule.id, async signal => {
+          preview={(rule, page, ids, addon_order, target, review) => void work(rule.id, async signal => {
             const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/selection`, "POST", {
               account_id: rule.account_id, rule_hash: rule.rule_hash, parent_id: page.current.id,
               parent_path: page.current.path, ids, addon_order,
               target_dir_id: target?.id, target_dir_path: target?.path,
+              review: review && {...review, rule_hash:rule.rule_hash},
             }, signal);
             if (!signal.aborted) setPlan(result);
           })} />
@@ -156,7 +159,11 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
           {available.some(a => a.id === rule.account_id) && <>
           <Button size="sm" variant="secondary" disabled={!!busy || !!rule.retired_at} onClick={() => setEditor(rule)}>编辑</Button>
           {rule.manual ? <Button size="sm" disabled={!!busy || !!rule.retired_at || rule.enabled === false}
-            onClick={() => navigate("storage/files", {account_id:rule.account_id, policy:rule.id})}>去网盘选择</Button> : <Button size="sm" loading={busy === rule.id} disabled={!!busy || !!rule.retired_at || rule.enabled === false} onClick={() => void loadPlan(rule, true, false)}>预演整理计划</Button>}
+            onClick={() => navigate("storage/files", {account_id:rule.account_id, policy:rule.id})}>去网盘选择</Button> : <OrganizerLivePreview
+              key={JSON.stringify([rule.account_id, rule.source_dir_id, rule.source_dir_path])}
+              revision={rule.rule_hash ?? undefined} account={rule.account_id} source={{id:rule.source_dir_id,path:rule.source_dir_path}} config={rule.config}
+              target={rule.target_dir_path} busy={!!busy || !!rule.retired_at || rule.enabled === false}
+              check={review => void loadPlan(rule, true, false, review)} />}
           </>}
           {rule.latest_run && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void loadPlan(rule, false, false)}>查看最近计划</Button>}
           {rule.latest_run && !rule.manual && !showRetired && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void loadPlan(rule, false, true)}>待处理中心{rule.config.isolated_sources?.length ? ` · 已隔离 ${rule.config.isolated_sources.length}` : ""}</Button>}

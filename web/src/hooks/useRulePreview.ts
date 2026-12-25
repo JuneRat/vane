@@ -3,7 +3,7 @@ import type { Call } from "../api";
 
 // Results belong to one draft/sample snapshot. Edits discard results immediately
 // and abort in-flight work; a late response cannot replace the current preview.
-export function useRulePreview<T>(call: Call, path: string, snapshot: unknown) {
+export function useRulePreview<T>(call: Call, path: string, snapshot: unknown, automatic?: () => unknown) {
   const key = JSON.stringify(snapshot);
   const request = useRef<AbortController | null>(null);
   const [state, setState] = useState<{ key: string; busy: boolean; result?: T; error?: string }>({ key, busy: false });
@@ -23,6 +23,14 @@ export function useRulePreview<T>(call: Call, path: string, snapshot: unknown) {
       if (request.current === controller) request.current = null;
     }
   };
+  const refresh = useRef<() => void>(() => {});
+  useEffect(() => { refresh.current = () => { if (automatic) void run(automatic); }; });
+  const enabled = !!automatic;
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = window.setTimeout(() => refresh.current(), 60);
+    return () => window.clearTimeout(timer);
+  }, [key, enabled]);
   return {
     busy: state.key === key && state.busy,
     result: state.key === key ? state.result : undefined,

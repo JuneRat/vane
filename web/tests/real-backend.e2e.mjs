@@ -456,6 +456,48 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal(cdnResponses, 2, "simulated policy never fetches media");
   });
 
+  await t.test("live organizer recalculates 100 loaded files without another cloud read or saved plan", async () => {
+    const page = await context.newPage();
+    await page.goto(fixture.admin_url + "/#/storage/organizer");
+    await page.getByRole("button",{name:"新增规则",exact:true}).click();
+    const editor = page.getByRole("dialog",{name:"新增收件箱规则"});
+    await editor.getByLabel("选择收件箱目录").click();
+    await editor.getByRole("button",{name:"Inbox",exact:true}).click();
+    await editor.getByRole("button",{name:"选择当前目录"}).click();
+    await editor.getByRole("button",{name:"加载收件箱预览"}).click();
+    const live = editor.getByRole("region",{name:"实时整理预览"});
+    await live.getByText(/预演就绪 100 项/).waitFor();
+    await editor.getByText(/视频筛选 ·/).click();
+    const requests = [];
+    const track = req => {
+      if(req.method()!=="GET" || req.url().includes("/directories?")) requests.push(new URL(req.url()).pathname);
+    };
+    page.on("request",track);
+    const changes = Array(3).fill([["500 MiB", 0], ["100 MiB", 100]]).flat();
+    for (const [size, ready] of changes) {
+      const input = editor.getByLabel("最小主视频大小");
+      await input.evaluate((el,count) => el.addEventListener("change",() => {
+        window.previewElapsed = undefined;
+        const start=performance.now();
+        const panel=document.querySelector('[aria-label="实时整理预览"]');
+        const observer=new MutationObserver(() => {
+          if (!panel.textContent.includes("预演就绪 "+count+" 项")) return;
+          observer.disconnect();
+          window.previewElapsed=performance.now()-start;
+        });
+        observer.observe(panel,{childList:true,subtree:true,characterData:true});
+      },{once:true}),ready);
+      await input.selectOption({label:size});
+      await live.getByText(new RegExp("预演就绪 " + ready + " 项")).waitFor();
+      const duration = await page.evaluate(() => window.previewElapsed);
+      assert.ok(Number.isFinite(duration));
+      console.log("DAY-12", size, Math.round(duration), "ms");
+    }
+    page.off("request",track);
+    assert.deepEqual(requests, Array(changes.length).fill("/api/v1/previews/organizer-rule"));
+    await page.close();
+  });
+
   assert.deepEqual(pageErrors, [], "no uncaught errors from the real frontend");
   assert.deepEqual(
     await page.evaluate(() => window.cspViolations),

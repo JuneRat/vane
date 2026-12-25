@@ -422,9 +422,10 @@ async fn mount_storage(wire: &MockServer, cdn_url: &str) {
         .and(header("Authorization", "Bearer AT-NEW"))
         .and(query_param("cid", "0"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "state":true,"code":0,"count":1,
+            "state":true,"code":0,"count":2,
             "path":[{"cid":"0","name":""}],
-            "data":[{"fid":"9","pid":"0","fn":"Movies","fc":"0","fs":"0",
+            "data":[{"fid":"77","pid":"0","fn":"Inbox","fc":"0","fs":"0",
+                "upt":"1700000000","aid":"1","fta":"1"},{"fid":"9","pid":"0","fn":"Movies","fc":"0","fs":"0",
                 "upt":"1700000000","aid":"1","fta":"1"}]
         })))
         .mount(wire)
@@ -443,6 +444,23 @@ async fn mount_storage(wire: &MockServer, cdn_url: &str) {
         })))
         .mount(wire)
         .await;
+    let files: Vec<_> = (0..100)
+        .map(|i| {
+            json!({
+                "fid":(1000+i).to_string(),"pid":"77","fn":format!("Film{i}.2025.1080p.mkv"),
+                "fc":"1","fs":"209715200","sha1":"b".repeat(40),"pc":format!("preview{i}"),
+                "upt":"1700000000","aid":"1","fta":"1"
+            })
+        })
+        .collect();
+    for (offset, data) in [("0", files), ("100", vec![])] {
+        Mock::given(method("GET")).and(path("/open/ufile/files"))
+        .and(query_param("cid","77"))
+        .and(query_param("offset", offset))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "state":true,"code":0,"count":100,"path":[{"cid":"0","name":""},{"cid":"77","name":"Inbox"}],"data":data
+        }))).mount(wire).await;
+    }
     Mock::given(method("POST"))
         .and(path("/open/ufile/downurl"))
         .and(header("Authorization", "Bearer AT-NEW"))

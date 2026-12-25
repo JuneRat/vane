@@ -272,3 +272,121 @@ async fn shared_policy_preserves_inbox_destinations_and_requires_new_auto_consen
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM organizer_runs").fetch_one(&pool).await.unwrap(),0);
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn live_organizer_only_computes_until_explicit_review_and_rejects_source_drift() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        chains(&fx);
+        let account = create_account(&fx.app, "live-preview").await;
+        let id = create(&fx, account).await;
+        let rule = organizer::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .rule()
+            .unwrap();
+        let file = |id: &str, name: &str, size: u64| {
+            json!({
+                "file_id":id,"parent_id":"10","relative_path":name,"name":name,
+                "is_dir":false,"size_bytes":size.to_string()
+            })
+        };
+        let bytes = 4_294_967_296;
+        let entries = json!([
+            file("100", "ABP-123-ch.mp4", bytes),
+            file("101", "ABP-123-ch.zh.srt", 1024)
+        ]);
+        let edits = json!([{"file_id":"100","folder_name":"Film","file_stem":"Corrected"}]);
+        let live =
+            json!({"live":true,"config":rule.params().config,"entries":entries,"edits":edits});
+        let path = "/api/v1/previews/organizer-rule";
+        let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::Organizer, id)
+            .await
+            .unwrap();
+        let roots = PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncRoots, Uuid::nil())
+            .await
+            .unwrap();
+        fx.storage.ancestor_calls.lock().unwrap().clear();
+        let (status, result) = admin_call(
+            fx.app.clone(),
+            "POST",
+            path,
+            Some(TOKEN),
+            Some(live.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{result}");
+        assert!(result.get("run_id").is_none() && result.get("plan_hash").is_none());
+        assert!(result.to_string().contains("Corrected.zh.srt"), "{result}");
+        let mut collision = live.clone();
+        collision["entries"][1] = file("102", "XYZ-456.mp4", bytes);
+        collision["edits"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"file_id":"102","folder_name":"Film","file_stem":"Corrected"}));
+        let (status, result) =
+            admin_call(fx.app.clone(), "POST", path, Some(TOKEN), Some(collision)).await;
+        assert_eq!(status, 200);
+        assert_eq!(result["items"][0]["status"], "SKIP_PLAN_CONFLICT");
+        let mut bad = live;
+        bad["edits"][0]["folder_name"] = json!("../escape");
+        assert_eq!(
+            admin_call(fx.app.clone(), "POST", path, Some(TOKEN), Some(bad))
+                .await
+                .0,
+            400
+        );
+        assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
+        assert!(fx.storage.ancestor_calls.lock().unwrap().is_empty());
+        roots.unlock().await.unwrap();
+        guard.unlock().await.unwrap();
+        let review =
+            json!({"rule_hash":rule.fingerprint().unwrap(),"entries":entries,"edits":edits});
+        let url = format!("/api/v1/organizer/rules/{id}/plan");
+        let source = |size| {
+            vec![
+                sfile("100", "ABP-123-ch.mp4", size, "play1"),
+                sfile("101", "ABP-123-ch.zh.srt", 1024, "play2"),
+            ]
+        };
+        fx.storage
+            .dirs
+            .lock()
+            .unwrap()
+            .insert("10".into(), source(bytes + 1));
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                &url,
+                Some(TOKEN),
+                Some(review.clone())
+            )
+            .await
+            .0,
+            409
+        );
+        assert!(organizer::recent(&pool, &[id]).await.unwrap().is_empty());
+        fx.storage
+            .dirs
+            .lock()
+            .unwrap()
+            .insert("10".into(), source(bytes));
+        let (status, saved) =
+            admin_call(fx.app.clone(), "POST", &url, Some(TOKEN), Some(review)).await;
+        assert_eq!(status, 200, "{saved}");
+        assert!(saved["run_id"].is_string());
+        assert!(saved.to_string().contains("Corrected.zh.srt"));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM organizer_runs")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

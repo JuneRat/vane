@@ -1,4 +1,5 @@
 //! Preview-first organizer APIs; live execution requires an explicit config gate.
+use super::organizer_naming::{ManualEdit, apply_edits};
 use super::*;
 use crate::organizer_execution::write_enabled;
 use vane_db::repos::settings;
@@ -12,7 +13,7 @@ use std::collections::BTreeMap;
 use vane_db::repos::organizer as repo;
 use vane_organizer::{
     ExecutionJournal, InputEntry, ItemStatus, OrganizerEngine, OrganizerError, OrganizerPlan,
-    OrganizerPreview, OrganizerRule, OrganizerRuleConfig, OrganizerRuleParams,
+    OrganizerRule, OrganizerRuleConfig, OrganizerRuleParams,
 };
 
 #[derive(Deserialize)]
@@ -601,6 +602,10 @@ pub(super) async fn delete(
 #[serde(deny_unknown_fields)]
 pub(super) struct Sample {
     #[serde(default)]
+    live: bool,
+    #[serde(default)]
+    edits: Vec<ManualEdit>,
+    #[serde(default)]
     config: OrganizerRuleConfig,
     entries: Vec<InputEntry>,
     #[serde(default)]
@@ -609,10 +614,13 @@ pub(super) struct Sample {
 pub(super) async fn preview(
     State(state): State<Arc<AdminState>>,
     body: Result<Json<Sample>, JsonRejection>,
-) -> ApiResult<Json<OrganizerPreview>> {
-    let Json(input) = body.map_err(|_| ApiError::bad_request("样本请求格式错误或超过 256 KiB"))?;
-    if input.entries.len() > 256 || input.existing_target_names.len() > 256 {
-        return Err(ApiError::bad_request("样本最多 256 个条目"));
+) -> ApiResult<Json<Value>> {
+    let Json(input) = body.map_err(|_| ApiError::bad_request("预览请求格式错误或超过 256 KiB"))?;
+    if input.entries.len() > 256
+        || input.existing_target_names.len() > 256
+        || input.edits.len() > 256
+    {
+        return Err(ApiError::bad_request("预览最多 256 个条目"));
     }
     let exts = state
         .app
@@ -621,10 +629,65 @@ pub(super) async fn preview(
         .iter()
         .map(|e| e.as_str().to_owned())
         .collect::<Vec<_>>();
-    OrganizerEngine::with_video_extensions(input.config, &exts)
-        .and_then(|e| e.preview(input.entries, input.existing_target_names))
-        .map(Json)
-        .map_err(|e| ApiError::bad_request(e.to_string()))
+    let invalid = |e: OrganizerError| ApiError::bad_request(e.to_string());
+    let engine = OrganizerEngine::with_video_extensions(input.config, &exts).map_err(invalid)?;
+    if input.live {
+        // This unbound calculation cannot enter execution admission. In particular
+        // the client supplies no target occupancy, provider data or execution proof.
+        let (items, groups) = engine
+            .live_preview(
+                input.entries,
+                input.edits.into_iter().map(Into::into).collect(),
+            )
+            .map_err(invalid)?;
+        return Ok(Json(
+            json!({"items":items,"naming_groups":groups,"cleanup_mode":engine.config().cleanup_mode}),
+        ));
+    }
+    if !input.edits.is_empty() {
+        return Err(ApiError::bad_request("仅实时预览支持单项修正"));
+    }
+    let preview = engine
+        .preview(input.entries, input.existing_target_names)
+        .map_err(invalid)?;
+    Ok(Json(json!(preview)))
+}
+
+/// Browser facts only reject a changed source. Never use them as execution inputs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Review {
+    rule_hash: String,
+    entries: Vec<InputEntry>,
+    edits: Vec<ManualEdit>,
+}
+fn review(plan: OrganizerPlan, review: Option<Review>) -> ApiResult<OrganizerPlan> {
+    let Some(review) = review else {
+        return Ok(plan);
+    };
+    let actual = plan.snapshot();
+    if review.entries.len() > 256
+        || review.edits.len() > 256
+        || actual
+            .binding
+            .as_ref()
+            .is_none_or(|b| b.rule_hash != review.rule_hash)
+        || actual.entries.len() != review.entries.len()
+    {
+        return Err(ApiError::conflict("来源或规则已变化，请重新加载预览"));
+    }
+    let mut expected: BTreeMap<_, _> = review.entries.iter().map(|e| (&e.file_id, e)).collect();
+    for entry in &actual.entries {
+        if expected.remove(&entry.file_id).is_none_or(|e| {
+            e.parent_id != entry.parent_id
+                || e.relative_path != entry.relative_path
+                || e.is_dir != entry.is_dir
+                || (!e.is_dir && e.size_bytes != entry.size_bytes)
+        }) {
+            return Err(ApiError::conflict("来源已变化，请重新加载预览"));
+        }
+    }
+    apply_edits(plan, review.edits)
 }
 
 pub(super) fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
@@ -652,6 +715,7 @@ pub(super) fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPla
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
+    review: Option<Review>,
     target_dir_id: Option<String>,
     target_dir_path: Option<String>,
     addon_order: Option<Vec<String>>,
@@ -700,6 +764,7 @@ pub(super) async fn selection(
             },
         )
         .await?;
+        let plan = review(plan, body.review)?;
         let plan = super::organizer_naming::enhance(&state.app, &plan).await?;
         let run = repo::save_plan(&state.app.pool, id, &plan).await?;
         Ok(Json(plan_view(
@@ -715,6 +780,7 @@ pub(super) async fn selection(
 pub(super) async fn plan(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
+    draft: Option<Json<Review>>,
 ) -> ApiResult<Json<Value>> {
     let _permit = organizer_admission(&state.app).await?;
     locked(&state.app, id, async {
@@ -722,6 +788,7 @@ pub(super) async fn plan(
             .await?
             .ok_or_else(|| ApiError::not_found("rule"))?;
         let plan = workflow::scan_plan(&state.app, &row, async |plan| {
+            let plan = review(plan, draft.map(|Json(d)| d))?;
             super::organizer_naming::enhance(&state.app, &plan).await
         })
         .await?;

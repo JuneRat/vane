@@ -15,6 +15,7 @@ import { confirmDiscard, useUnsavedChanges } from "../../hooks/useUnsavedChanges
 import { cleanupLabels, numberedOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
 import { AddonEditor } from "./OrganizerAddons";
 import { OrganizerNamingProfile } from "./OrganizerNamingProfile";
+import { OrganizerLivePreview } from "./OrganizerLivePreview";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { RenamePipelineEditor } from "./RenamePipelineEditor";
 
@@ -62,7 +63,14 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dirty = useUnsavedChanges(editingAddon || JSON.stringify(draft) !== JSON.stringify(initial));
-  const preview = useRulePreview<OrganizerPlan>(call, "/api/v1/previews/organizer-rule", { config: draft.config, sample, existing });
+  const [testing, setTesting] = useState(false);
+  const sampleBody = () => ({
+    config: draft.config, entries: organizerSamples(sample, draft.config.min_video_bytes),
+    existing_target_names: (draft.config.append_folder || draft.config.merge_existing_folders)
+      ? existing.split("\n").map(s => s.trim()).filter(Boolean) : undefined,
+  });
+  const preview = useRulePreview<OrganizerPlan>(call, "/api/v1/previews/organizer-rule",
+    { config: draft.config, sample, existing }, testing ? sampleBody : undefined);
   const changeConfig = (patch: Partial<OrganizerConfig>) => setDraft((d) => {
     const config = { ...d.config, ...patch };
     const executableCleanup = config.cleanup_mode === "KEEP" || config.cleanup_mode === "MOVE_TO_TRASH_DIR";
@@ -225,9 +233,12 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
           : <p className="text-xs text-muted">选择保留杂项或移到杂项回收目录，并关闭 AI 兜底后可启用自动归档。</p>}
       </>}
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
-      <details>
+      {!manual && draft.source_dir_id && !directoryIssue && <OrganizerLivePreview
+        key={JSON.stringify([draft.account_id,draft.source_dir_id,draft.source_dir_path])} account={draft.account_id}
+        source={{id:draft.source_dir_id,path:draft.source_dir_path}} target={draft.target_dir_path} config={draft.config} busy={busy} />}
+      <details onToggle={e => { if (!e.currentTarget.open) setTesting(false); }}>
         <summary className="cursor-pointer text-sm font-medium text-ink">用样本测试整理规则</summary>
-        <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => void preview.run(() => ({ config: draft.config, existing_target_names: (draft.config.append_folder || draft.config.merge_existing_folders) ? existing.split("\n").map(s => s.trim()).filter(Boolean) : undefined, entries: organizerSamples(sample, draft.config.min_video_bytes) }))}>
+        <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => testing ? void preview.run(sampleBody) : setTesting(true)}>
         <Field><span>样本文件列表</span><Textarea className="font-mono" value={sample} onChange={(e) => setSample(e.target.value)} /></Field>
         {preview.result && <OrganizerPlanView key={preview.result.plan_hash} plan={preview.result} />}
         </RulePreview>

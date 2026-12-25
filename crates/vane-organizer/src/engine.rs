@@ -308,6 +308,24 @@ impl OrganizerEngine {
         .map(|p| p.plan)
     }
 
+    /// Display-only rows. Apply manual cleanup protection without changing
+    /// the snapshot or hash semantics of unbound sample plans.
+    pub fn live_preview(
+        &self,
+        entries: Vec<InputEntry>,
+        edits: Vec<super::NamingCandidate>,
+    ) -> Result<(Vec<PlanItem>, Vec<super::NamingGroup>), OrganizerError> {
+        let plan = self.plan_with_candidates(entries, vec![], None, edits, BTreeMap::new())?;
+        let groups = plan.naming_groups();
+        let mut items = plan.items;
+        if self.config.cleanup_mode == CleanupMode::Delete {
+            for item in items.iter_mut().filter(|item| item.remove_source_dir) {
+                self.protect_leftovers(item);
+            }
+        }
+        Ok((items, groups))
+    }
+
     /// Bounded local sample evaluation with step diagnostics. No upstream access.
     pub fn preview(
         &self,
