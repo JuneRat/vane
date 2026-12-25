@@ -2,13 +2,12 @@
 
 已有项目先用 `docker compose config --services` 确认模式。NAS 单文件模板默认由应用在启动时自动迁移数据库；仓库根目录的高级加固模板提供独立 `migrate` 服务和双数据库角色分离，见[其他模板](#其他模板)。旧单容器和 0.4 的数据不能直接导入。
 
-**从 v0.6.0 切换到源码开发版**  请先停写、核对未决操作并保留旧库和旧目录。另建专用空库和独立空输出目录，使用同一构建的服务与备份工具，重新扫码并同步，验证收录和播放后再切换。旧库、旧备份和缺少 UID 的 STRM 无法直接沿用。不要修改迁移记录或删除旧卷。下列发布镜像仍是 v0.6.0。
+**从 v0.6.0 切换到 v0.7.0**  请先停写、核对未决操作并保留旧库和旧目录。另建专用空库和独立空输出目录，使用同一构建的服务与备份工具，重新扫码并同步，验证收录和播放后再切换。旧库、旧备份和缺少 UID 的 STRM 无法直接沿用。不要修改迁移记录或删除旧卷。
 
 ## 单文件 Compose
 
 <!-- repository-install -->
-[deploy/nas](../deploy/nas) 下的两份默认模板均使用 `ghcr.io/junerat/vane:v0.6.0` 双架构镜像，也可直接从 [GitHub Releases](https://github.com/JuneRat/vane/releases/tag/v0.6.0) 下载发布包。从源码自行构建时，在仓库根运行 `docker build -t vane:nas-local .` 并在 `.env` 设置 `VANE_IMAGE=vane:nas-local` 即可。旧版 Beta 5 三端口模板归档于 `deploy/nas/beta4/`。首次安装请使用新项目、空媒体目录和空库。
-**版本提示**　下述临时密码、环境变量重置和启动等待适用于当前源码构建的镜像。仓库模板的默认标签仍是已发布的 v0.6.0。使用该版本时请配套使用发布包，按原流程从容器首次启动输出获取初始化码。旧镜像不支持 `VANE_ADMIN_PASSWORD`。
+[deploy/nas](../deploy/nas) 下的两份默认模板均使用 `ghcr.io/junerat/vane:v0.7.0` 双架构镜像，也可直接从 [GitHub Releases](https://github.com/JuneRat/vane/releases/tag/v0.7.0) 下载发布包。从源码自行构建时，在仓库根运行 `docker build -t vane:nas-local .` 并在 `.env` 设置 `VANE_IMAGE=vane:nas-local` 即可。旧版 Beta 5 三端口模板归档于 `deploy/nas/beta4/`。首次安装请使用新项目、空媒体目录和空库。
 
 <!-- /repository-install -->
 
@@ -22,7 +21,7 @@
    - `VANE_ADMIN_PASSWORD` 可选，通常留空。仅在需要指定或重置密码时使用，见[首次登录与密码恢复](#首次登录与密码恢复)。
    - `VANE_BIND_ADDR`：默认 `0.0.0.0`（仅用于可信局域网），可限定为私网网卡地址。
 3. 运行 `docker compose up -d`。服务健康后访问 `http://NAS_IP:10032`，按[首次登录与密码恢复](#首次登录与密码恢复)完成设密。
-4. 从首页[连接 115 并新建同步目录](guide.md#从空项目到第一部影片)。源码开发版可在创建表单中首次配置 NAS 地址，通过局域网 IPv4 访问时会预填地址。已有地址和取源权限在「设置 → NAS 地址」管理。也可填写同 Docker 网络服务名（如 `vane`）、内网主机名、Tailscale CGNAT 或 IPv6 ULA 地址。此项决定 STRM 解析地址，不改变 Docker 端口绑定。
+4. 从首页[连接 115 并新建同步目录](guide.md#从空项目到第一部影片)。v0.7.0 可在创建表单中首次配置 NAS 地址，通过局域网 IPv4 访问时会预填地址。已有地址和取源权限在「设置 → NAS 地址」管理。也可填写同 Docker 网络服务名（如 `vane`）、内网主机名、Tailscale CGNAT 或 IPv6 ULA 地址。此项决定 STRM 解析地址，不改变 Docker 端口绑定。
 
 ### 首次登录与密码恢复
 
@@ -131,7 +130,7 @@ format 3 要求原版本、精确迁移历史、同一快照的 `vane.dump` 与�
 
 首次启动时，core/all 自动在数据目录生成 32 字节的 `master.key`，后续启动和恢复必须使用与数据库配对的原文件。已绑定数据库缺少文件时，服务停止启动。备份脚本从完整快照读取该文件，清单固定为 `key_mode=file`，演练只读挂载快照。请限制备份访问权限，拿到整套备份的人也能读取其中的凭据。
 
-源码开发版已移除 `VANE_MASTER_KEY`、TOML 的 `master_key`、启动参数 `--master-key` 和备份参数 `--key-mode`。旧环境密钥或口令实例请保留原版本、原配置和密钥材料，使用匹配的旧版工具恢复。没有自动转换流程。使用新版本重新部署时，另建空库和独立数据目录，重新授权。Web 管理密码仍单独保存哈希。
+v0.7.0 已移除 `VANE_MASTER_KEY`、TOML 的 `master_key`、启动参数 `--master-key` 和备份参数 `--key-mode`。旧环境密钥或口令实例请保留原版本、原配置和密钥材料，使用匹配的旧版工具恢复。没有自动转换流程。使用新版本重新部署时，另建空库和独立数据目录，重新授权。Web 管理密码仍单独保存哈希。
 
 ## 停服备份
 

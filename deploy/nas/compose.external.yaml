@@ -1,5 +1,5 @@
 # Vane NAS 外部数据库部署（PostgreSQL 15+，仅需设置 VANE_DATABASE_URL；请使用专用空库）
-# 首次启动后查看容器日志获取登录凭据（v0.6.0 为初始化码，源码开发版为临时密码）。
+# 首次启动后查看容器日志获取临时密码。
 # 访问 http://<NAS_IP>:10032 完成设置。VANE_ADMIN_PASSWORD 需使用支持该选项的新版镜像。
 services:
   pgtools:
@@ -14,8 +14,8 @@ services:
       VANE_DATABASE_URL: ${VANE_DATABASE_URL:?请配置外部 PostgreSQL 连接地址}
 
   vane:
-    # 默认使用 v0.6.0 双架构镜像；本地自构建可在 .env 设置 VANE_IMAGE=vane:nas-local
-    image: ${VANE_IMAGE:-ghcr.io/junerat/vane:v0.6.0}
+    # 默认使用 v0.7.0 双架构镜像；本地自构建可在 .env 设置 VANE_IMAGE=vane:nas-local
+    image: ${VANE_IMAGE:-ghcr.io/junerat/vane:v0.7.0}
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
