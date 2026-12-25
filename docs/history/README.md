@@ -4,9 +4,9 @@
 
 ## 产品研究
 
-[2026-12-18 综合结论](../roadmap.md#产品评审结论) · [Codex 独立评审](research/product-review-codex-2026-12-18.md) · [独立产品评审与交叉复核](research/product-review.md) · [前期竞品调研](research/competitive-analysis-2026-12.md)
+[综合评审与原候选排序](research/roadmap-b109a5a.md#产品评审结论) · [Codex 独立评审](research/product-review-codex-2026-12-18.md) · [独立产品评审与交叉复核](research/product-review.md) · [前期竞品调研](research/competitive-analysis-2026-12.md)
 
-评审保留原判断，优先级与证据冲突以综合结论为准。历史 Git 快照 [ff7be44](https://github.com/JuneRat/vane/tree/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/) 可查旧专题、[六 Crate 与旧数据库](https://github.com/JuneRat/vane/tree/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference)和[过往交接及计划](https://github.com/JuneRat/vane/tree/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/history)。
+评审保留原判断。当前优先级见[路线图](../roadmap.md#交付优先级)。历史 Git 快照 [ff7be44](https://github.com/JuneRat/vane/tree/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/) 可查旧专题、[六 Crate 与旧数据库](https://github.com/JuneRat/vane/tree/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference)和[过往交接及计划](https://github.com/JuneRat/vane/tree/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/history)。
 
 ## 切换与发布
 
