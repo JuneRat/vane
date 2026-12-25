@@ -444,6 +444,61 @@ mod tests {
     }
 
     #[test]
+    fn rename_preflight_checks_identity_and_restores_only_verified_ids() {
+        let (original, example, _) = fixture();
+        let mut p = original.params().clone();
+        p.source_dir_id.clear();
+        p.source_dir_path.clear();
+        p.target_dir_id.clear();
+        p.target_dir_path.clear();
+        let policy = OrganizerRule::new(p).unwrap();
+        assert!(policy.rename_selection("0", "/", None).is_err());
+        assert!(original.rename_selection("10", "/Inbox", None).is_err());
+        assert!(policy.with_selection("10", "/Inbox", None, None).is_err());
+        let (archive, _) = policy
+            .with_selection("10", "/Inbox", None, Some(("20", "/Archive")))
+            .unwrap();
+        assert!(!archive.params().config.rename_only);
+        let (bound, binding) = policy.rename_selection("10", "/Inbox", None).unwrap();
+        assert!(OrganizerRule::new(bound.params().clone()).is_err());
+        let engine = OrganizerEngine::new(bound.params().config.clone()).unwrap();
+        let entry = example.snapshot().entries[0].clone();
+        let plan = engine
+            .plan(vec![entry.clone()], vec![], Some(binding))
+            .unwrap();
+        let selected = vec![plan.items()[0].item_id().to_owned()];
+        let create = |e: &crate::InputEntry| {
+            ExecutionJournal::new(
+                uuid::Uuid::now_v7().to_string(),
+                uuid::Uuid::now_v7().to_string(),
+                &plan,
+                selected.clone(),
+                [(e.file_id.clone(), ExecutionFact::from_input(e))].into(),
+            )
+        };
+        let mut stale = entry.clone();
+        stale.sha1 = Some("b".repeat(40));
+        assert!(create(&stale).is_err());
+        let mut journal = create(&entry).unwrap();
+        complete(&mut journal);
+        let done = ExecutionCompletion::new(&plan, &journal, &policy).unwrap();
+        assert_eq!(done.snapshot().renamed_ids, [entry.file_id]);
+        let mut forged = done.snapshot().clone();
+        forged.renamed_ids.push("999".into());
+        assert!(ExecutionCompletion::restore(&plan, &journal, forged).is_err());
+        let mut task = SyncTaskBinding {
+            task_id: uuid::Uuid::now_v7().to_string(),
+            root_id: "10".into(),
+            root_path: "/Inbox".into(),
+            relative_path: String::new(),
+        };
+        let bind = |task| SyncHandoff::new(&done, uuid::Uuid::now_v7().to_string(), 0, Some(task));
+        assert!(bind(task.clone()).is_ok());
+        task.root_id = "11".into();
+        assert!(bind(task).is_err());
+    }
+
+    #[test]
     fn append_checks_collision_preserves_original_and_hands_off_existing_id() {
         let (base, p, _) = fixture();
         let mut params = base.params().clone();

@@ -1781,3 +1781,42 @@ async fn organizer_in_place_renames_directory_without_touching_descendants() {
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn organizer_in_place_recovers_lost_reply_without_a_default_target() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx,wire)=fixture_with(&pool,|w| Box::pin(mount_instant_flow(w))).await;
+        suspend_periodic_for_test(&fx.app).await;
+        crate::organizer_cases::chains(&fx);
+        let account=create_account(&fx.app,"in-place").await;
+        let (code,rule)=admin_call(fx.app.clone(),"POST","/api/v1/organizer/rules",Some(TOKEN),Some(json!({
+            "manual":true,"name":"rename","account_id":account.to_string(),"config":{"cleanup_mode":"DELETE"}
+        }))).await;
+        assert_eq!(code,201,"{rule}");
+        let p=provider(&fx,&wire,Fault::LostReply,1,Arc::new(AtomicBool::new(false)),0).await;
+        enable_live(&fx,true).await;
+        let uri=format!("/api/v1/organizer/rules/{}/selection",rule["id"].as_str().unwrap());
+        let selection=json!({"rename_only":true,"account_id":account.to_string(),"rule_hash":rule["rule_hash"],"parent_id":"10","parent_path":"/Inbox","ids":["100"]});
+        let preview=||admin_call(fx.app.clone(),"POST",&uri,Some(TOKEN),Some(selection.clone()));
+        set_dir(&fx.storage,"10",vec![hashed("100","ABP-123-ch.mp4"),hashed("101","unselected.mp4")]);
+        let mut missing=selection.clone();
+        missing["rename_only"]=json!(false);
+        let (code,_)=admin_call(fx.app.clone(),"POST",&uri,Some(TOKEN),Some(missing)).await;
+        assert!((400..500).contains(&code));
+        let (status,plan)=preview().await;
+        assert_eq!(status,200,"{plan}");
+        let id=start_live(&fx,Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap(),plan["plan_hash"].as_str().unwrap(),vec![plan["items"][0]["item_id"].as_str().unwrap().to_owned()]).await;
+        let done=wait_execution(&fx,id).await;
+        assert_eq!(done.journal.snapshot().status,Status::NeedsReview);
+        assert_eq!(done.journal.snapshot().steps[0].status,StepStatus::InFlight);
+        assert!(sync_request_ids(&pool,id).await.is_empty());
+        assert_eq!(p.calls.load(SeqCst),1);
+        let (status,_) = admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/executions/{id}/resume"),Some(TOKEN),Some(json!({}))).await;
+        assert_eq!(status,202);
+        assert_eq!(wait_execution(&fx,id).await.journal.snapshot().status,Status::Completed);
+        assert_eq!(p.calls.load(SeqCst),1);
+        assert_eq!(sync_request_ids(&pool,id).await.len(),1);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}

@@ -124,7 +124,9 @@ pub(super) struct Draft {
     source_dir_id: String,
     #[serde(default)]
     source_dir_path: String,
+    #[serde(default)]
     target_dir_id: String,
+    #[serde(default)]
     target_dir_path: String,
     trash_dir_id: Option<String>,
     trash_dir_path: Option<String>,

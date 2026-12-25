@@ -45,13 +45,14 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
-  const [renameOnly,setRenameOnly] = useState(false);
+  const [mode,setMode] = useState<{key:string;rename:boolean}>();
   const [picked, setPicked] = useState<string[]>([]);
   const [policy, setPolicy] = useState(route.query.get("policy") ?? "");
   const choices = rules.filter(r => r.manual && r.account_id === account.id && r.enabled !== false && !r.retired_at);
   const rule = choices.find(r => r.id === policy);
   const [override, setOverride] = useState<{key:string; order:string[]}>();
   const key = JSON.stringify([rule?.id, rule?.rule_hash]);
+  const renameOnly = mode?.key === key ? mode.rename : !!rule && !rule.target_dir_id;
   const [picking, setPicking] = useState(false);
   const [destination, setDestination] = useState<{key: string; dir: Directory}>();
   const target = destination?.key === key ? destination.dir : undefined;
@@ -118,7 +119,7 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
         <span className="text-xs text-secondary">已选 {picked.length} / 200 项</span>
         <Button variant="ghost" size="sm" disabled={busy || !picked.length} onClick={() => setPicked([])}>清空选择</Button>
         <div className="min-w-0 grow">
-          <Select aria-label="整理策略" value={rule?.id ?? ""} disabled={busy} onChange={e => {setDestination(undefined); setPicking(false); setOverride(undefined); setPolicy(e.target.value);}}>
+          <Select aria-label="整理策略" value={rule?.id ?? ""} disabled={busy} onChange={e => {setDestination(undefined); setPicking(false); setOverride(undefined); setMode(undefined); setPolicy(e.target.value);}}>
             <option value="">选择整理策略</option>
             {choices.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
           </Select>
@@ -131,15 +132,15 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
         </div>
         <AddonOrder title={rule.name} addons={rule.config.addons} order={order} disabled={busy} change={order => setOverride({key,order})} />
       </div>}
-      {rule && !atRoot && <label className="flex items-center gap-2 text-sm"><Input type="checkbox" checked={renameOnly} disabled={busy} onChange={e => setRenameOnly(e.target.checked)} />原地改名</label>}
-      {rule && !renameOnly && <p className="text-xs text-secondary wrap-anywhere">归档至 {target?.path ?? rule.target_dir_path} · {rule.auto_trigger_sync ? "整理后触发入库" : "不触发入库"}</p>}
+      {rule && !atRoot && <label className="flex items-center gap-2 text-sm"><Input type="checkbox" checked={renameOnly} disabled={busy} onChange={e => setMode({key,rename:e.target.checked})} />原地改名</label>}
+      {rule && !renameOnly && <p className="text-xs text-secondary wrap-anywhere">{target || rule.target_dir_id ? "归档至 " + (target?.path ?? rule.target_dir_path) : "请先选择本次归档目标"} · {rule.auto_trigger_sync ? "整理后触发入库" : "不触发入库"}</p>}
       {rule && !renameOnly && <div className="flex gap-2">
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => setPicking(true)}>更改本次归档目标</Button>
-        {target && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDestination(undefined)}>恢复默认目标</Button>}
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => setPicking(true)}>{rule.target_dir_id || target ? "更改本次归档目标" : "选择本次归档目标"}</Button>
+        {target && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDestination(undefined)}>{rule.target_dir_id ? "恢复默认目标" : "清除目标"}</Button>}
         {picking && <DirectoryBrowser call={call} accountId={account.id} onClose={() => setPicking(false)}
           onSelect={dir => { setDestination({key, dir}); setPicking(false); }} />}
       </div>}
-      {page && rule && !atRoot && !!picked.length && !error && <OrganizerLivePreview
+      {page && rule && (renameOnly || target || rule.target_dir_id) && !atRoot && !!picked.length && !error && <OrganizerLivePreview
         revision={key + String(renameOnly)} account={account.id} source={page.current} selected={listingEntries(page).filter(e => selected.has(e.file_id))}
         config={{...rule.config, addon_order:order,...(renameOnly ? {rename_only:true,cleanup_mode:"KEEP" as const,append_folder:undefined,merge_existing_folders:false} : {})}} target={renameOnly ? page.current.path : target?.path ?? rule.target_dir_path} busy={busy || loading}
         check={review => preview(rule, page, picked, rule.config.addons?.length ? order : undefined, renameOnly ? undefined : target, review, renameOnly || undefined)} />}

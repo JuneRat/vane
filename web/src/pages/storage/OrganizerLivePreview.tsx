@@ -120,8 +120,8 @@ function Results({entries, config, target, source, busy, check, selected}: Omit<
     {active && <div className="space-y-2">
       <p className="text-xs wrap-anywhere">{entries.find(e => e.file_id === active.file_id)?.relative_path}</p>
       <div className="grid gap-2 sm:grid-cols-2">
-        <Field>目标文件夹<Input disabled={busy} value={active.folder_name} onChange={e => change({...active, folder_name:e.target.value})}/></Field>
-        <Field>视频基名<Input disabled={busy} value={active.file_stem} onChange={e => change({...active, file_stem:e.target.value})}/></Field>
+        {!config.rename_only && <Field>目标文件夹<Input disabled={busy} value={active.folder_name} onChange={e => change({...active, folder_name:e.target.value})}/></Field>}
+        <Field>视频基名<Input disabled={busy} value={active.file_stem} onChange={e => change({...active, file_stem:e.target.value,folder_name:config.rename_only ? e.target.value : active.folder_name})}/></Field>
       </div>
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => {setEdits(old => old.filter(e => e.file_id !== active.file_id)); setActive(undefined);}}>撤销本项修改</Button>
     </div>}

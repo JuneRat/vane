@@ -206,6 +206,9 @@ impl IsolationCheck {
     pub(crate) fn rule(&self, rule: &OrganizerRule) -> WorkflowResult<()> {
         let p = rule.params();
         if rule.manual() {
+            if p.target_dir_id.is_empty() {
+                return Ok(());
+            }
             if self
                 .roots
                 .get(&p.target_dir_id)

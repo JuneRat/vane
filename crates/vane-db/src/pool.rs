@@ -162,7 +162,7 @@ async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool
     let expected = if previous {
         if expected.iter().map(|m| m.version).ne([
             2026122302, 2026122303, 2026122304, 2026122401, 2026122402, 2026122501, 2026122502,
-            2026122503,
+            2026122503, 2026122504,
         ]) {
             return Ok(false);
         }
@@ -183,6 +183,10 @@ async fn migration_history_matches(conn: &mut sqlx::PgConnection, previous: bool
                 AND to_regclass('public.library_event_hints_idx') IS NULL
                 AND NOT EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.sync_tasks')
                 AND attname='catchup_dirs' AND NOT attisdropped)",
+            8 => "SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.library_requests')
+                AND conname='library_request_scope_policy' AND convalidated)
+                AND EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.organizer_rules')
+                AND attname='target_dir_id' AND attnotnull AND NOT attisdropped)",
             7 => "SELECT EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.library_requests')
                 AND conname='library_request_policy' AND convalidated)
                 AND EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.organizer_rules')

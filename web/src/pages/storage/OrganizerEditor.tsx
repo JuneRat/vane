@@ -90,7 +90,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
       event.preventDefault(); if (busy || directoryIssue || editingAddon) return; setBusy(true); setError("");
       try {
         if (!manual && (!draft.source_dir_id || !draft.source_dir_path)) throw new Error("请选择收件箱目录");
-        if (!draft.target_dir_id || !draft.target_dir_path) throw new Error("请选择归档目标目录");
+        if ((!manual || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" || draft.config.append_folder) && (!draft.target_dir_id || !draft.target_dir_path)) throw new Error("请选择归档目标目录");
         if (draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" && (!draft.trash_dir_id || !draft.trash_dir_path))
           throw new Error("请选择杂项回收目录");
         if (draft.config.ai_fallback_enabled && !draft.config.ai_provider_version) throw new Error("请选择 AI 命名服务或关闭 AI 兜底");
@@ -105,7 +105,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
       finally { setBusy(false); }
     }}>
       <h3 className="text-sm font-semibold text-ink">1 · {manual ? "选择归档位置" : "选择来源和归档位置"}</h3>
-      {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。归档位置为默认值，手动整理时可以改选。收件箱引用后使用各自的目标。</p>}
+      {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。原地改名无需归档目标。归档时可临时选择，指定杂项回收目录或追加目录时需先设默认目标。收件箱引用后使用各自的目标。</p>}
       {linked.length > 0 && <p className="text-sm text-warn">引用此策略的收件箱 · {linked.map(r => r.name).join("、")}。修改处理规则后需重新开启自动归档。</p>}
       <FieldGrid>
         <Field><span>{manual ? "策略名称" : "规则名称"}</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
@@ -131,6 +131,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
           <Field><span>{title}</span><div className="flex min-w-0 gap-2">
             <Input readOnly aria-label={`${title}路径`} value={draft[`${prefix}_dir_path`] || ""} placeholder="请选择目录" />
             <Button type="button" aria-label={`选择${title}`} variant="secondary" disabled={!draft.account_id} onClick={() => setPicker(prefix)}>浏览</Button>
+            {manual && prefix === "target" && draft.target_dir_id && <Button type="button" variant="ghost" onClick={() => setDraft({...draft,target_dir_id:"",target_dir_path:""})}>清除目标</Button>}
           </div></Field>
           {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setError(""); setDraft({ ...draft, name: !named && prefix === "source" ? d.name.slice(0,128) : draft.name, config: prefix === "target" && !draft.policy_id ? { ...draft.config, append_folder: undefined } : draft.config, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
         </div>;
@@ -232,7 +233,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
           ? <Switch label="自动归档" description="仅在收到网盘事件后等待 60 秒检查，再等至少 60 秒复查。无事件授权时请手动整理。仅归档连续两次稳定的新增作品。下载未完成、冲突和隔离项保留原位。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
           : <p className="text-xs text-muted">选择保留杂项或移到杂项回收目录，并关闭 AI 兜底后可启用自动归档。</p>}
       </>}
-      <p className="text-xs text-secondary wrap-anywhere">{archiveSummary(tasks, draft)}</p>
+      <p className="text-xs text-secondary wrap-anywhere">{manual && !draft.target_dir_id ? "按本次操作的实际目录匹配入库任务。" : archiveSummary(tasks, draft)}</p>
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
       {!manual && draft.source_dir_id && !directoryIssue && <OrganizerLivePreview
         key={JSON.stringify([draft.account_id,draft.source_dir_id,draft.source_dir_path])} account={draft.account_id}
@@ -246,7 +247,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
       </details>
       {error && <p role="alert" className="text-xs text-danger wrap-anywhere">{error}</p>}
       <div className="sticky bottom-0 space-y-2 rounded-lg border border-line bg-surface p-3">
-      <p className="text-xs text-secondary wrap-anywhere">{manual ? "手动选择" : draft.source_dir_path || "未选收件箱"} → {draft.target_dir_path || "未选归档目录"} · {draft.config.auto_execute ? "自动归档" : "手动确认"}</p>
+      <p className="text-xs text-secondary wrap-anywhere">{manual ? "手动选择" : draft.source_dir_path || "未选收件箱"} → {draft.target_dir_path || (manual ? "原地改名或临时选目标" : "未选归档目录")} · {draft.config.auto_execute ? "自动归档" : "手动确认"}</p>
       <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" disabled={!!directoryIssue || editingAddon} loading={busy}>{manual ? "保存策略" : "保存规则"}</Button></div></div>
     </form>
   </Drawer>;

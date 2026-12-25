@@ -4692,6 +4692,51 @@ test("download deletion returns to the previous page when the last record is rem
   assert.deepEqual(reads,[1,2,1]);
 });
 
+test("drive browser previews a targetless policy and confirms rename without archive or cleanup", async t => {
+  const root={id:"0",name:"",path:"/"};
+  const inbox={id:"10",name:"视频",path:"/视频"};
+  const video={id:"100",name:"旧片名.mkv",size_bytes:"200000000"};
+  const policy={...organizerRule,manual:true,source_dir_id:"",source_dir_path:"",target_dir_id:"",target_dir_path:"",
+    config:{...organizerConfig,cleanup_mode:"DELETE"},rule_hash:"b".repeat(64)};
+  let selection;
+  const page=await consolePage(t,{handle(req){
+    const url=new URL(req.url());
+    if(url.pathname.endsWith("/organizer/rules"))return {json:{rules:[policy],write_enabled:true}};
+    if(url.pathname.endsWith("/directories"))return {json:url.searchParams.get("parent_id")==="10" ?
+      {current:inbox,breadcrumbs:[root,inbox],directories:[],files:[video],next_offset:null} :
+      {current:root,breadcrumbs:[root],directories:[inbox],files:[],next_offset:null}};
+    if(url.pathname.endsWith("/previews/organizer-rule") || url.pathname.endsWith("/selection")){
+      const payload=req.postDataJSON();
+      if(payload.review) selection=payload;
+      const source=(payload.review ?? payload).entries[0];
+      return {json:{...organizerPlan,source_path:inbox.path,target_path:inbox.path,rule_hash:policy.rule_hash,
+        items:[{...organizerPlan.items[0],item_id:"ready",cleanup:[],remove_source_dir:false,folder_name:null,
+          source:{source_id:video.id,source_name:video.name,is_dir:false},files:[{source,target_name:"新片名.mkv"}]}],
+        rename_only:true,cleanup_mode:"KEEP",write_enabled:true,execution_supported_item_ids:["ready"]}};
+    }
+  }});
+  await go(page,"storage/files");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  await button("视频").click();
+  await page.getByLabel("整理策略",{exact:true}).selectOption("org1");
+  const mode=page.getByLabel("原地改名",{exact:true});
+  assert.equal(await mode.isChecked(),true);
+  await mode.uncheck();
+  await button("选择本次归档目标").waitFor();
+  await mode.check();
+  await page.getByLabel("选择 旧片名.mkv",{exact:true}).check();
+  await button("核对执行计划").click();
+  await page.getByRole("region",{name:"预演结果"}).waitFor();
+  assert.equal(selection.rename_only,true);
+  assert.equal(selection.target_dir_id,undefined);
+  assert.equal(selection.target_dir_path,undefined);
+  await page.getByRole("region",{name:"预演结果"}).getByLabel("选择 旧片名.mkv",{exact:true}).check();
+  await button("执行选中整理（1）").click();
+  const dialog=page.getByRole("dialog",{name:"确认操作"});
+  await dialog.getByText(/原地改名 1 项.*不移动、不清理/).waitFor();
+  await page.keyboard.press("Escape");
+});
+
 test("drive browser creates a manual strategy, selects mixed entries across pages and only previews", async t => {
   const root = {id:"0",name:"",path:"/"};
   const inbox = {id:"10",name:"下载目录",path:"/下载目录"};

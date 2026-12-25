@@ -76,9 +76,17 @@ impl OrganizerRule {
                 "手动策略不能定时执行或隔离来源",
             ));
         }
+        let unbound =
+            manual && params.target_dir_id.is_empty() && params.target_dir_path.is_empty();
+        if unbound && (params.trash_dir_id.is_some() || params.config.append_folder.is_some()) {
+            return Err(OrganizerError::InvalidRule(
+                "指定回收目录或追加目录时需要默认归档目标",
+            ));
+        }
+        let skip_roots = usize::from(manual) + usize::from(unbound);
         for id in [&params.source_dir_id, &params.target_dir_id]
             .into_iter()
-            .skip(usize::from(manual))
+            .skip(skip_roots)
         {
             if !canonical_id(id) || id == "0" {
                 return Err(OrganizerError::InvalidRule(
@@ -86,13 +94,13 @@ impl OrganizerRule {
                 ));
             }
         }
-        if params.source_dir_id == params.target_dir_id {
+        if !manual && params.source_dir_id == params.target_dir_id {
             return Err(OrganizerError::InvalidRule("source and target must differ"));
         }
         params.config = OrganizerEngine::new(params.config)?.config().clone();
         for path in [&mut params.source_dir_path, &mut params.target_dir_path]
             .into_iter()
-            .skip(usize::from(manual))
+            .skip(skip_roots)
         {
             *path = valid_path(path)?;
         }
@@ -225,6 +233,9 @@ impl OrganizerRule {
         order: Option<&[String]>,
         target: Option<(&str, &str)>,
     ) -> Result<(Self, PlanBinding), OrganizerError> {
+        if target.is_none() && self.params.target_dir_id.is_empty() {
+            return Err(OrganizerError::InvalidRule("请选择归档目标或原地改名"));
+        }
         let mut source = self.at_target(target)?.with_source(id, path)?;
         if let Some(order) = order {
             source.params.config.addon_order = order.to_vec();
