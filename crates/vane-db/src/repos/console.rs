@@ -72,6 +72,17 @@ pub async fn task_summaries(
     active AS (SELECT DISTINCT ON(task_id) task_id,jsonb_build_object('id',id,'run_seq',run_seq,'mode',mode,'status',status,'cancel_requested',cancel_requested,'started_at',started_at) AS run
         FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN') AND ($1::uuid IS NULL OR task_id=$1) ORDER BY task_id,started_at DESC,id DESC)
     SELECT t.id,jsonb_build_object('has_records',(SELECT m.id FROM media_files m WHERE m.task_id=t.id ORDER BY m.id LIMIT 1) IS NOT NULL OR EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id) OR p.task_id IS NOT NULL,
+        'initial_scan',CASE
+            WHEN EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id AND r.mode='FULL'
+                AND r.scope_kind='subtree' AND r.scope_path='' AND r.status='COMPLETED' AND r.failed_dirs=0)
+            THEN 'complete'
+            ELSE COALESCE((SELECT CASE
+                    WHEN r.status='CANCELLED' THEN 'cancelled'
+                    WHEN r.status='COMPLETED' AND r.failed_dirs=0 AND r.scope_path<>'' THEN 'sampled'
+                    WHEN r.status='ABORTED_ERROR' OR r.failed_dirs>0 THEN 'failed'
+                    ELSE 'unconfirmed' END
+                FROM sync_runs r WHERE r.task_id=t.id AND r.mode='FULL' AND r.scope_kind='subtree'
+                ORDER BY r.run_seq DESC LIMIT 1),'unconfirmed') END,
         'output_catchup',CASE WHEN t.needs_output_catchup THEN (SELECT jsonb_agg(path ORDER BY path) FROM jsonb_object_keys(t.catchup_dirs) AS paths(path)) END,
         'output_review',t.needs_output_catchup AND t.catchup_dirs IS NULL,
         'multi_output',t.source_task_id IS NOT NULL OR EXISTS(SELECT 1 FROM sync_tasks output WHERE output.source_task_id=t.id),

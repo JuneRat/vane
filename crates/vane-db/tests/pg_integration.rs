@@ -2681,3 +2681,33 @@ async fn prewarm_upgrade_from_2504_requires_intact_history() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn initial_scan_requires_successful_complete_root_and_survives_later_failures() {
+    let Some(pool) = pool().await else { return };
+    let a = account(&pool, &key()).await;
+    let t = task_for(&a, &format!("/mnt/{}", tag()));
+    sync_tasks::insert(&pool, &t).await.unwrap();
+    let id = t.id().as_uuid();
+    for (seq, (mode, path, status, failed, expected)) in [
+        ("INCREMENTAL", "", "COMPLETED", 0, "unconfirmed"),
+        ("FULL", "sample", "COMPLETED", 0, "sampled"),
+        ("FULL", "", "CANCELLED", 0, "cancelled"),
+        ("FULL", "", "ABORTED_ERROR", 0, "failed"),
+        ("FULL", "", "COMPLETED", 1, "failed"),
+        ("FULL", "", "COMPLETED", 0, "complete"),
+        ("FULL", "other", "CANCELLED", 0, "complete"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query("INSERT INTO sync_runs(task_id,run_seq,mode,scope_path,status,failed_dirs,finished_at) VALUES ($1,$2,$3,$4,$5,$6,now())")
+        .bind(id).bind(seq as i64 + 1).bind(mode).bind(path).bind(status).bind(failed).execute(&pool).await.unwrap();
+        let summary = vane_db::repos::console::task_summaries(&pool, Some(id))
+            .await
+            .unwrap();
+        assert_eq!(summary[&id]["initial_scan"], expected);
+        assert_eq!(summary[&id]["has_records"], true);
+    }
+}

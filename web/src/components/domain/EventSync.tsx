@@ -1,3 +1,4 @@
+import { initialScanLabel } from "../../lib/initialScan";
 import { eventLogin } from "../../lib/drivers";
 import { submitManual } from "../../api/manual";
 import { DataList } from "../ui/DataList";
@@ -208,7 +209,7 @@ export function ScopedScan({
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   const [open, setOpen] = useState(false);
 
-  const firstScan = !task.has_records && !task.summary?.active_run;
+  const firstScan = initialScanLabel(task);
   async function scan(target: string) {
     if (
       busy ||
@@ -237,7 +238,7 @@ export function ScopedScan({
         </span>
       }
       description={firstScan
-        ? "首次入库建议先扫描一个子目录。输入 / 可扫描整个任务目录。"
+        ? `${firstScan}。建议先选一个子目录试扫，会实际生成文件。选择 / 会扫描整个同步目录。`
         : undefined}
     >
       <form
@@ -259,22 +260,23 @@ export function ScopedScan({
           />
         </Field>
         <Button
-          variant="secondary"
+          variant={firstScan && !directory ? "primary" : "secondary"}
           type="button"
           onClick={() => setOpen(true)}
         >
           <FolderSearch size={14} />
-          选择目录
+          {firstScan && !directory ? "选择试扫目录" : "选择目录"}
         </Button>
-        {!firstScan && !directory && <Button type="button" variant="secondary" onClick={() => setDirectory("/")}>
-          选用任务根目录
-        </Button>}
-        {firstScan && !directory ?
-          <Button type="button" onClick={() => void scan("/")} disabled={busy} loading={busy}>立即扫描整个目录</Button>
-        : <Button disabled={busy || !directory} loading={busy}>
-          <Play size={14} />
-          扫描所选目录
-        </Button>}
+        {!directory ? (
+          <Button key="select-root" type="button" variant="secondary" onClick={() => setDirectory("/")}>
+            选用任务根目录
+          </Button>
+        ) : (
+          <Button key="submit" type="submit" disabled={busy} loading={busy}>
+            <Play size={14} />
+            {firstScan && directory.trim() === "/" ? "扫描整个同步目录" : "扫描所选目录"}
+          </Button>
+        )}
       </form>
 
       {open && (

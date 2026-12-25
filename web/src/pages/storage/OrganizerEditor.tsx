@@ -35,7 +35,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
   const initial: OrganizerDraft = rule ? {
     policy_id: rule.policy_id, name: rule.name, account_id: rule.account_id, source_dir_id: rule.source_dir_id, source_dir_path: rule.source_dir_path,
     target_dir_id: rule.target_dir_id, target_dir_path: rule.target_dir_path, trash_dir_id: rule.trash_dir_id, trash_dir_path: rule.trash_dir_path,
-    config: rule.config, auto_trigger_sync: rule.auto_trigger_sync,
+    config: rule.policy_id ? rule.config : { ...rule.config, preserve_sidecars: true }, auto_trigger_sync: rule.auto_trigger_sync,
   } : { name: "", account_id: accounts[0]?.id || "", source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultConfig, auto_trigger_sync: true };
   const [draft, setDraft] = useState(initial);
   const [editingAi, setEditingAi] = useState(false);
@@ -100,7 +100,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
         if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”自动移动和改名连续两次检查稳定的作品？目标为 ${draft.target_dir_path}。${archiveSummary(tasks,draft)}。${draft.config.ai_fallback_enabled ? "命名失败时将自动向所选 AI 服务发送必要的文件名和目录名。" : ""}只处理启用后新增的资源，已有文件和目录（含后续新增内容）保留原位。全局写入关闭时需在开启后核对存量。`)) return;
         const body = { ...draft };
         if (body.config.cleanup_mode !== "MOVE_TO_TRASH_DIR") { body.trash_dir_id = null; body.trash_dir_path = null; }
-        if (linked.length && JSON.stringify(draft.config) !== JSON.stringify(initial.config) &&
+        if (linked.length && JSON.stringify(draft.config) !== JSON.stringify(rule?.config) &&
           !await confirmAction(`将更新 ${linked.length} 个收件箱的处理规则并关闭其自动归档。请检查新规则后分别重新开启。继续保存？`)) return;
         await save(body); dirty.current = false; onClose();
       } catch (e) { setError(e instanceof Error ? e.message : "保存失败"); }
@@ -108,6 +108,8 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
     }}>
       <h3 className="text-sm font-semibold text-ink">1 · {manual ? "选择归档位置" : "选择来源和归档位置"}</h3>
       {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。原地改名无需归档目标。归档时可临时选择，指定杂项回收目录或追加目录时需先设默认目标。收件箱引用后使用各自的目标。</p>}
+      {rule && !rule.policy_id && !rule.config.preserve_sidecars && rule.config.cleanup_mode !== "KEEP" &&
+        <p className="text-xs text-warn">保存后将保留未跟随的图片、NFO 和字幕。已确认的执行仍按原清单处理。</p>}
       {linked.length > 0 && <p className="text-sm text-warn">引用此策略的收件箱 · {linked.map(r => r.name).join("、")}。修改处理规则后需重新开启自动归档。</p>}
       <FieldGrid>
         <Field><span>{manual ? "策略名称" : "规则名称"}</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
@@ -118,7 +120,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
           const policy = policies.find(p => p.id === e.target.value);
           setEditingAddon(false);
           setDraft({...draft, policy_id: policy?.id ?? null, config: {
-            ...(policy?.config ?? draft.config), auto_execute: false,
+            ...(policy?.config ?? { ...draft.config, preserve_sidecars: true }), auto_execute: false,
             isolated_sources: draft.config.isolated_sources, isolation_revision: draft.config.isolation_revision,
           }});
         }}>
@@ -163,14 +165,13 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
           <Input required type="number" onInvalid={event => event.currentTarget.closest("details")?.setAttribute("open", "")} min={0} max={1099511627776} value={draft.config.min_video_bytes}
             onChange={(e) => changeConfig({ min_video_bytes: Number(e.target.value) })} />
         </Field>}
-        <Switch label="字幕跟随视频" checked={!draft.config.keep_subtitles} onChange={v=>changeConfig({keep_subtitles:!v,preserve_sidecars:true})} />
-        <Switch label="同名 NFO 跟随视频" checked={!!draft.config.follow_nfo} onChange={v=>changeConfig({follow_nfo:v,preserve_sidecars:true})} />
-        <Switch label="同名图片跟随视频" checked={!!draft.config.follow_images} onChange={v=>changeConfig({follow_images:v,preserve_sidecars:true})} />
-        <p className="text-xs text-muted">归档只带走同目录、同名且归属明确的 NFO 和图片。保留的附属文件会阻止整个源目录移入杂项回收目录。</p>
+        <Switch label="字幕跟随视频" checked={!draft.config.keep_subtitles} onChange={v=>changeConfig({keep_subtitles:!v})} />
+        <Switch label="同名 NFO 跟随视频" checked={!!draft.config.follow_nfo} onChange={v=>changeConfig({follow_nfo:v})} />
+        <Switch label="同名图片跟随视频" checked={!!draft.config.follow_images} onChange={v=>changeConfig({follow_images:v})} />
+        <p className="text-xs text-muted">归档时仅同目录、同名且归属明确的 NFO 和图片可跟随。其余图片、NFO 和未匹配字幕保留原位，所在目录不会整体回收。</p>
         {draft.config.cleanup_mode === "DELETE" && (
           manual ? <>
             <p className="text-xs text-danger">整批归档核验成功后，将所选文件夹内的常见杂项和空目录移入 115 回收站。未知格式保留，含未归档视频的文件夹跳过清理。</p>
-            {!draft.config.keep_subtitles && !draft.config.follow_nfo && !draft.config.follow_images && <Switch label="保留图片、NFO 和未匹配字幕" checked={!!draft.config.preserve_sidecars} onChange={v=>changeConfig({preserve_sidecars:v})} />}
           </> : <p className="text-xs text-danger">预演会列出拟删除的杂项。此模式暂不支持执行。</p>
         )}
       </details>

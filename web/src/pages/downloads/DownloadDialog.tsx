@@ -11,6 +11,7 @@ import {
 } from "../../api";
 import { useConsole, usePageAction } from "../../lib/console";
 import { driverOf, open115, supportsOfflineDownload } from "../../lib/drivers";
+import { href } from "../../lib/router";
 import { formatError } from "../../lib/format";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { DirectoryBrowser } from "../../components/domain/DirectoryBrowser";
@@ -32,6 +33,7 @@ type Draft = {
   directory?: Directory;
   uncertain?: boolean;
   failed?: OfflineAddResult[];
+  accepted?: number;
   error?: string;
 };
 
@@ -140,7 +142,10 @@ function Composer({
   const checked = check.data?.current;
   const directory =
     current.directory ??
-    (!verify ? root : checked?.id === rememberedId && checked.path && !check.error ? checked : undefined);
+    (verify && checked?.id === rememberedId && checked.path && !check.error ? checked : undefined);
+  const destination = account && directory ? outcome(account, directory,
+    inboxes.error ? undefined : inboxes.data, tasks.error ? undefined : tasks.data) : "";
+  const downloadUrl = href("storage/downloads", { account_id: id });
   const setDirectory = (directory: Directory) => update({ directory });
   const closeAdd = () => close(id);
   const urls = lines(draft);
@@ -177,11 +182,11 @@ function Composer({
         throw new Error("下载回执不完整");
       }
       const accepted = results.length - failures.length;
-      const notice = `已添加 ${accepted} 项，失败 ${failures.length} 项`;
+      const notice = `已添加 ${accepted} 项，失败 ${failures.length} 项 · ${directory.path} · ${destination}`;
       save(
         id,
         failures.length
-          ? { directory, text: failures.map((r) => urls[r.index]).join("\n"), failed: failures }
+          ? { directory, accepted, text: failures.map((r) => urls[r.index]).join("\n"), failed: failures }
           : {},
       );
       if (accepted) {
@@ -191,7 +196,8 @@ function Composer({
         } catch {
           /* Storage may be disabled. */
         }
-        if (!downloadReceipt.current?.({ accountId: id, directory, results, notice })) toast(notice);
+        const shown = downloadReceipt.current?.({ accountId: id, directory, results, notice });
+        if (!shown && !failures.length) toast(notice, false, { href: downloadUrl, label: "查看下载" });
       }
       if (!failures.length) closeAdd();
     } catch (e) {
@@ -250,7 +256,7 @@ function Composer({
                   <span className="text-muted">保存目录：</span>
                   <code className="font-mono text-ink wrap-anywhere">
                     {directory?.path ||
-                      (check.loading ? "正在核对上次目录…" : "上次目录无法确认，请重新选择")}
+                      (!verify ? "请选择保存位置" : check.loading ? "正在核对上次目录…" : "上次目录无法确认，请重新选择")}
                   </code>
                 </div>
                 <Button type="button" variant="secondary" size="sm" onClick={() => setBrowser((v) => !v)}>
@@ -259,16 +265,7 @@ function Composer({
                 </Button>
               </div>
 
-              {directory && (
-                <p className="text-xs text-secondary wrap-anywhere">
-                  {outcome(
-                    account,
-                    directory,
-                    inboxes.error ? undefined : inboxes.data,
-                    tasks.error ? undefined : tasks.data,
-                  )}
-                </p>
-              )}
+              {directory && <p className="text-xs text-secondary wrap-anywhere">{destination}</p>}
               {account.events?.coverage_gap && (
                 <p className="text-xs text-warn">事件覆盖有缺口，遗漏的文件需手动检查。</p>
               )}
@@ -330,6 +327,10 @@ function Composer({
                   })}
                 </div>
               )}
+              <Button type="button" size="sm" variant="ghost" onClick={() => {
+                setDirectory(root);
+                setBrowser(false);
+              }}>保存到网盘根目录</Button>
             </fieldset>
           )}
 
@@ -360,7 +361,7 @@ function Composer({
             />
           </Field>
 
-          {uncertain && <p role="alert">上次提交结果未知，请先核对列表，确认未添加后再允许重提。</p>}
+          {uncertain && <p role="alert">上次提交结果未知，请先核对列表，确认未添加后再允许重提。<a href={downloadUrl} className="text-accent underline" onClick={closeAdd}>查看下载</a></p>}
           {error && (
             <p
               role="alert"
@@ -372,7 +373,7 @@ function Composer({
 
           {failed.length > 0 && (
             <div className="space-y-1.5 rounded-lg border border-warn-line bg-warn-soft p-3 text-xs text-warn">
-              <p className="font-medium">以下 {failed.length} 项添加失败，输入框仅保留失败链接：</p>
+              <p className="font-medium">已添加 {current.accepted} 项，失败 {failed.length} 项。输入框仅保留失败链接。<a href={downloadUrl} className="text-accent underline" onClick={closeAdd}>查看下载</a></p>
               <ul className="space-y-1">
                 {failed.map((r) => (
                   <li key={r.index} className="wrap-anywhere">

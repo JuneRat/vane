@@ -16,7 +16,7 @@ import { toast } from "../../components/ui/Toast";
 
 type ApiKeyScope = "download_push" | "offline_download" | "metrics" | "admin";
 
-type ApiKeyItem = {
+export type ApiKeyItem = {
   id: string;
   name: string;
   scopes: ApiKeyScope[];
@@ -32,7 +32,7 @@ const scopeMeta: Record<ApiKeyScope, { label: string; description: string }> = {
   download_push: { label: "受限推送", description: "仅向指定位置提交链接和查询目标，不能管理下载任务" },
   offline_download: {
     label: "云下载",
-    description: "供油猴脚本或外部下载器提交磁力/ed2k 链接与查看任务状态",
+    description: "完整管理权限，含查看、添加、删除和清空下载任务。仅投递链接请用受限推送。",
   },
   metrics: {
     label: "监控指标",
@@ -61,7 +61,7 @@ export function ApiKeysSection() {
   const { act } = usePageAction(query.reload);
 
   const [name, setName] = useState("");
-  const [scopes, setScopes] = useState<ApiKeyScope[]>(["offline_download"]);
+  const [scopes, setScopes] = useState<ApiKeyScope[]>(["download_push"]);
   const [busy, setBusy] = useState(false);
   const [issued, setIssued] = useState<ApiKeyCreated | null>(null);
 
@@ -172,7 +172,7 @@ export function ApiKeysSection() {
                 onChange={(e) => setName(e.target.value)}
               />
             </Field>
-            <Button loading={busy} disabled={!name.trim() || !scopes.length}>
+            <Button loading={busy} disabled={!name.trim() || !scopes.length || (push && !choice)}>
               <Plus size={14} />
               签发密钥
             </Button>

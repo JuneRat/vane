@@ -13,7 +13,8 @@ import { Drawer } from "../../components/ui/Drawer";
 import { Select } from "../../components/ui/FormControls";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { toast } from "../../components/ui/Toast";
-import { loginMode, type Account, type Task } from "../../api";
+import type { ApiKeyItem } from "../settings/ApiKeysSection";
+import type { Account, Task } from "../../api";
 import {
   ArrowUpRight,
   Code2,
@@ -65,27 +66,25 @@ export function DownloadsPage() {
 
   const origin =
     typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:10032";
-  const endpointPath = selected
-    ? `/api/v1/accounts/${selected.id}/offline-tasks`
-    : "";
-  const endpointUrl = `${origin}${endpointPath}`;
-  const defaultDirId = syncTasks[0]?.remote_root_id || "0";
-  const passwordMode = loginMode === "password" || loginMode === "managed";
-  const tokenPlaceholder = passwordMode ? "<VANE_API_KEY>" : "<VANE_ADMIN_TOKEN>";
-  const scriptExample = selected
-    ? `GM_xmlhttpRequest({
+  const endpointUrl = `${origin}/api/v1/push/downloads`;
+  const keys = usePollingQuery<ApiKeyItem[]>(call, apiDrawer ? "/api/v1/api-keys" : null);
+  const [keyId, setKeyId] = useState("");
+  const grants = (keys.data ?? []).filter(k => k.enabled && !k.revoked_at && k.push && k.push.account_id === selected?.id);
+  const grant = grants.find(k => k.id === keyId)?.push;
+  const scriptExample = `// selectedLink 为待下载链接，jobId 为这次提交的唯一标识
+GM_xmlhttpRequest({
   method: "POST",
   url: "${endpointUrl}",
   headers: {
     "Content-Type": "application/json",
-    "Authorization": "Bearer ${tokenPlaceholder}"
+    "Authorization": "Bearer <VANE_PUSH_KEY>",
+    "Idempotency-Key": jobId
   },
   data: JSON.stringify({
     urls: [selectedLink],
-    wp_path_id: "${defaultDirId}"
+    target: ${JSON.stringify(grant?.target ?? "<TARGET>")}
   })
-});`
-    : "";
+});`;
 
   return (
     <div className="space-y-5">
@@ -220,63 +219,14 @@ export function DownloadsPage() {
                 </section>
 
                 <section className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-semibold text-ink">当前网盘账号 account_id</h3>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => void copyText(selected.id, "account_id")}
-                    >
-                      <Copy size={12} />
-                      复制 ID
-                    </Button>
-                  </div>
-                  <code className="block rounded-lg border border-line bg-subtle/50 px-3 py-2 font-mono text-[11px] text-ink wrap-anywhere">
-                    {selected.id}
-                  </code>
-                </section>
-
-                <section className="space-y-2">
-                  <h3 className="font-semibold text-ink">目标目录 wp_path_id 速查</h3>
-                  <div className="divide-y divide-line overflow-hidden rounded-xl border border-line">
-                    <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-                      <div className="min-w-0">
-                        <div className="font-medium text-ink">网盘根目录</div>
-                        <div className="font-mono text-[11px] text-muted">/ · ID: 0</div>
-                      </div>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => void copyText("0", "根目录 ID")}
-                      >
-                        <Copy size={12} />
-                        复制
-                      </Button>
-                    </div>
-                    {syncTasks.map((t) => (
-                      <div
-                        key={t.id}
-                        className="flex items-center justify-between gap-2 px-3 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-ink">{t.name}</div>
-                          <div className="font-mono text-[11px] text-muted wrap-anywhere">
-                            {t.remote_root_path} · ID: {t.remote_root_id}
-                          </div>
-                        </div>
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          onClick={() =>
-                            void copyText(t.remote_root_id, `「${t.name}」目录 ID`)
-                          }
-                        >
-                          <Copy size={12} />
-                          复制
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
+                  <h3 className="font-semibold text-ink">选择受限推送目标</h3>
+                  <p>在 <a href={href("settings/security")} className="text-accent underline">设置 → 安全与密码</a> 签发「受限推送」密钥，每把密钥仅允许一个账号和保存位置。</p>
+                  <Select aria-label="脚本推送目标" value={grant ? keyId : ""} onChange={e => setKeyId(e.target.value)}>
+                    <option value="">手动填写目标标识</option>
+                    {grants.map(k => <option key={k.id} value={k.id}>{k.name} · {k.push?.target}</option>)}
+                  </Select>
+                  {keys.error && <p role="alert">无法读取密钥列表，可使用受限密钥查询目标。</p>}
+                  <p>也可使用同一密钥调用 <code>GET /api/v1/push/targets</code>，将返回的 target 填入示例。仅为密钥启用默认位置后才可省略 target。</p>
                 </section>
 
                 <section className="space-y-2">
@@ -295,31 +245,7 @@ export function DownloadsPage() {
                     {scriptExample}
                   </pre>
                   <p className="rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-[11px] leading-relaxed text-warn">
-                    {passwordMode ? (
-                      <>
-                        当前为密码登录模式（无固定 <code className="font-mono">VANE_ADMIN_TOKEN</code>）。请先前往{" "}
-                        <a
-                          href="#/settings/security"
-                          onClick={() => setApiDrawer(false)}
-                          className="font-semibold underline"
-                        >
-                          设置 → 安全与密码
-                        </a>{" "}
-                        签发具有「云下载」权限的专用 API 密钥，再将 <code>&lt;VANE_API_KEY&gt;</code> 替换为该密钥。切勿公开分享含密钥的脚本。
-                      </>
-                    ) : (
-                      <>
-                        请将 <code>&lt;VANE_ADMIN_TOKEN&gt;</code> 替换为你的管理员令牌，或在{" "}
-                        <a
-                          href="#/settings/security"
-                          onClick={() => setApiDrawer(false)}
-                          className="font-semibold underline"
-                        >
-                          设置 → 安全与密码
-                        </a>{" "}
-                        签发仅限云下载权限的专用 API 密钥。油猴中使用 <code>GM_xmlhttpRequest</code> 可直接跨站投递，切勿公开分享含令牌的脚本。
-                      </>
-                    )}
+                    将 &lt;VANE_PUSH_KEY&gt; 替换为对应的受限密钥。每次新提交使用新的 jobId，重试同一内容时沿用原值。逐条检查 results 中的 status，unknown 时先核对下载列表。请勿分享含密钥的脚本。
                   </p>
                 </section>
               </div>

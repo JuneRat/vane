@@ -227,11 +227,12 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal(created.data.sync_options.download_subtitles,true);
     assert.deepEqual((await browserApi(page,"/api/v1/sync-tasks/"+taskId+"/servers")).data,[]);
     await go(page, `tasks/${taskId}/sync`);
+    await page.getByRole("button", { name: "选用任务根目录" }).click();
     const started = await submitted(
       page,
       "POST",
       `/api/v1/sync-tasks/${taskId}/run`,
-      page.getByRole("button", { name: "立即扫描整个目录" }),
+      page.getByRole("button", { name: "扫描整个同步目录" }),
       202,
     );
     assert.equal(started.request.postDataJSON().mode, "FULL");
@@ -242,6 +243,8 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     const completed = await completedRequest(page, taskId, runId);
     assert.equal(completed.run.task_id, taskId);
     assert.equal(completed.run.status, "COMPLETED");
+    const scanned = (await browserApi(page, "/api/v1/sync-tasks")).data.find(t => t.id === taskId);
+    assert.equal(scanned.summary.initial_scan, "complete");
     await page.reload();
     await page.getByRole("dialog").getByLabel("同步运行详情").waitFor();
     await page.getByRole("dialog").getByLabel("同步结果汇总").getByText("已生成",{exact:true}).waitFor();

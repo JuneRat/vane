@@ -1,3 +1,4 @@
+import { initialScanLabel } from "../lib/initialScan";
 import { useState } from "react";
 import { FileDrawer, type FileTarget } from "../components/domain/FileDrawer";
 import { supportsOfflineDownload, supportsOrganizer, supportsSync } from "../lib/drivers";
@@ -149,7 +150,7 @@ export function OverviewPage() {
   const { act } = usePageAction(tasks.reload);
   if (!overview) return <p className="py-6 text-xs text-muted">正在加载首页…</p>;
   if (overview.recovery?.held) return <RecoveryAdmission mode={overview.recovery.mode} />;
-  const first = list.filter(t => !t.has_records && t.enabled && !t.source_task_id && !t.summary?.active_run &&
+  const first = list.filter(t => initialScanLabel(t) && t.enabled &&
     !overview.alerts.some(a => a.kind === "reauth_required" && a.entity_id === t.account_id));
   const failed = overview.recent_runs.some(run => run.status === "ABORTED_ERROR");
   return <div className="space-y-4">
@@ -160,7 +161,7 @@ export function OverviewPage() {
     {accounts.data && <Shortcuts accounts={accounts.data} />}
     {!!first.length && <Card title="开始首次同步" description="打开目录，核对输出位置后再确认扫描。">
       <div className="flex flex-wrap gap-2">{first.map(t =>
-        <ButtonLink key={t.id} href={href(`tasks/${t.id}/sync`)}>{t.name}<ArrowUpRight size={14}/></ButtonLink>)}</div>
+        <ButtonLink key={t.id} href={href(`tasks/${t.id}/sync`)}>{t.name}{t.has_records && ` · ${initialScanLabel(t)}`}<ArrowUpRight size={14}/></ButtonLink>)}</div>
     </Card>}
     <InProgress tasks={list} count={Number(overview.counts.active_runs || 0)} recent={recent.data} />
     {showRecent && <RecentVideos onOpen={openFile} data={recent.data} error={recent.error} hasTasks={hasTasks} />}

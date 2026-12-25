@@ -2,12 +2,12 @@ import { Button } from "./Button";
 import { useEffect, useState } from "react";
 import { CircleAlert, CircleCheck, X } from "lucide-react";
 
-type Message = { id: number; text: string; error: boolean };
+type Message = { id: number; text: string; error: boolean; link?: {href:string; label:string} };
 const listeners = new Set<(m: Message) => void>();
 let serial = 0;
 
-export function toast(text: string, error = false) {
-  listeners.forEach((fn) => fn({ id: ++serial, text, error }));
+export function toast(text: string, error = false, link?: Message["link"]) {
+  listeners.forEach((fn) => fn({ id: ++serial, text, error, link }));
 }
 
 export function ToastViewport() {
@@ -21,7 +21,7 @@ export function ToastViewport() {
           setItems((v) => v.filter((m) => m.id !== message.id));
           timers.delete(t);
         },
-        message.error ? 12000 : 5000,
+        message.error || message.link ? 12000 : 5000,
       );
       timers.add(t);
     };
@@ -48,6 +48,8 @@ export function ToastViewport() {
           )}
           <span className="min-w-0 flex-1 leading-snug text-ink wrap-anywhere">
             {m.text}
+            {m.link && <a className="pointer-events-auto mt-1 block text-accent underline" href={m.link.href}
+              onClick={() => setItems(items => items.filter(x => x.id !== m.id))}>{m.link.label}</a>}
           </span>
           <Button
             variant="ghost"

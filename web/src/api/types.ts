@@ -68,6 +68,7 @@ export type Task = {
   sync_options: SyncOptions;
   has_records: boolean;
   summary?: {
+    initial_scan?: "unconfirmed" | "sampled" | "failed" | "cancelled" | "complete";
     multi_output?: boolean;
     output_review?: boolean;
     output_catchup?: string[] | null;

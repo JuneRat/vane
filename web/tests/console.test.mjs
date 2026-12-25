@@ -922,6 +922,11 @@ test("Storage -> Cloud Downloads switches sources, opens API helper drawer, pick
         account("acct", "主 115", { driver_kind: "115" }),
         account("acct-2", "备用 115", { driver_kind: "115" }),
       ],
+      "/api/v1/api-keys": [
+        {id:"one",name:"投递",enabled:true,push:{account_id:"acct",target:"sync:a"}},
+        {id:"two",name:"其他账号",enabled:true,push:{account_id:"acct-2",target:"sync:b"}},
+        {id:"old",name:"已撤销",enabled:false,push:{account_id:"acct",target:"inbox:c"}},
+      ],
     },
     handle(req) {
       const path = new URL(req.url()).pathname;
@@ -948,12 +953,18 @@ test("Storage -> Cloud Downloads switches sources, opens API helper drawer, pick
   await page.getByLabel("选择下载账号").selectOption("acct");
   await page.getByText("电影甲", { exact: true }).waitFor();
 
-  // Open API / Userscript helper drawer and verify account_id, task wp_path_id and redacted token placeholder
+  // Only the active account’s restricted destinations belong in the script helper.
   await page.getByRole("button", { name: "脚本接入参数" }).click();
   const drawer = page.getByRole("dialog");
-  await drawer.getByText("http://127.0.0.1/api/v1/accounts/acct/offline-tasks", { exact: true }).waitFor();
-  await drawer.getByText("1234567890123456789").first().waitFor();
-  await drawer.getByText("Bearer <VANE_ADMIN_TOKEN>").waitFor();
+  await drawer.getByText("http://127.0.0.1/api/v1/push/downloads", { exact: true }).waitFor();
+  const target = drawer.getByLabel("脚本推送目标");
+  await target.selectOption("one");
+  assert.equal(await target.locator("option").count(), 2);
+  const script = await drawer.locator("pre").innerText();
+  assert.match(script, /Bearer <VANE_PUSH_KEY>/);
+  assert.match(script, /target: "sync:a"/);
+  assert.match(script, /Idempotency-Key/);
+  assert.doesNotMatch(script, /VANE_ADMIN_TOKEN|wp_path_id|offline-tasks/);
   await drawer.getByRole("button", { name: "关闭" }).click();
 
   await page.getByRole("button", { name: "添加云下载" }).click();
@@ -2780,7 +2791,10 @@ test("creation saves the first NAS address, checks the saved root and waits for 
   assert.equal(tasks[0].sync_options.download_subtitles,true);
   assert.deepEqual(writes,["/api/v1/settings/nas","/api/v1/sync-tasks","/api/v1/sync-tasks/a/diagnostics/filesystem"]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
-  await page.getByRole("button",{name:"立即扫描整个目录"}).click();
+  await page.getByRole("button",{name:"选择试扫目录"}).waitFor();
+  await page.getByRole("button",{name:"选用任务根目录"}).click();
+  assert.equal(writes.some(path => path.endsWith("/run")), false);
+  await page.getByRole("button",{name:"扫描整个同步目录"}).click();
   await page.waitForURL("**/#/tasks/a/sync?request_id=first");
   assert.equal(writes.at(-1),"/api/v1/sync-tasks/a/run");
 });
@@ -3114,7 +3128,7 @@ test("new library goes to first scan or binding repair without automatically sca
     await page.getByRole("switch",{name:/nas-emby/}).click();
     await page.getByLabel("绑定媒体库 nas-emby").selectOption("cinema");
     await page.getByRole("button",{name:"创建同步目录"}).click();
-    await page.getByText(fail?/绑定未保存。请在下方/:/立即扫描整个目录/).waitFor();
+    await page.getByText(fail?/绑定未保存。请在下方/:/选择试扫目录/).waitFor();
     if(!fail) await page.getByRole("button",{name:/目录自检 新库/}).waitFor();
     assert.deepEqual(writes,[]);
   }
@@ -4538,6 +4552,8 @@ test("scoped API keys can be created, shown once, and revoked under security set
       }
       if (path === "/api/v1/api-keys" && req.method() === "POST") {
         const body = req.postDataJSON();
+        assert.deepEqual(body.scopes,["download_push"]);
+        assert.deepEqual(body.push,{account_id:"acct",target:"sync:a",directory_id:"1234567890123456789",use_default:true});
         const created = {
           id: "key-1",
           name: body.name,
@@ -4559,6 +4575,9 @@ test("scoped API keys can be created, shown once, and revoked under security set
   await go(page, "settings/security");
   await page.getByRole("heading", { name: "分域 API 密钥" }).waitFor();
   await page.getByLabel("密钥用途名称").fill("油猴脚本");
+  assert.ok(await page.getByRole("button",{name:"签发密钥"}).isDisabled());
+  await page.getByLabel("推送账号").selectOption("acct");
+  await page.getByLabel("推送目标").selectOption("sync:a");
   await page.getByRole("button", { name: "签发密钥" }).click();
   await page.getByText("vane_key_" + "a".repeat(64)).waitFor();
   await page.getByRole("button", { name: "吊销" }).click();
@@ -4876,6 +4895,7 @@ test("download polling refreshes idle quota at ten minutes and merges accepted s
   for (const id of ["abc","def"]) {
     await page.getByRole("button",{name:"添加云下载"}).click();
     await page.getByPlaceholder("magnet:?xt=urn:btih:...").fill("magnet:?xt=urn:btih:"+id);
+    await page.getByRole("button",{name:"保存到网盘根目录"}).click();
     const submitted=page.waitForResponse(r=>r.url().includes("/offline-tasks?") && r.request().method()==="GET");
     await page.getByRole("button",{name:"提交添加（1）"}).click();
     await submitted;
@@ -5084,7 +5104,10 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   await editor.getByRole("button",{name:"选择当前目录"}).click();
   await editor.getByText(/视频筛选 ·/).click();
   await editor.getByLabel("杂项清理方式").selectOption("DELETE");
-  await editor.getByRole("switch",{name:/保留图片/}).click();
+  await editor.getByText(/其余图片、NFO 和未匹配字幕保留原位/).waitFor();
+  assert.equal(await editor.getByRole("switch",{name:/保留图片/}).count(),0);
+  await editor.getByRole("switch",{name:"同名 NFO 跟随视频"}).click();
+  await editor.getByRole("switch",{name:"字幕跟随视频"}).click();
   await button("添加 LTX 后缀").click();
   await button("自定义附加策略").click();
   assert.equal(await button("保存策略").isDisabled(),true);
@@ -5103,6 +5126,9 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   assert.equal(created.config.addons[1].folder,true);
   assert.equal(created.config.cleanup_mode,"DELETE");
   assert.equal(created.config.preserve_sidecars,true);
+  assert.equal(created.config.keep_subtitles,true);
+  assert.equal(created.config.follow_nfo,true);
+  assert.ok(!created.config.follow_images);
   assert.equal(created.target_dir_id,"20");
   assert.equal(created.source_dir_id,"");
   await page.getByLabel("整理策略",{exact:true}).selectOption("org1");
@@ -5437,11 +5463,14 @@ test("global composer remembers confirmed destination, isolates partial failures
   await text.fill(links.join("\n"));
   const submit = dialog.getByRole("button",{name:/提交添加/});
   await submit.click();
-  await dialog.getByText(/仅保留失败链接/).waitFor();
+  await dialog.getByText(/已添加 1 项，失败 1 项。输入框仅保留失败链接/).waitFor();
   assert.equal(await text.inputValue(),links[1]);
   await submit.click();
   await dialog.waitFor({state:"hidden"});
   assert.deepEqual(writes.map(w=>w.urls),[links,[links[1]]]);
+  const receipt = page.getByRole("status").filter({hasText:"已添加 1 项，失败 0 项"});
+  await receipt.getByText(/预计入库 · 电影/).waitFor();
+  assert.equal(await receipt.getByRole("link",{name:"查看下载"}).getAttribute("href"),"#/storage/downloads?account_id=acct");
   assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes("private-")),false);
   await open.click();
   await dialog.getByText(/预计入库 · 电影/).waitFor();
@@ -5684,4 +5713,41 @@ test("command palette debounces local film search and opens the selected output"
   await page.getByRole("dialog",{name:"文件详情与进度"}).getByRole("heading",{name:"测试影片.mkv"}).waitFor();
   assert.deepEqual(searches,[{category:"VIDEO",status:"ACTIVE",limit:"8",q:"测试影片"}]);
   assert.deepEqual(remote,[]);
+});
+
+test("new downloads never implicitly reuse the root directory", async t => {
+  const writes=[];
+  const page=await consolePage(t,{handle(req) {
+    if(req.method()==="POST" && req.url().endsWith("/offline-tasks")){
+      writes.push(req.postDataJSON());
+      return {json:{results:[{index:0,success:true}]}};
+    }
+  }});
+  await go(page,"settings/nas");
+  const open=page.getByRole("button",{name:"添加下载",exact:true});
+  const dialog=page.getByRole("dialog",{name:"添加云下载任务"});
+  for (let i=0;i<2;i++){
+    await open.click();
+    await dialog.getByText("请选择保存位置").waitFor();
+    await dialog.getByRole("textbox").fill("https://example.test/sample");
+    const submit=dialog.getByRole("button",{name:/提交添加/});
+    assert.ok(await submit.isDisabled());
+    if(i===0){
+      await dialog.getByRole("button",{name:"保存到网盘根目录"}).click();
+      await submit.click();
+      await dialog.waitFor({state:"hidden"});
+    }
+  }
+  assert.deepEqual(writes.map(w=>w.wp_path_id),["0"]);
+});
+
+test("home distinguishes an incomplete initial scan from a successful root scan", async t => {
+  const tasks=["sampled","failed","cancelled","complete"].map(state => task(state,state,{
+    has_records:true,summary:{...task("a","").summary,initial_scan:state}
+  }));
+  const page=await consolePage(t,{extra:{"/api/v1/sync-tasks":tasks}});
+  await page.getByRole("link",{name:/sampled.*子目录已扫描/}).waitFor();
+  await page.getByRole("link",{name:/failed.*扫描未完成/}).waitFor();
+  await page.getByRole("link",{name:/cancelled.*扫描已取消/}).waitFor();
+  assert.equal(await page.getByRole("link",{name:/^complete/}).count(),0);
 });

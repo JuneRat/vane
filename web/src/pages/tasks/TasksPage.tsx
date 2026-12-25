@@ -1,3 +1,4 @@
+import { initialScanLabel } from "../../lib/initialScan";
 import { driverOf, supportsSync } from "../../lib/drivers";
 import { OutputRow } from "../../components/domain/OutputRow";
 import { OutputTargets } from "./OutputTargets";
@@ -58,12 +59,12 @@ function TaskQuickActions({
     <div className="flex flex-wrap items-center gap-1.5">
       {capabilities.sync && onQuickScan && (
         <Button
-          variant={task.has_records ? "secondary" : "primary"}
+          variant={initialScanLabel(task) ? "primary" : "secondary"}
           size="sm"
           onClick={onQuickScan}
         >
           <FolderSearch size={13} />
-          {task.has_records ? "手动扫描" : "首次扫描"}
+          {!initialScanLabel(task) ? "手动扫描" : task.has_records ? "继续扫描" : "首次扫描"}
         </Button>
       )}
       {capabilities.incremental && <Button
@@ -227,13 +228,15 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
 
             {route.query.get("created") === "binding" && section === "media" && task.summary?.server_count === "0" &&
               <p role="alert" className="text-sm text-warn">同步目录已创建，绑定未保存。请在下方选择服务器并保存，无需重复创建。</p>}
-            {section === "sync" && !task.has_records && !task.summary?.active_run &&
+            {section === "sync" && task.summary?.initial_scan === "failed" && !task.summary.active_run &&
+              <ButtonLink size="sm" href={href("activity/runs", { task_id: task.id })}>查看扫描失败记录</ButtonLink>}
+            {section === "sync" && initialScanLabel(task) &&
               <OutputRow key={JSON.stringify([task.id,task.local_root])} task={task} current call={call}
                 onRetry={() => setProbe(undefined)}
                 initialCheck={probe?.id === task.id && probe.root === task.local_root ? probe.check : undefined} />}
-            {!task.has_records && !task.summary?.active_run &&
+            {initialScanLabel(task) &&
               section !== "sync" && (
-                <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>前往首次扫描</ButtonLink>
+                <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>{task.has_records ? "继续扫描" : "前往首次扫描"}</ButtonLink>
               )}
 
             <Tabs label="同步目录详情"
@@ -391,8 +394,8 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                             )}
                             {t.summary?.output_review && <Badge tone="warn">输出范围未知，请手动核对</Badge>}
                             {t.summary?.output_catchup?.length ? <span className="text-warn wrap-anywhere">待补同步 · {t.summary.output_catchup.map(path => path || "根目录本层").join("、")}</span> : null}
-                            {!t.has_records && (
-                              <Badge tone="accent">待首次扫描</Badge>
+                            {initialScanLabel(t) && (
+                              <Badge tone="accent">{initialScanLabel(t)}</Badge>
                             )}
                           </div>
 
