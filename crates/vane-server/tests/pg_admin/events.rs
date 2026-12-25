@@ -377,6 +377,86 @@ async fn event_worker_ingests_and_renames_from_current_state_without_full_scanni
 
 #[tokio::test]
 #[ignore]
+async fn scheduler_polls_and_admits_a_new_batch_before_the_next_maintenance_tick() {
+    with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_flow_for(wire, "42"))).await;
+        let account = create_account(&fx.app, "deadline").await;
+        let (task, _) =
+            create_task(&fx.app, account, format!("{}/deadline", fx.root()), None).await;
+        let cookie = fx
+            .app
+            .key
+            .seal(
+                b"UID=42_A1; CID=c; SEID=s; KID=k",
+                &RowAad::EventCookie(account),
+            )
+            .unwrap();
+        events::save_cookie(&pool, account, &cookie).await.unwrap();
+        let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        Mock::given(path("/android/behavior/detail"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "state":true,"data":{"list":[{"id":"101","type":2,"file_id":"101","parent_id":"0",
+                "file_category":1,"file_name":"Film.mkv","update_time":stamp}]}
+            })))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        Mock::given(path("/files/get_info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "state":true,"data":[{"fid":"101","cid":"0","n":"Film.mkv"}]
+            })))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        set_listing(
+            &fx.storage,
+            vec![sfile("101", "Film.mkv", 700 * 1024 * 1024, "film-pick")],
+        );
+        sqlx::query("UPDATE account_event_sources SET next_poll_at=now()+interval '1 second'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (stop, rx) = tokio::sync::watch::channel(false);
+        let handle = vane_server::Scheduler::spawn(fx.app.clone(), Default::default(), rx);
+        let elapsed = tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                if let Some(seconds) = sqlx::query_scalar::<_, f64>(
+                    "SELECT extract(epoch from (q.created_at-j.observed_at))::float8
+                    FROM task_event_jobs j JOIN library_requests q ON q.task_id=j.task_id
+                    WHERE j.task_id=$1 AND q.source='event_batch'",
+                )
+                .bind(task.as_uuid())
+                .fetch_optional(&pool)
+                .await
+                .unwrap()
+                {
+                    break seconds;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+        stop.send(true).unwrap();
+        handle.await.unwrap();
+        assert!(elapsed.unwrap() >= 15.0);
+        wait_background_runs(&fx.app).await;
+        assert_eq!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        vane_db::repos::recovery::pause(&pool).await.unwrap();
+        assert!(!events::schedule(&pool).await.unwrap().0);
+        wire.verify().await;
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
     with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_flow_for(wire, "42"))).await;
@@ -422,8 +502,16 @@ async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
         let (_, queued) = admin_call(fx.app.clone(), "GET", &uri, Some(TOKEN), None).await;
         assert_eq!(queued["metrics"]["pending"], "3");
         assert!(queued["metrics"]["oldest_pending_at"].is_string());
+        // A continuously changing directory still has a maximum merge window.
+        sqlx::query("UPDATE task_event_jobs SET pending_since=NOW()-interval '115 seconds' WHERE task_id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+        assert!(events::schedule(&pool).await.unwrap().1.unwrap() <= Duration::from_secs(5));
+        sqlx::query("UPDATE task_event_jobs SET next_attempt_at=NOW()+interval '40 seconds' WHERE task_id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+        assert!(events::schedule(&pool).await.unwrap().1.unwrap() > Duration::from_secs(30));
+        assert!(events::due_jobs(&pool,account).await.unwrap().is_empty());
         sqlx::query(
-            "UPDATE task_event_jobs SET observed_at=NOW()-INTERVAL '16 seconds' WHERE task_id=$1",
+            "UPDATE task_event_jobs SET pending_since=NOW()-INTERVAL '16 seconds',observed_at=NOW()-INTERVAL '16 seconds',next_attempt_at=NOW() WHERE task_id=$1",
         )
         .bind(task.as_uuid())
         .execute(&pool)

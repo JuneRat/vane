@@ -1190,7 +1190,7 @@ async fn prewarm_default_full_scan_waits_for_refresh_retries_only_exhausted_and_
             media_servers::bindings_for_task(&pool, task).await.unwrap()[0].media_server_id;
         assert_eq!(prewarm::queue_counts(&pool, task).await.unwrap(), (1, 0));
         assert!(prewarm::next_target(&pool, task).await.unwrap().is_none());
-        assert!(sqlx::query_scalar::<_,bool>("SELECT due_at-first_pending_at=interval '45 seconds' FROM media_refresh_intents WHERE task_id=$1")
+        assert!(sqlx::query_scalar::<_,bool>("SELECT due_at-first_pending_at=interval '5 seconds' FROM media_refresh_intents WHERE task_id=$1")
             .bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
         prewarm::refreshed(&pool, task, server, time::OffsetDateTime::now_utc())
             .await

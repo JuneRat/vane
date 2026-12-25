@@ -340,7 +340,7 @@ pub(super) async fn wake_inboxes(
     }
     Ok(sqlx::query_scalar(
         "WITH woken AS (INSERT INTO organizer_checks(rule_id,rule_updated_at,next_check,event_due)
-        SELECT r.id,r.updated_at,now(),now()+interval '60 seconds'
+        SELECT r.id,r.updated_at,now(),now()+interval '5 seconds'
         FROM organizer_rules r
         WHERE r.account_id=$1 AND r.enabled AND r.retired_at IS NULL AND r.source_dir_id IS NOT NULL
         AND r.config_json->>'auto_execute'='true'
@@ -353,8 +353,12 @@ pub(super) async fn wake_inboxes(
             AND entry->>'is_dir'='true' AND entry->>'file_id'=ANY($2::text[])))
         ORDER BY r.id
         ON CONFLICT(rule_id) DO UPDATE SET rule_updated_at=excluded.rule_updated_at,
-            event_due=CASE WHEN organizer_checks.rule_updated_at=excluded.rule_updated_at
-                THEN least(organizer_checks.event_due,excluded.event_due) ELSE excluded.event_due END,
+            event_due=CASE
+                WHEN organizer_checks.rule_updated_at<>excluded.rule_updated_at THEN excluded.event_due
+                -- A fresh arrival must not shorten a stability check or a pending retry.
+                WHEN organizer_checks.event_due IS NOT NULL THEN organizer_checks.event_due
+                WHEN organizer_checks.attempts BETWEEN 1 AND 2 THEN greatest(organizer_checks.next_check,excluded.event_due)
+                ELSE excluded.event_due END,
             stable_hash=CASE WHEN organizer_checks.rule_updated_at=excluded.rule_updated_at
                 THEN organizer_checks.stable_hash END,attempts=0 RETURNING rule_id)
         SELECT r.source_dir_id FROM woken w JOIN organizer_rules r ON r.id=w.rule_id

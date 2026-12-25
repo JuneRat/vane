@@ -1942,6 +1942,11 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
             .await;
         fx.app.events.tick(&fx.app).await.unwrap();
         assert!(organizer::due_checks(&pool).await.unwrap().is_empty());
+        let first = events::schedule(&pool).await.unwrap().1.unwrap();
+        assert!(first > Duration::ZERO && first <= Duration::from_secs(5));
+        assert!(sqlx::query_scalar::<_,bool>(
+            "SELECT event_due-next_check=interval '5 seconds' FROM organizer_checks"
+        ).fetch_one(&pool).await.unwrap());
         let advance = || async {
             assert_eq!(
                 sqlx::query(
@@ -1989,7 +1994,15 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
         assert!(!wake(source.generation + 1, "10").await);
         assert!(wake(source.generation, "20").await);
         assert!(stable().await);
+        let due = || sqlx::query_scalar::<_,time::OffsetDateTime>(
+            "SELECT event_due FROM organizer_checks"
+        ).fetch_one(&pool);
+        let before = due().await.unwrap();
+        assert!(sqlx::query_scalar::<_,bool>(
+            "SELECT event_due-checked_at=interval '60 seconds' FROM organizer_checks"
+        ).fetch_one(&pool).await.unwrap());
         assert!(wake(source.generation, "10").await);
+        assert_eq!(due().await.unwrap(), before);
         assert!(stable().await);
         let row = organizer::get(&pool, rule).await.unwrap().unwrap();
         assert!(

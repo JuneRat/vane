@@ -296,26 +296,67 @@ pub async fn poll_failed(
         .bind(account.as_uuid()).bind(generation).bind(issue.as_str()).bind(f64::from(delay)).bind(issue==EventIssue::Auth).execute(pool).await?;
     Ok(())
 }
+// Keep the timer and admission on the same per-directory quiet window.
+// Filter the account before grouping when selecting a batch.
+const WAITING: &str = "SELECT t.account_id,j.*, CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id
+            ELSE COALESCE(j.hint->>'parent_id',j.file_id) END AS target
+        FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id
+        WHERE t.enabled=TRUE AND j.pending=TRUE AND j.run_generation IS NULL
+            AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=t.id AND q.source='event_batch' AND q.status IN ('waiting','running'))";
+const GROUP_DUE: &str = "greatest(min(next_attempt_at),
+    least(max(observed_at)+interval '15 seconds',min(pending_since)+interval '120 seconds'))";
+
+/// Future deadlines only. Work already due is handled by this pass, and a
+/// blocked or busy account must not turn the scheduler into a retry loop.
+/// Return the maintenance gate in the same round trip, including when idle.
+pub async fn schedule(pool: &PgPool) -> Result<(bool, Option<std::time::Duration>)> {
+    let (allowed, ms): (bool, Option<i64>) = sqlx::query_as(&format!(
+        "WITH sources AS (
+            SELECT s.account_id, s.next_poll_at, q.sync_cooldown_until
+            FROM account_event_sources s JOIN accounts a ON a.id=s.account_id
+            LEFT JOIN account_quota_states q ON q.account_id=s.account_id
+            WHERE s.enabled AND a.status='ACTIVE'
+        ), deadlines(at) AS (
+            SELECT greatest(next_poll_at,sync_cooldown_until) FROM sources
+            UNION ALL
+            SELECT coalesce(c.event_due,c.next_check)
+            FROM organizer_checks c JOIN organizer_rules r ON r.id=c.rule_id
+            JOIN accounts a ON a.id=r.account_id
+            WHERE r.enabled AND r.retired_at IS NULL AND r.source_dir_id IS NOT NULL
+              AND r.config_json->>'auto_execute'='true' AND r.updated_at=c.rule_updated_at
+              AND a.status='ACTIVE' AND (c.event_due IS NOT NULL OR c.attempts BETWEEN 1 AND 2)
+            UNION ALL
+            SELECT greatest({GROUP_DUE},s.sync_cooldown_until)
+            FROM ({WAITING}) w JOIN sources s USING(account_id)
+            GROUP BY task_id,target,s.sync_cooldown_until
+        )
+        SELECT COALESCE((SELECT NOT held FROM recovery_admission WHERE singleton), true),
+            ceil(extract(epoch FROM (min(at)-now()))*1000)::bigint
+        FROM deadlines WHERE at>now() AND isfinite(at)"
+    ))
+    .fetch_one(pool)
+    .await?;
+    Ok((
+        allowed,
+        ms.map(|ms| std::time::Duration::from_millis(ms as u64)),
+    ))
+}
+
 /// Group the quiet window by hinted directory. The worker must still resolve
 /// current locations; hints are never treated as authoritative paths.
 pub async fn due_jobs(pool: &PgPool, account: AccountId) -> Result<Vec<Job>> {
-    Ok(sqlx::query_as("WITH waiting AS MATERIALIZED (
-        SELECT j.*, CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id
-            ELSE COALESCE(j.hint->>'parent_id',j.file_id) END AS target
-        FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id
-        WHERE t.account_id=$1 AND t.enabled=TRUE AND j.pending=TRUE AND j.run_generation IS NULL
-            AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=t.id AND q.source='event_batch' AND q.status IN ('waiting','running'))
+    Ok(sqlx::query_as(&format!("WITH waiting AS MATERIALIZED (
+        {WAITING} AND t.account_id=$1
     ), ready AS (
         SELECT task_id,target,MIN(pending_since) AS oldest FROM waiting GROUP BY task_id,target
-        HAVING MIN(next_attempt_at)<=NOW() AND
-            (MAX(observed_at)<=NOW()-INTERVAL '15 seconds' OR MIN(pending_since)<=NOW()-INTERVAL '120 seconds')
+        HAVING {GROUP_DUE}<=NOW()
     ), tasks AS (
         SELECT task_id,MIN(oldest) AS oldest FROM ready GROUP BY task_id ORDER BY MIN(oldest),task_id LIMIT 2
     ) SELECT j.id,j.task_id,j.file_id,j.hint,j.generation,j.pending,j.needs_review,j.issue_code,
         j.last_run_id,j.pending_since,j.observed_at
       FROM waiting j JOIN ready r ON r.task_id=j.task_id AND r.target=j.target
         JOIN tasks t ON t.task_id=j.task_id
-      WHERE j.next_attempt_at<=NOW() ORDER BY t.oldest,j.pending_since,j.id LIMIT 64")
+      WHERE j.next_attempt_at<=NOW() ORDER BY t.oldest,j.pending_since,j.id LIMIT 64"))
       .bind(account.as_uuid()).fetch_all(pool).await?)
 }
 /// Only consume the exact generation still visible in a complete snapshot.

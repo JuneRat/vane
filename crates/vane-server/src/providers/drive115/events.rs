@@ -32,6 +32,7 @@ pub(crate) struct Session {
 pub struct EventService {
     pub(crate) sessions: Mutex<HashMap<Uuid, Session>>,
     running: AtomicBool,
+    pub(crate) deadlines_changed: tokio::sync::Notify,
     // Losing this hint on restart only returns the account to fast polling.
     quiet_since: Mutex<HashMap<AccountId, (i64, Instant)>>,
 }
@@ -186,7 +187,7 @@ impl EventService {
                     );
                     let value = serde_json::to_value(snapshot.items)
                         .map_err(|_| events::invalid_snapshot())?;
-                    events::commit_observation(
+                    let committed = events::commit_observation(
                         &app.pool,
                         account,
                         source.generation,
@@ -196,6 +197,10 @@ impl EventService {
                         &parents,
                     )
                     .await?;
+                    // New 5s/15s deadlines can precede the next maintenance pass.
+                    if committed && (!hints.is_empty() || !parents.is_empty()) {
+                        self.deadlines_changed.notify_one();
+                    }
                 }
                 Err(error) => {
                     self.failure(app, account, source.generation, error).await?;

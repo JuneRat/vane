@@ -498,14 +498,13 @@ async fn refresh_coalesces_bursts_and_keeps_retry_and_accepted_source() {
     event_cases::with_event_database(|pool| async move {
         let (fx,task,_,_)=setup(&pool,ServerKind::Emby).await;
         let id=queue(&pool,task,uuid::Uuid::now_v7()).await;
-        sqlx::query("UPDATE media_refresh_intents SET first_pending_at=NOW()-interval '80 seconds',retry_at=NOW()+interval '5 minutes' WHERE id=$1")
+        sqlx::query("UPDATE media_refresh_intents SET first_pending_at=NOW()-interval '88 seconds',retry_at=NOW()+interval '5 minutes' WHERE id=$1")
             .bind(id.as_uuid()).execute(&pool).await.unwrap();
         let next=uuid::Uuid::now_v7();
         let mut tx=pool.begin().await.unwrap();media_refresh::enqueue_on(&mut tx,task,next).await.unwrap();tx.commit().await.unwrap();
-        let deadline:time::OffsetDateTime=sqlx::query_scalar("SELECT due_at FROM media_refresh_intents WHERE id=$1")
-            .bind(id.as_uuid()).fetch_one(&pool).await.unwrap();
-        assert!(deadline<=time::OffsetDateTime::now_utc()+time::Duration::seconds(11));
-        assert!(deadline>time::OffsetDateTime::now_utc());
+        assert!(sqlx::query_scalar::<_,bool>("SELECT due_at-first_pending_at=interval '90 seconds'
+            FROM media_refresh_intents WHERE id=$1")
+            .bind(id.as_uuid()).fetch_one(&pool).await.unwrap());
         let store=PgRefreshStore::new(pool.clone(),fx.app.key.clone());
         assert!(store.candidates(16,&[]).await.unwrap().is_empty(),"new work cannot bypass retry pacing");
         due(&pool,task).await;

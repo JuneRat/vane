@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::{sync::watch, time::Instant};
 use vane_core::ids::AccountId;
 use vane_db::repos::{accounts, sync_tasks};
 
@@ -24,7 +24,7 @@ pub(crate) fn deterministic_stagger(id: uuid::Uuid) -> Duration {
 /// Scheduler knobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchedulerConfig {
-    /// Period between passes (30–60 s).
+    /// Period between maintenance passes (30–60 s).
     pub tick: Duration,
     /// How long before `refresh_token_expires_at` the daily warning starts.
     pub warn_window: time::Duration,
@@ -59,12 +59,39 @@ impl Scheduler {
         tokio::spawn(async move {
             let scheduler = Self::new(app, cfg);
             tracing::info!(tick = ?scheduler.cfg.tick, "scheduler started");
-            let mut maintenance = tokio::time::interval(scheduler.cfg.tick);
-            maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut maintenance = Instant::now();
+            let mut wake = maintenance;
             loop {
                 tokio::select! {
-                _ = maintenance.tick() => scheduler.tick().await,
-                _ = shutdown.changed() => break}
+                    biased;
+                    _ = shutdown.changed() => break,
+                    _ = tokio::time::sleep_until(wake) => {},
+                    _ = scheduler.app.events.deadlines_changed.notified() => {},
+                }
+                // Plan before dispatch. A notification only re-arms the timer;
+                // a busy worker or a blocked job cannot cause a zero-delay loop.
+                let (allowed, delay) = vane_db::repos::events::schedule(&scheduler.app.pool)
+                    .await
+                    .unwrap_or_default();
+                let now = Instant::now();
+                let full = now >= maintenance;
+                let dispatch = full || now >= wake;
+                if full {
+                    maintenance = now + scheduler.cfg.tick;
+                }
+                wake = maintenance;
+                if allowed {
+                    // Share one pass with a deadline just after maintenance
+                    // without polling an account early.
+                    if let Some(delay) = delay
+                        && delay <= maintenance.duration_since(now) + Duration::from_secs(1)
+                    {
+                        wake = now + delay;
+                    }
+                    if dispatch {
+                        scheduler.pass(full).await;
+                    }
+                }
             }
             tracing::info!("scheduler stopped");
         })
@@ -85,12 +112,15 @@ impl Scheduler {
 
     /// One pass: refresh-token expiry housekeeping, then dispatch.
     pub async fn tick(&self) {
-        if !vane_db::repos::recovery::allowed(&self.app.pool)
+        if vane_db::repos::recovery::allowed(&self.app.pool)
             .await
             .unwrap_or(false)
         {
-            return;
+            self.pass(true).await;
         }
+    }
+
+    async fn pass(&self, maintenance: bool) {
         self.app.events.spawn_tick(Arc::clone(&self.app));
         if let Ok(guard) = self.checks.clone().try_lock_owned() {
             let app = self.app.clone();
@@ -98,6 +128,9 @@ impl Scheduler {
                 let _guard = guard;
                 crate::organizer_workflow::scheduled_checks(&app).await;
             });
+        }
+        if !maintenance {
+            return;
         }
         let cfg = self.app.cfg();
         let days = cfg.sync_runs_retention_days;
