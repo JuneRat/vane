@@ -15,7 +15,8 @@ import { submitManual } from "../../api/manual";
 import { LibraryRequests } from "../../components/domain/LibraryRequests";
 import { WebhookClients } from "../../components/domain/WebhookClients";
 import { runTones } from "../../lib/labels";
-import { RunStop, runStatuses } from "../../components/domain/RunDetailPanel";
+import { runStatuses } from "../../lib/labels";
+import { RunStop } from "../../components/domain/RunDetailPanel";
 import { Prewarm } from "./Prewarm";
 import { PlaybackStats } from "../../components/domain/PlaybackStats";
 import { ManagedFiles } from "../ManagedFilesPage";
@@ -547,7 +548,6 @@ function TaskFilesAndApprovals({
       {sub === "files" ? (
         <ManagedFiles
           call={call}
-          act={act}
           tasks={[task]}
           revision={revision}
           pollSeconds={seconds}

@@ -58,6 +58,7 @@ struct Failure {
     method: Option<String>,
     server_id: Option<Uuid>,
     task_id: Option<Uuid>,
+    media_file_id: Option<Uuid>,
     elapsed_ms: Option<f64>,
 }
 
@@ -121,6 +122,7 @@ impl Failure {
                 .fields
                 .get("task_id")
                 .and_then(|v| Uuid::parse_str(v).ok()),
+            media_file_id: entry.fields.get("file").and_then(|v| v.parse().ok()),
             elapsed_ms: entry.fields.get("elapsed_ms").and_then(|v| v.parse().ok()),
         })
     }

@@ -173,6 +173,7 @@ export type LibraryRequest = {
   retry_supported?: boolean;
 };
 export type Pending = {
+  media_file_id?: string;
   id: string;
   task_id: string;
   local_rel_path: string;
@@ -397,6 +398,7 @@ export type LogSource = {
   last_report_at: string | null;
 };
 export type PlaybackFailure = {
+  media_file_id?: string | null;
   id: string;
   node_id: string;
   at: string;

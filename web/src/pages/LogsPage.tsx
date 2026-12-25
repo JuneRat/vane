@@ -1,3 +1,4 @@
+import { FileDrawer, type FileTarget } from "../components/domain/FileDrawer";
 import { useState } from "react";
 import { useConsole } from "../lib/console";
 import { usePollingQuery } from "../hooks/usePollingQuery";
@@ -74,6 +75,7 @@ export function LogsPage() {
   });
   const [grouped, setGrouped] = useState(true);
   const [draft, setDraft] = useState(filters.q);
+  const [file, openFile] = useState<FileTarget | null>(null);
   const [paused, setPaused] = useState(false);
   const [cursors, setCursors] = useState<string[]>([""]);
   const before = cursors.at(-1) || "";
@@ -90,7 +92,7 @@ export function LogsPage() {
   const query = usePollingQuery<LogPage>(
     call,
     "/api/v1/logs?" + params,
-    paused || before ? 0 : seconds,
+    paused || before || file ? 0 : seconds,
   );
   const change = (key: keyof typeof filters, value: string) => {
     setFilters((f) => ({ ...f, [key]: value }));
@@ -257,6 +259,10 @@ export function LogsPage() {
                 {entry.omitted_fields > 0 && <p>另有 {entry.omitted_fields} 个字段已省略</p>}
                 </div>
               </details>
+              {entry.fields.file && (entry.kind === "playback" || entry.category === "library" || entry.category === "prewarm") &&
+                <Button variant="ghost" size="sm" onClick={() => openFile({id:entry.fields.file, taskId:entry.fields.task_id})}>
+                  查看文件进度
+                </Button>}
             </li>
           ))}
         </ol>
@@ -297,6 +303,7 @@ export function LogsPage() {
           )}
         </div>
       </div>
+      {file && <FileDrawer target={file} onClose={() => openFile(null)} />}
     </Card>
   );
 }

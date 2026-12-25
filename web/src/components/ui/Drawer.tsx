@@ -37,6 +37,7 @@ export function Drawer({
       className={`vane-drawer-anim m-0 ml-auto h-dvh max-h-none border-l border-line bg-surface p-0 text-ink shadow-float ${widths[size]}`}
       onCancel={(e) => {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }}
       onClick={(e) => {

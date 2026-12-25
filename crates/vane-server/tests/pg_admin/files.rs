@@ -124,6 +124,30 @@ async fn managed_catalog_filters_literal_paths_paginates_and_reports_local_facts
         );
         let (_, detail) = admin_call(app.clone(), "GET", &detail_uri, Some(TOKEN), None).await;
         assert_eq!(detail["local"]["state"], "MATCHES");
+        let lookup = |id: uuid::Uuid, remote: &str| {
+            format!("/api/v1/media-files/by-remote?task_id={id}&file_id={remote}")
+        };
+        let scoped = lookup(task.as_uuid(), "9223372036854775800");
+        assert_eq!(
+            admin_call(app.clone(), "GET", &scoped, None, None).await.0,
+            401
+        );
+        let (code, exact) = admin_call(app.clone(), "GET", &scoped, Some(TOKEN), None).await;
+        assert_eq!(code, 200);
+        assert_eq!(exact["file"], detail["file"]);
+        assert_eq!(exact["local"]["state"], "MATCHES");
+        for (id, remote, expected) in [
+            (uuid::Uuid::now_v7(), "9223372036854775800", 404),
+            (task.as_uuid(), "922337203685477580", 404),
+            (task.as_uuid(), "A%25Movie", 400),
+        ] {
+            assert_eq!(
+                admin_call(app.clone(), "GET", &lookup(id, remote), Some(TOKEN), None)
+                    .await
+                    .0,
+                expected
+            );
+        }
         assert_eq!(detail["observation"]["status"], "COMPLETED");
         assert!(detail["observation"]["execution_id"].is_null());
         assert!(

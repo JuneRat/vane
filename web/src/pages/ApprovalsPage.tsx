@@ -1,3 +1,4 @@
+import { FileButton } from "../components/domain/FileDrawer";
 import { formatError } from "../lib/format";
 import { Button } from "../components/ui/Button";
 import { Input, Field } from "../components/ui/FormControls";
@@ -147,30 +148,30 @@ function TaskApprovals({
       </div>
       <div className="divide-y divide-line">
         {entries.map((p) => (
-          <label
-            className="flex cursor-pointer items-center gap-3 px-4 py-2.5 text-xs transition-colors hover:bg-subtle/40"
-            key={p.id}
-          >
-            <Input
-              type="checkbox"
-              checked={selected.has(p.id)}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                setSelected((current) => {
-                  const next = new Set(current);
-                  if (checked) next.add(p.id);
-                  else next.delete(p.id);
-                  return next;
-                });
-              }}
-            />
-            <span className="min-w-0 flex-1">
-              <span className="block text-[13px] font-medium text-ink wrap-anywhere">
-                {p.local_rel_path}
+          <div key={p.id} className="flex items-center gap-3 px-4 py-2.5 text-xs hover:bg-subtle/40">
+            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+              <Input
+                type="checkbox"
+                checked={selected.has(p.id)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setSelected((current) => {
+                    const next = new Set(current);
+                    if (checked) next.add(p.id);
+                    else next.delete(p.id);
+                    return next;
+                  });
+                }}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-medium text-ink wrap-anywhere">
+                  {p.local_rel_path}
+                </span>
+                <code className="font-mono text-[11px] text-muted">{p.file_id}</code>
               </span>
-              <code className="font-mono text-[11px] text-muted">{p.file_id}</code>
-            </span>
-          </label>
+            </label>
+            {p.media_file_id && <FileButton target={{id:p.media_file_id,taskId}} />}
+          </div>
         ))}
       </div>
     </Card>

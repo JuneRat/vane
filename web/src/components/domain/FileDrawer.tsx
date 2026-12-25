@@ -1,0 +1,295 @@
+import { useState } from "react";
+import { RefreshCw } from "lucide-react";
+import { base, date, type Call, type ManagedFile, type ManagedFileDetail, type MediaRefreshPage, type Task } from "../../api";
+import { submitManual } from "../../api/manual";
+import { confirmAction } from "../ui/ConfirmDialog";
+import { useConsole } from "../../lib/console";
+import { useAsyncAction } from "../../hooks/useAsyncAction";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
+import { bytes } from "../../lib/format";
+import { fileStatuses as statuses, fileTones, runStatuses } from "../../lib/labels";
+import { blockers, refreshStates } from "../../lib/mediaRefresh";
+import { href, navigate } from "../../lib/router";
+import { Drawer } from "../ui/Drawer";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { DataList } from "../ui/DataList";
+
+const localStates: Record<string, [string, string]> = {
+  MATCHES: ["内容匹配", "本地文件与登记指纹一致。"],
+  MISSING: ["本地缺失", "视频可补建 STRM；字幕、NFO、图片可选中重试下载。"],
+  DIFFERENT: [
+    "内容不一致",
+    "可能已被外部程序修改。请核对并自行移开占位文件后重试，修复会保留非托管内容。",
+  ],
+  NOT_REGULAR: ["路径被占用", "该路径是目录、符号链接或其他特殊文件，请先处理占位。"],
+  PRESENT_UNVERIFIED: [
+    "存在（无法核验指纹）",
+    "远端未提供内容指纹，不会覆盖无法确认归属的现有文件。",
+  ],
+  UNTRACKED: ["未持有本地路径", "创建冲突可在解除占位后重试；已删除记录仅供查询。"],
+  UNAVAILABLE: ["无法检查", "检查本地根目录挂载、权限和路径中的符号链接。"],
+  BUSY: ["暂未检查", "同步或运维操作正在占用任务，请稍后刷新详情。"],
+};
+const join = (root: string, rel: string) =>
+  root.replace(/\/$/, "") + "/" + rel;
+
+
+export type FileTarget = { id: string; taskId?: string } | { remoteId: string; taskId: string };
+
+export function FileButton({ target, tasks }: { target: FileTarget; tasks?: Task[] }) {
+  const [open,setOpen] = useState(false);
+  return <>
+    <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>查看文件进度</Button>
+    {open && <FileDrawer target={target} tasks={tasks} onClose={() => setOpen(false)} />}
+  </>;
+}
+
+export function useFileRepair() {
+  const { call, overview, refresh } = useConsole();
+  const { act, busy } = useAsyncAction(refresh);
+  const [uncertain, setUncertain] = useState(false);
+  const blocked = busy || !overview || overview.recovery?.held || uncertain;
+  function repair(files: ManagedFile[], action: "RETRY" | "REBUILD_STRM") {
+    if (blocked || !files.length || files.some(f => f.task_id !== files[0].task_id ||
+      !(action === "RETRY" ? f.can_retry : f.can_rebuild_strm))) return;
+    const task_id = files[0].task_id;
+    const source = location.hash;
+    void act(async () => {
+      try {
+        const {run_id} = await call<{run_id:string}>(base + "/sync-tasks/" + task_id + "/repair", "POST", {
+          action, files: files.map(({ id, row_version }) => ({id,row_version})),
+        });
+        if (location.hash === source) navigate("activity/runs", {task_id, run_id});
+      } catch (error) {
+        setUncertain(true);
+        throw error;
+      }
+    }, `已提交 ${files.length} 个文件${action === "RETRY" ? "重试" : "补建"}，请查看运行结果`);
+  }
+  function scan(task: Task, path: string) {
+    if (blocked || !task.enabled || task.summary?.active_run) return;
+    const directory = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "/";
+    const scope = directory === "/" ? "整个同步目录" : "所在目录及子目录";
+    const source = location.hash;
+    void act(async () => {
+      if (!await confirmAction(`同步${scope}「${task.name} · ${directory}」？这会扫描目录并更新本地文件。`)) return;
+      if (location.hash !== source) return;
+      const result = await submitManual(call, task.id, {mode:"FULL", directory});
+      if (location.hash === source) navigate(`tasks/${task.id}/sync`, {request_id:result.request_id});
+      return "指定目录扫描已受理";
+    }, "");
+  }
+  return { repair, scan, blocked, uncertain };
+}
+
+export function FileDrawer({ target, tasks, onClose }: {
+  target: FileTarget; tasks?: Task[]; onClose: () => void;
+}) {
+  const { call } = useConsole();
+  const list = usePollingQuery<Task[]>(call, tasks ? null : base + "/sync-tasks");
+  const [output, setOutput] = useState<FileTarget | null>(null);
+  const selected = output ?? target;
+  return <Drawer title="文件详情与进度" size="lg" onClose={onClose}>
+    {list.error && <p role="alert">无法读取同步目录，暂不可修复。</p>}
+    {output && <Button size="sm" variant="ghost" onClick={() => setOutput(null)}>返回原文件</Button>}
+    <FileDetail key={JSON.stringify(selected)} target={selected} tasks={tasks ?? (list.error ? [] : list.data ?? [])} onOutput={setOutput} />
+  </Drawer>;
+}
+
+function FileDetail({target,tasks,onOutput}: {
+  target: FileTarget; tasks: Task[]; onOutput: (target: FileTarget) => void;
+}) {
+  const { call, overview } = useConsole();
+  const { repair, scan, blocked, uncertain } = useFileRepair();
+  const path = "id" in target
+    ? base + "/media-files/" + encodeURIComponent(target.id)
+    : base + "/media-files/by-remote?" + new URLSearchParams({task_id:target.taskId,file_id:target.remoteId});
+  const {data:detail, error, loading, reload} = usePollingQuery<ManagedFileDetail>(call,path);
+  const file = detail?.file;
+  if (detail && (!file || detail.task?.id !== file.task_id || (target.taskId && target.taskId !== file.task_id) ||
+    ("id" in target ? file.id !== target.id : file.file_id !== target.remoteId))) {
+    return <p role="alert">文件与原记录不匹配，已停止处理。请返回原记录核对。</p>;
+  }
+  const current = tasks.find(t => t.id === file?.task_id);
+  const editable = !!current?.enabled && !current.summary?.active_run && !blocked &&
+    !["BUSY","UNAVAILABLE"].includes(detail?.local.state || "");
+  const local = detail && localStates[detail.local.state];
+  const rebuild = file?.can_rebuild_strm && detail?.local.state === "MISSING";
+
+  return (
+    <div role="region" aria-label="文件详情" className="space-y-5">
+      {error && (
+        <p role="alert" className="rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn">
+          无法读取该文件，请核对原记录。{error}
+          <Button variant="ghost" size="sm" disabled={loading} onClick={() => void reload()}>重新读取</Button>
+        </p>
+      )}
+      {loading && (
+        <p className="text-xs text-muted">正在实时检查本地磁盘指纹…</p>
+      )}
+      {detail && file && (
+        <>
+          <div className="wrap-anywhere">
+            <h3 className="font-semibold">{file.remote_rel_path.split("/").pop()}</h3>
+            <p className="mt-1 text-xs text-secondary">{detail.task.name} · 最近网盘确认 {date(file.last_seen_at)}</p>
+          </div>
+          <div className="rounded-xl border border-line bg-subtle/40 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Badge
+                  tone={
+                    detail.local.state === "MATCHES"
+                      ? "good"
+                      : detail.local.state === "MISSING" ||
+                          detail.local.state === "DIFFERENT"
+                        ? "warn"
+                        : "neutral"
+                  }
+                  dot
+                >
+                  {local?.[0] ?? detail.local.state}
+                </Badge>
+                <Badge
+                  tone={fileTones[file.status as keyof typeof fileTones] || "neutral"}
+                >
+                  {statuses[file.status] ?? file.status}
+                </Badge>
+              </div>
+              <span className="font-mono text-[11px] text-muted">
+                检查于 {date(detail.local.checked_at)}
+              </span>
+            </div>
+            {local?.[1] && (
+              <p className="mt-2 text-xs leading-relaxed text-secondary">
+                {rebuild ? "本地 STRM 缺失，可单独补建这个文件。" : local[1]}
+              </p>
+            )}
+          </div>
+
+          {current && !current.enabled && <p className="text-sm text-warn">同步目录已停用，暂不可修复。</p>}
+          {overview?.recovery?.held && <p className="text-sm text-warn">维护或恢复保护中，暂不可修复。</p>}
+          {current?.summary?.active_run && <a href={href("activity/runs",{run_id:current.summary.active_run.id})}>同步正在进行，查看进度</a>}
+          {file.status === "DELETE_FROZEN" && <a href={href("activity/approvals",{task_id:file.task_id})}>前往删除审批</a>}
+          {file.status.startsWith("CONFLICT_") && <p className="text-sm text-warn">请核对目标路径，移开占位文件后重新检查并重试。</p>}
+          {uncertain && <p role="alert">未确认修复结果，请先<a href={href("activity/runs",{task_id:file.task_id})}>核对运行记录</a>，再重新打开详情。</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            {rebuild ? (
+              <Button size="sm" disabled={!editable || loading || !!error}
+                onClick={() => repair([file], "REBUILD_STRM")}>补建此 STRM</Button>
+            ) : file.can_retry && (
+              <Button size="sm" variant={file.status === "ACTIVE" ? "secondary" : "primary"}
+                disabled={!editable || loading || !!error}
+                onClick={() => repair([file], "RETRY")}>重试此文件</Button>
+            )}
+            <Button variant="secondary" size="sm" disabled={loading} onClick={() => void reload()}>
+              <RefreshCw size={12} />重新检查本地
+            </Button>
+          </div>
+          {file.category === "VIDEO" && <VideoTrace tasks={tasks} detail={detail} call={call} onOutput={onOutput} />}
+          <DataList
+            layout="wide"
+            items={[
+              [
+                "网盘路径",
+                <code key="r" className="font-mono text-xs wrap-anywhere">
+                  {join(detail.task.remote_root_path, file.remote_rel_path)}
+                </code>,
+              ],
+              [
+                "本地路径",
+                <code key="l" className="font-mono text-xs wrap-anywhere">
+                  {file.local_rel_path
+                    ? join(detail.task.local_root, file.local_rel_path)
+                    : "未持有"}
+                </code>,
+              ],
+              ...(file.pending_target_path
+                ? [
+                    [
+                      "待移动目标",
+                      <code key="p" className="font-mono text-xs wrap-anywhere">
+                        {join(detail.task.local_root, file.pending_target_path)}
+                      </code>,
+                    ] as [string, React.ReactNode],
+                  ]
+                : []),
+              ["远端大小", bytes(file.size_bytes)],
+              ["删除保护", file.delete_protected ? "已开启（曾驳回）" : "未设置"],
+            ]}
+          />
+
+          <details className="space-y-2 text-xs">
+            <summary className="cursor-pointer py-2 font-medium">网盘文件技术详情</summary>
+            <DataList layout="wide" items={[
+              [
+                "网盘文件 ID",
+                <code key="id" className="font-mono text-xs wrap-anywhere">
+                  {file.file_id}
+                </code>,
+              ],
+              ["精确大小", `${file.size_bytes} B`],
+              ["SHA1", <code key="s" className="font-mono text-xs wrap-anywhere">{file.sha1 ?? "未提供"}</code>],
+              ["远端修改时间", date(file.remote_mtime)],
+            ]} />
+          </details>
+
+          {current && file.status === "ACTIVE" && <Button variant="secondary" size="sm"
+              disabled={!editable || loading || !!error}
+              onClick={() => scan(current, file.remote_rel_path)}>
+              {file.remote_rel_path.includes("/") ? "同步所在目录" : "同步整个根目录"}
+          </Button>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function VideoTrace({ detail, call, tasks, onOutput }: { tasks: Task[]; detail: ManagedFileDetail; call: Call; onOutput: (target:FileTarget) => void }) {
+  const { observation, file, task } = detail;
+  const refresh = usePollingQuery<MediaRefreshPage>(call, base + "/sync-tasks/" + task.id + "/media-refresh");
+  const bindings = href("tasks/" + task.id + "/media");
+  const current = tasks.find(t => t.id === file.task_id);
+  const siblings = current ? tasks.filter(t => t.id !== current.id &&
+    t.account_id === current.account_id && (t.source_task_id || t.id) === (current.source_task_id || current.id)) : [];
+  return <section className="space-y-3 rounded-xl border border-line p-4 text-xs text-secondary" aria-label="影片追踪">
+    <h3 className="text-sm font-semibold text-ink">影片追踪</h3>
+    <p>整理 · {observation?.execution_id
+      ? <a href={href("storage/organizer", {execution_id: observation.execution_id})}>查看触发本次扫描的归档记录</a>
+      : "最近扫描未关联归档记录"}</p>
+    <p>最近扫描 · {observation
+      ? <a href={href("activity/runs",{run_id:observation.run_id})}>{runStatuses[observation.status] || observation.status} · 查看运行详情</a>
+      : <a href={href("tasks/" + task.id + "/sync")}>暂无关联运行，查看同步记录</a>}</p>
+    <div className="space-y-2">
+      <p>媒体库刷新 · <a href={bindings}>检查输出与绑定</a></p>
+      {refresh.error ? <p className="text-warn">无法读取刷新记录。<Button variant="ghost" size="sm" onClick={() => void refresh.reload()}>重试读取</Button></p> : !refresh.data ? <p>正在读取刷新记录…</p>
+        : !refresh.data.items.length ? <p>仅生成 STRM，暂无媒体服务器绑定。</p>
+        : refresh.data.items.map(item => <div key={item.media_server_id} className="space-y-1 border-l-2 border-line pl-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <a className="wrap-anywhere" href={href("media/servers/" + item.media_server_id)}>{item.server_name}</a>
+            <Badge tone={refreshStates[item.state].tone}>{refreshStates[item.state].label}</Badge>
+            {file.status === "ACTIVE" && file.local_rel_path && <a href={href("settings/diagnostics", {
+              task_id: task.id, media_server_id:item.media_server_id, sample_id:file.id,
+            })}>自检这部影片</a>}
+          </div>
+          <p>{refreshStates[item.state].help}</p>
+          {item.sending_at && <p>发起于 {date(item.sending_at)}</p>}
+          {item.state === "retry" && item.next_attempt_at && <p>预计重试 {date(item.next_attempt_at)}</p>}
+          {item.blocked_by.map(reason => <p className="text-warn" key={reason}>{blockers[reason]}</p>)}
+          {!!item.blocked_by.length && <a href={bindings}>刷新受阻，查看原因</a>}
+        </div>)}
+      {!!refresh.data?.items.length && <p>本片收录尚未确认，刷新回执仅代表同步目录的请求状态。</p>}
+      {refresh.data?.next && <a href={bindings}>查看所有实例</a>}
+    </div>
+    {!!siblings.length && <section className="space-y-2">
+      <h4 className="font-medium text-ink">同一网盘文件的其他输出</h4>
+      {siblings.map(output => <Button key={output.id} size="sm" variant="secondary"
+        onClick={() => onOutput({taskId:output.id, remoteId:file.file_id})}>
+        {output.name} · 核对该输出
+      </Button>)}
+    </section>}
+    <p>播放 · 需在客户端确认。自检可核对媒体条目与 302 跳转。</p>
+    <a className="block" href={href("activity/logs",{kind:"playback",q:"file="+file.id})}>查看本片播放日志</a>
+    <a className="block" href={href("media/diagnostics", {task_id:task.id})}>查看该同步目录的播放失败记录</a>
+  </section>;
+}

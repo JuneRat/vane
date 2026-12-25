@@ -65,3 +65,22 @@ export const alerts: Record<string, string> = {
   events_coverage_gap: "事件覆盖存在缺口",
   conflict_files: "文件存在冲突",
 };
+
+export const runStatuses: Record<string, string> = {
+  RUNNING: "运行中",
+  PAUSED_COOLDOWN: "冷却后续扫",
+  COMPLETED: "已完成",
+  CANCELLED: "已停止",
+  ABORTED_ERROR: "异常中止",
+  DELETE_FROZEN: "删除待审批",
+};
+
+export const fileStatuses: Record<string, string> = {
+  ACTIVE: "已登记",
+  WRITING: "待完成写入",
+  MOVING: "待完成移动",
+  CONFLICT_CREATE: "创建冲突",
+  CONFLICT_MOVE: "移动冲突",
+  DELETE_FROZEN: "删除待审批",
+  DELETED: "已删除",
+};

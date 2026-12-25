@@ -974,7 +974,7 @@ test("Storage -> Cloud Downloads switches sources, opens API helper drawer, pick
 test("managed file drawer checks local disk state and deletion approval requires danger confirmation", async (t) => {
   const approved = [];
   const page = await consolePage(t, {
-    pending: [{ id: "p1", task_id: "a", local_rel_path: "Old/Movie.strm", file_id: "9007199254740993" }],
+    pending: [{ id: "p1", task_id: "a", media_file_id:"f1",local_rel_path: "Old/Movie.strm", file_id: "9007199254740993" }],
     extra: {
       "/api/v1/media-files": { items: [managedFile("f1")], next: null },
     },
@@ -1006,6 +1006,10 @@ test("managed file drawer checks local disk state and deletion approval requires
   await drawer.getByRole("button", { name: "关闭" }).click();
 
   await go(page, "activity/approvals");
+  await page.getByRole("button",{name:"查看文件进度"}).click();
+  await drawer.getByText("本地缺失", {exact:true}).waitFor();
+  await drawer.getByRole("button",{name:"关闭"}).click();
+  assert.equal(await page.getByRole("button",{name:"批准删除 (0)"}).isDisabled(),true);
   await page.getByText("Old/Movie.strm").click();
   assert.equal(await page.getByLabel("跳过远端复核").count(), 0);
   await page.getByRole("button", { name: "批准删除 (1)" }).click();
@@ -1023,7 +1027,7 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
     extra: {
       "/api/v1/playback-failures": {
         items: [{
-          id: "fail-1", node_id: "core-local", at: "2026-12-06T03:55:00Z", status: 404,
+          id: "fail-1", media_file_id:"f1", node_id: "core-local", at: "2026-12-06T03:55:00Z", status: 404,
           stage: "routing", reason: "unknown_server", action: "reject", listener: "client",
           kind: "stream", method: "GET", server_id: "srv-1", task_id: "a", elapsed_ms: 1.4,
         }],
@@ -1056,6 +1060,8 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
   await page.getByRole("button", { name: /没有匹配到可用媒体服务器/ }).press("Enter");
   const drawer = page.getByRole("dialog");
   await drawer.getByText("检查请求 Host、监听端口").waitFor();
+  assert.equal(await drawer.getByRole("link",{name:"进入部署自检"}).getAttribute("href"),"#/settings/diagnostics?task_id=a&media_server_id=srv-1&sample_id=f1");
+  await drawer.getByRole("button",{name:"查看文件进度"}).waitFor();
   await drawer.getByRole("button", { name: "关闭" }).click();
 
   await go(page, "media/rules");
@@ -2888,6 +2894,11 @@ test("recent video traces the exact scan, refresh rejection and out-of-list diag
   await go(page,"overview");
   await page.getByText("f1",{exact:true}).click();
   await page.getByText("刷新被拒绝",{exact:true}).waitFor();
+  assert.equal(new URL(page.url()).hash,"#/overview");
+  const viewer = page.getByRole("dialog",{name:"文件详情与进度"});
+  await viewer.getByText(/本片收录尚未确认/).waitFor();
+  await viewer.getByRole("button",{name:"关闭"}).click();
+  await page.getByText("f1",{exact:true}).click();
   assert.equal(await page.getByText("查看触发本次扫描的归档记录").getAttribute("href"),"#/storage/organizer?execution_id=e1");
   assert.equal(await page.getByText(/查看运行详情/).first().getAttribute("href"),"#/activity/runs?run_id=r1");
   await page.getByText("自检这部影片").click();
@@ -3018,11 +3029,12 @@ test("home keeps playback advice without fetching per-task refresh history", asy
     if(req.url().endsWith("/media-refresh")) reads.push(req.url());
   },extra:{
     "/api/v1/playback-failures":{summary:{failures:1},items:[
-      {stage:"scope",reason:"resolver_scope",status:404,listener:"internal",task_id:null,server_id:null}
+      {stage:"scope",reason:"resolver_scope",status:404,listener:"internal",task_id:null,server_id:null,media_file_id:"seen"}
     ]},
   }});
   assert.deepEqual(reads,[]);
   await page.getByText(/多台服务器共用同一份白名单/).waitFor();
+  await page.getByRole("button",{name:"查看文件进度"}).waitFor();
   assert.equal(await page.getByRole("link",{name:"查看同类失败"}).getAttribute("href"),"#/media/diagnostics?minutes=60&stage=scope&status=404&listener=internal");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
 });
@@ -3212,6 +3224,98 @@ test("organizer shares a folder only within the current group and resets selecti
     edits:videos.map(v=>({file_id:v.file_id,folder_name:"新目录",file_stem:v.name.slice(0,-4)}))}]);
 });
 
+test("run issues open the exact remote ID in the original output, never an adjacent match", async t=>{
+  const at="2026-12-08T01:00:00Z";
+  const seen=[];
+  const page=await consolePage(t,{runs:[{id:"r1",task_id:"a",mode:"FULL",run_seq:1,status:"COMPLETED",started_at:at,finished_at:at,
+    stats:{conflicts_create:1},progress:{issues:[{code:"CREATE_CONFLICT",path:"f1.mkv",file_id:"9223372036854775800",at}],activities:[],dropped_issues:0,total_files:null}
+  }],handle(req){
+    const url=new URL(req.url());
+    if(url.pathname==="/api/v1/media-files/by-remote"){
+      seen.push(Object.fromEntries(url.searchParams));
+      return {json:{file:managedFile("wrong",{file_id:"9223372036854775801"}),task:{id:"a"},local:{state:"MISSING"}}};
+    }
+  }});
+  await page.getByText("近期同步运行",{exact:true}).click();
+  await page.getByRole("button",{name:"电影",exact:true}).click();
+  await page.getByRole("button",{name:"查看文件进度"}).click();
+  await page.getByText(/文件与原记录不匹配/).waitFor();
+  assert.deepEqual(seen,[{task_id:"a",file_id:"9223372036854775800"}]);
+  assert.equal(await page.getByRole("button",{name:"重试此文件"}).count(),0);
+  await page.keyboard.press("Escape");
+  await page.getByLabel("同步运行详情").waitFor();
+});
+
+test("log drawer preserves the original activity, scopes repairs and does not replay an unknown outcome", async t => {
+  const writes=[];
+  const activity={node_id:"all",at:"2026-12-08T01:00:00Z",kind:"playback",category:"playback",level:"INFO",
+    title:"同名影片",summary:"HTTP 302",target:"vane_proxy::access",message:"playback_access",omitted_fields:0};
+  const page=await consolePage(t,{viewport:{width:390,height:844},extra:{
+    "/api/v1/logs":{items:[{...activity,id:"1",fields:{file:"f1",task_id:"a"}},{...activity,id:"2",fields:{}}],next_before:null,sources:[]},
+    "/api/v1/media-files/f1":{file:managedFile("f1",{remote_rel_path:"Season/同名影片.mkv"}),task:{id:"a",name:"电影",remote_root_path:"/Movies",local_root:"/out"},local:{state:"MISSING",checked_at:activity.at}},
+  },handle(req){
+    if (req.method()==="POST" && req.url().includes("/sync-tasks/")) {
+      writes.push([new URL(req.url()).pathname,req.postDataJSON()]);
+      return {status:503,json:{error:{code:"unavailable"}}};
+    }
+  }});
+  await go(page,"activity/logs?kind=playback");
+  await page.getByRole("button",{name:"查看文件进度"}).click();
+  const dialog=page.getByRole("dialog",{name:"文件详情与进度"});
+  await dialog.getByRole("button",{name:"同步所在目录"}).click();
+  await page.getByText(/同步所在目录及子目录.*Season/).waitFor();
+  await page.getByRole("button",{name:"取消"}).click();
+  assert.deepEqual(writes,[]);
+  const rebuild=dialog.getByRole("button",{name:"补建此 STRM"});
+  await rebuild.click();
+  await dialog.getByText(/未确认修复结果/).waitFor();
+  assert.equal(await rebuild.isDisabled(),true);
+  assert.deepEqual(writes,[["/api/v1/sync-tasks/a/repair",{action:"REBUILD_STRM",files:[{id:"f1",row_version:"9007199254740993"}]}]]);
+  await dialog.getByRole("button",{name:"关闭"}).click();
+  assert.equal(new URL(page.url()).hash,"#/activity/logs?kind=playback");
+  assert.equal(await page.getByText("同名影片",{exact:true}).count(),2);
+});
+
+test("file drawer confirms the parent directory and posts only a scoped idempotent scan", async t => {
+  const writes=[];
+  const page=await consolePage(t,{extra:{
+    "/api/v1/media-files/f1":{file:managedFile("f1",{remote_rel_path:"Group/Season 1/E01.mkv"}),task:{id:"a",name:"电影",remote_root_path:"/Movies",local_root:"/out"},local:{state:"MATCHES",checked_at:null}},
+  },handle(req){
+    const path=new URL(req.url()).pathname;
+    if(req.method()==="POST" && path.endsWith("/run")){
+      writes.push([path,req.postDataJSON()]);
+      return {status:202,json:{request_id:"request-1"}};
+    }
+  }});
+  await go(page,"activity/files?task_id=a&file=f1");
+  await page.getByRole("button",{name:"同步所在目录"}).click();
+  const dialog=page.getByRole("dialog",{name:"确认操作"});
+  await dialog.getByText(/Group\/Season 1/).waitFor();
+  assert.deepEqual(writes,[]);
+  await dialog.getByRole("button",{name:"确认",exact:true}).click();
+  await page.waitForURL("**/#/tasks/a/sync?request_id=request-1");
+  assert.equal(writes.length,1);
+  const [[endpoint,{idempotency_key,...scope}]]=writes;
+  assert.ok(idempotency_key);
+  assert.equal(endpoint,"/api/v1/sync-tasks/a/run");
+  assert.deepEqual(scope,{mode:"FULL",directory:"Group/Season 1"});
+});
+
+test("file drawer refuses a mismatched output and disables repair during recovery", async t=>{
+  const page=await consolePage(t,{extra:{
+    "/api/v1/overview":{recovery:{held:true,mode:"maintenance"}},
+    "/api/v1/media-files/f1":{file:managedFile("f1"),task:{id:"a",name:"电影",remote_root_path:"/Movies",local_root:"/out"},local:{state:"MISSING",checked_at:null}},
+  }});
+  await go(page,"activity/files?task_id=b&file=f1");
+  await page.getByText(/文件与原记录不匹配/).waitFor();
+  assert.equal(await page.getByRole("button",{name:"补建此 STRM"}).count(),0);
+  await go(page,"activity/files?task_id=a&file=f1");
+  await page.getByRole("dialog").getByText("本地缺失",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"重试此文件"}).count(),0);
+  for(const name of ["补建此 STRM","同步整个根目录"])
+    assert.equal(await page.getByRole("button",{name}).isDisabled(),true);
+});
+
 test("video trace finds only exact sibling output IDs and follows its own refresh", async t => {
   const file = managedFile("f1");
   const detail = (id,taskId) => ({file:managedFile(id,{task_id:taskId}),task:{id:taskId,name:taskId,local_root:"/media/"+taskId,remote_root_path:"/Movies"},local:{state:"MATCHES",checked_at:"2026-12-03T00:00:00Z"}});
@@ -3223,20 +3327,18 @@ test("video trace finds only exact sibling output IDs and follows its own refres
     "/api/v1/sync-tasks/b/media-refresh":{items:[],next:null},
   },handle(req){
     const url=new URL(req.url());
-    if(url.pathname==="/api/v1/media-files" && url.searchParams.get("q")===file.file_id){
-      reads.push(url.searchParams.get("task_id"));
-      return {json:url.searchParams.has("after") ? {items:[managedFile("f2",{task_id:"b"})],next:null} :
-        {items:[managedFile("wrong",{task_id:"b",file_id:file.file_id+"1"})],next:"cursor"}};
+    if(url.pathname==="/api/v1/media-files/by-remote"){
+      reads.push(Object.fromEntries(url.searchParams));
+      return {json:detail("f2","b")};
     }
   }});
   await go(page,"activity/files?task_id=a&file=f1");
-  await page.getByRole("button",{name:"核对该输出"}).click();
-  await page.getByRole("button",{name:"继续核对下一页"}).click();
-  const link=page.getByRole("link",{name:/查看详情与刷新/});
-  assert.equal(await link.getAttribute("href"),"#/activity/files?task_id=b&file=f2");
-  assert.deepEqual(reads,["b","b"]);
-  await link.click();
+  await page.getByRole("button",{name:"副库 · 核对该输出"}).click();
   await page.getByLabel("影片追踪").getByText("主库 ·",{exact:false}).waitFor();
+  assert.deepEqual(reads,[{task_id:"b",file_id:file.file_id}]);
+  assert.equal(new URL(page.url()).hash,"#/activity/files?task_id=a&file=f1");
+  await page.getByRole("button",{name:"返回原文件"}).click();
+  await page.getByRole("button",{name:"副库 · 核对该输出"}).waitFor();
 });
 
 test("diagnostic report offers a redacted JSON export", async t => {

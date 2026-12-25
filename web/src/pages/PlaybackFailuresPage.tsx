@@ -9,6 +9,7 @@ import type {
 import { Button, ButtonLink } from "../components/ui/Button";
 import { Badge } from "../components/ui/Badge";
 import { Card } from "../components/ui/Card";
+import { FileButton } from "../components/domain/FileDrawer";
 import { Drawer } from "../components/ui/Drawer";
 import { DataList } from "../components/ui/DataList";
 import { EmptyState } from "../components/ui/EmptyState";
@@ -429,7 +430,7 @@ export function PlaybackFailuresPage() {
                 size="sm"
                 href={href("activity/logs", {
                   kind: "playback",
-                  q: selected.task_id
+                  q: selected.media_file_id ? `file=${selected.media_file_id}` : selected.task_id
                     ? `task_id=${selected.task_id}`
                     : selected.server_id
                       ? `server_id=${selected.server_id}`
@@ -446,12 +447,15 @@ export function PlaybackFailuresPage() {
                   href={href("settings/diagnostics", {
                     task_id: selectedTask.id,
                     media_server_id: selectedServer.id,
+                    sample_id: selected.media_file_id || "",
                   })}
                 >
                   进入部署自检
                 </ButtonLink>
               )}
-              {selectedTask && (
+              {selected.media_file_id ? (
+                <FileButton target={{id:selected.media_file_id, taskId:selected.task_id || undefined}} tasks={tasks.data} />
+              ) : selectedTask && (
                 <ButtonLink
                   size="sm"
                   href={href("activity/files", { task_id: selectedTask.id })}

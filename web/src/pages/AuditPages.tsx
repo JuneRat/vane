@@ -60,13 +60,11 @@ export function ActivityPage() {
 export function FilesPage() {
   const { call, seconds } = useConsole();
   const tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks");
-  const { act, revision } = usePageAction(tasks.reload);
   return (
     <ManagedFiles
       call={call}
-      act={act}
       tasks={tasks.data || []}
-      revision={revision}
+      revision={0}
       pollSeconds={seconds}
       onRuns={() => navigate("activity/runs")}
     />

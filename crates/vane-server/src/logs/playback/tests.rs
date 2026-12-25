@@ -57,12 +57,15 @@ fn failures_only_include_valid_failed_playback_inside_the_time_window() {
     missing.fields.remove("status");
     logs.push(missing);
     let mut failed = entry(401, "missing_token");
+    let file = Uuid::now_v7();
+    failed.fields.insert("file".into(), file.to_string());
     failed.at = at() - time::Duration::minutes(60);
     logs.push(failed);
     let page = logs.failures_at(&Query::default(), at());
     assert_eq!(page.summary.failures, 1);
     assert_eq!(page.items[0].stage, Stage::Authorization);
     assert_eq!(page.items[0].elapsed_ms, Some(12.5));
+    assert_eq!(page.items[0].media_file_id, Some(file));
     assert_eq!(page.window_start, at() - time::Duration::minutes(60));
     assert!(!serde_json::to_string(&page).unwrap().contains("SECRET"));
     assert_eq!(page.summary.affected_servers, 0);

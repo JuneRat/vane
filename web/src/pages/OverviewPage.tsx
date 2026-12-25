@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { FileDrawer, type FileTarget } from "../components/domain/FileDrawer";
 import { supportsOfflineDownload, supportsOrganizer, supportsSync } from "../lib/drivers";
 import { playbackAdvice, reasons, stages } from "../lib/playbackAdvice";
 import { RecoveryAdmission } from "../components/domain/RecoveryAdmission";
@@ -133,6 +135,7 @@ function Shortcuts({ accounts }: { accounts: Account[] }) {
 
 export function OverviewPage() {
   const { overview, call, seconds, idle, idlePaused } = useConsole();
+  const [file, openFile] = useState<FileTarget | null>(null);
   const held = overview?.recovery?.held;
   const tasks = usePollingQuery<Task[]>(call, held ? null : "/api/v1/sync-tasks", seconds);
   const accounts = usePollingQuery<Account[]>(call, tasks.data?.length === 0 ? "/api/v1/accounts" : null, seconds);
@@ -161,8 +164,9 @@ export function OverviewPage() {
         <ButtonLink key={t.id} href={href(`tasks/${t.id}/sync`)}>{t.name}<ArrowUpRight size={14}/></ButtonLink>)}</div>
     </Card>}
     <InProgress tasks={list} count={Number(overview.counts.active_runs || 0)} recent={recent.data} />
-    {showRecent && <RecentVideos data={recent.data} error={recent.error} hasTasks={hasTasks} />}
-    {hasTasks && overview.counts.servers_total !== "0" && <PlaybackIssue />}
+    {showRecent && <RecentVideos onOpen={openFile} data={recent.data} error={recent.error} hasTasks={hasTasks} />}
+    {file && <FileDrawer target={file} tasks={list} onClose={() => openFile(null)} />}
+    {hasTasks && overview.counts.servers_total !== "0" && <PlaybackIssue onOpen={openFile} />}
     {!!overview.recent_runs.length && <div className="flex flex-wrap items-start gap-3 text-sm">
       {failed && <ButtonLink variant="secondary" size="sm" href={href("activity/runs", {status:"ABORTED_ERROR"})}>查看异常中止</ButtonLink>}
       <details className="min-w-0 flex-auto">
@@ -175,7 +179,7 @@ export function OverviewPage() {
   </div>;
 }
 
-function PlaybackIssue() {
+function PlaybackIssue({onOpen}: {onOpen:(target: FileTarget) => void}) {
   const { call, seconds, idle } = useConsole();
   const failures = usePollingQuery<PlaybackFailurePage>(call, "/api/v1/playback-failures?minutes=60&limit=1", idle ? 0 : seconds);
   const count = failures.data?.summary.failures;
@@ -193,6 +197,10 @@ function PlaybackIssue() {
           minutes:"60", stage:latest.stage, status:String(latest.status), listener:latest.listener || "",
           server_id:latest.server_id || "", task_id:latest.task_id || "",
         })}>查看同类失败</a>
+        {latest.media_file_id && <button type="button" className="ml-3 cursor-pointer text-xs text-accent"
+          onClick={() => latest.media_file_id && onOpen({id:latest.media_file_id,taskId:latest.task_id ?? undefined})}>
+          查看文件进度
+        </button>}
       </div>}
   </Card>;
 }
@@ -244,7 +252,7 @@ function DownloadRow({item}: {item: Download}) {
   </a>;
 }
 
-function RecentVideos({data, error, hasTasks}: {data?: Recent; error?: string; hasTasks: boolean}) {
+function RecentVideos({data, error, hasTasks, onOpen}: {onOpen:(target:FileTarget)=>void; data?: Recent; error?: string; hasTasks: boolean}) {
   const downloads = data?.downloads.filter(d => !downloading(d)) ?? [];
   const organizing = data?.organizing.filter(o => !organizingNow(o) && o.status !== "NEEDS_REVIEW") ?? [];
   const videos = data?.videos ?? [];
@@ -262,15 +270,15 @@ function RecentVideos({data, error, hasTasks}: {data?: Recent; error?: string; h
         {videos.map(video => {
           const parts = video.path.split("/");
           const title = parts.pop()?.replace(/\.strm$/i,"") || video.path;
-          return <a key={video.id} className="flex items-center gap-3 px-5 py-3 hover:bg-subtle hover:no-underline"
-            href={href("activity/files",{task_id:video.task_id,file:video.id})}>
+          return <button type="button" key={video.id} className="flex w-full cursor-pointer items-center gap-3 px-5 py-3 text-left hover:bg-subtle"
+            onClick={() => onOpen({id:video.id,taskId:video.task_id})}>
             <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent"><FileVideo size={19} /></span>
             <div className="min-w-0 flex-1">
               <p className="text-sm font-medium text-ink wrap-anywhere">{title}</p>
               <p className="mt-1 text-xs text-muted wrap-anywhere">{[video.library,...parts].join(" / ")} · {date(video.created_at)}</p>
             </div>
-            <Badge tone="good">已入库</Badge><ArrowUpRight size={14} className="shrink-0"/>
-          </a>;
+            <Badge tone="good">已登记</Badge><ArrowUpRight size={14} className="shrink-0"/>
+          </button>;
         })}
         {downloads.length > 0 && <p className="bg-subtle px-5 py-2 text-xs text-secondary">最近下载 · 以网盘上次返回的状态为准</p>}
         {downloads.map((item,i) => <DownloadRow key={i} item={item} />)}

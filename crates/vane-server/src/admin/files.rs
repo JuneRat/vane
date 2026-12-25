@@ -114,6 +114,35 @@ pub(super) async fn detail(
     let file = media_files::get(&app.pool, MediaFileId::from_uuid(id))
         .await?
         .ok_or_else(|| ApiError::not_found("managed file"))?;
+    inspect(&state, file).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct RemoteFile {
+    task_id: Uuid,
+    file_id: String,
+}
+
+/// Run issues carry a provider ID, scoped to one output. Never match by path.
+pub(super) async fn by_remote(
+    State(state): State<Arc<AdminState>>,
+    Query(query): Query<RemoteFile>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let remote = vane_core::ids::FileId::new(&query.file_id)
+        .map_err(|_| ApiError::bad_request("invalid remote file id"))?;
+    let file = media_files::get_by_file_id(
+        &state.app.pool,
+        TaskId::from_uuid(query.task_id),
+        remote.as_str(),
+    )
+    .await?
+    .ok_or_else(|| ApiError::not_found("managed file"))?;
+    inspect(&state, file).await
+}
+
+async fn inspect(state: &AdminState, file: MediaFile) -> ApiResult<Json<serde_json::Value>> {
+    let app = &state.app;
+    let id = file.id().as_uuid();
     let task = sync_tasks::get(&app.pool, file.task_id())
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
@@ -133,7 +162,16 @@ pub(super) async fn detail(
                     .map_err(ApiError::from)
                     .and_then(|file| file.ok_or_else(|| ApiError::not_found("managed file")));
                 let file = match result {
-                    Ok(file) => file,
+                    Ok(current)
+                        if current.task_id() == file.task_id()
+                            && current.file_id() == file.file_id() =>
+                    {
+                        current
+                    }
+                    Ok(_) => {
+                        guard.unlock().await?;
+                        return Err(ApiError::conflict("managed file identity changed"));
+                    }
                     Err(error) => {
                         guard.unlock().await?;
                         return Err(error);

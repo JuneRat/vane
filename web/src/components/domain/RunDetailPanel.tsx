@@ -8,7 +8,8 @@ import { Drawer } from "../ui/Drawer";
 import { EmptyState } from "../ui/EmptyState";
 import { Progress } from "../ui/Progress";
 import { confirmAction } from "../ui/ConfirmDialog";
-import { modes, runTones } from "../../lib/labels";
+import { FileButton } from "./FileDrawer";
+import { modes, runTones, runStatuses } from "../../lib/labels";
 import { href, navigate, parseRoute } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useCallback, useEffect, useState } from "react";
@@ -21,15 +22,6 @@ import {
   type Task,
 } from "../../api/index";
 import { ChevronRight, History, RefreshCw, Square } from "lucide-react";
-
-export const runStatuses: Record<string, string> = {
-  RUNNING: "运行中",
-  PAUSED_COOLDOWN: "冷却后续扫",
-  COMPLETED: "已完成",
-  CANCELLED: "已停止",
-  ABORTED_ERROR: "异常中止",
-  DELETE_FROZEN: "删除待审批",
-};
 
 const counters = {
   repair_skipped: "修复跳过",
@@ -747,6 +739,8 @@ export function RunDetail({
                       {issue.path}
                     </code>
                   )}
+                  {issue.file_id && !["LISTING_FAILED","DEPTH_LIMIT"].includes(issue.code) &&
+                    <FileButton target={{taskId:current.task_id, remoteId:issue.file_id}} />}
                   {issues[issue.code]?.[1] && (
                     <p className="text-[11px] text-muted">{issues[issue.code][1]}</p>
                   )}
