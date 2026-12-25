@@ -30,9 +30,10 @@ const statuses: Record<string, [string, Tone]> = {
 type Props = { taskId: string; call: Call; act: Action; revision?: number };
 
 export function Prewarm({ taskId, call, act, revision = 0 }: Props) {
-  const { seconds } = useConsole();
+  const { seconds, idlePaused } = useConsole();
   const endpoint = `${base}/sync-tasks/${taskId}/prewarm`;
-  const query = usePollingQuery<PrewarmView>(call, endpoint, seconds);
+  const query = usePollingQuery<PrewarmView>(call, endpoint,
+    view => seconds || (idlePaused && view?.state.status === "RUNNING" ? 10 : 0));
   const { reload } = query;
   useEffect(() => {
     if (revision) void reload();

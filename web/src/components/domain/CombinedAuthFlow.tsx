@@ -1,3 +1,4 @@
+import { visibleTimeout } from "./visibleTimeout";
 import { formatError } from "../../lib/format";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
@@ -98,10 +99,11 @@ export function CombinedAuthFlow({
   }, [session?.qrcode_content]);
 
   const id = session?.session_id;
-  const expires = session?.expires_at;
+  // Pending sessions already check their state in poll. Partial sessions stop polling.
+  const expires = session?.state === "partial" ? session.expires_at : undefined;
   useEffect(() => {
     if (!expires) return;
-    const timer = setTimeout(() => {
+    return visibleTimeout(() => {
       const s = current.current,
         seq = generation.current;
       if (!s || terminal.includes(s.state)) return;
@@ -129,14 +131,13 @@ export function CombinedAuthFlow({
           } else setError(formatError(e));
         });
     }, Math.max(0, Date.parse(expires) - Date.now()));
-    return () => clearTimeout(timer);
   }, [expires, show]);
 
   useEffect(() => {
     if (!id) return;
     const seq = generation.current;
     let active = true,
-      timer: ReturnType<typeof setTimeout>;
+      cancelTimer: () => void;
     const poll = async () => {
       try {
         const next = await call<Session>(path(id));
@@ -169,12 +170,12 @@ export function CombinedAuthFlow({
           return;
         }
       }
-      if (active) timer = setTimeout(() => void poll(), 2000);
+      if (active) cancelTimer = visibleTimeout(() => void poll(), 2000);
     };
-    timer = setTimeout(() => void poll(), 500);
+    cancelTimer = visibleTimeout(() => void poll(), 500);
     return () => {
       active = false;
-      clearTimeout(timer);
+      cancelTimer();
     };
   }, [id, epoch, call, show]);
 
@@ -208,8 +209,7 @@ export function CombinedAuthFlow({
   const appId = settings.data?.app_id;
   useEffect(() => {
     if (account || !appId || !name?.trim() || busy || started.current === appId) return;
-    const timer = setTimeout(() => void autoStart.current(), 500);
-    return () => clearTimeout(timer);
+    return visibleTimeout(() => void autoStart.current(), 500);
   }, [appId, account, name, busy]);
 
   async function start() {

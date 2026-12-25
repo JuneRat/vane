@@ -1,3 +1,4 @@
+import { visibleTimeout } from "./visibleTimeout";
 import { formatError } from "../../lib/format";
 import { Input, Field } from "../ui/FormControls";
 import { useEffect, useRef, useState } from "react";
@@ -77,16 +78,18 @@ export function QrAuthFlow({
         .catch(() => setError("二维码绘制失败"));
   }, [session?.qr]);
 
+  const id = session?.id, deadline = session?.expires;
   useEffect(() => {
-    if (!session) return;
-    const tick = () =>
-      setRemaining(
-        Math.max(0, Math.ceil((session.expires - Date.now()) / 1000)),
-      );
+    if (!deadline || !session?.qr) return;
+    let cancel: (() => void) | undefined;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setRemaining(left);
+      if (left) cancel = visibleTimeout(tick, 1000);
+    };
     tick();
-    const timer = setInterval(tick, 1000);
-    return () => clearInterval(timer);
-  }, [session]);
+    return () => cancel?.();
+  }, [deadline, session?.qr]);
 
   const activeSession = busy || !!session?.qr;
   useEffect(() => {
@@ -94,13 +97,11 @@ export function QrAuthFlow({
     return () => onActiveChange?.(false);
   }, [activeSession, onActiveChange]);
 
-  const id = session?.id,
-    deadline = session?.expires;
   useEffect(() => {
     if (!id || !deadline) return;
     let active = true,
       delay = 2000;
-    let timer: ReturnType<typeof setTimeout>;
+    let cancelTimer: () => void;
     const poll = async () => {
       if (Date.now() >= deadline) {
         cancelPending.current = null;
@@ -161,15 +162,15 @@ export function QrAuthFlow({
         delay = Math.min(delay * 2, 12000);
       }
       if (active)
-        timer = setTimeout(
+        cancelTimer = visibleTimeout(
           () => void poll(),
           Math.min(delay, Math.max(0, deadline - Date.now())),
         );
     };
-    timer = setTimeout(() => void poll(), 2000);
+    cancelTimer = visibleTimeout(() => void poll(), 2000);
     return () => {
       active = false;
-      clearTimeout(timer);
+      cancelTimer();
     };
   }, [id, deadline, call, kind, account?.id]);
 
@@ -179,8 +180,7 @@ export function QrAuthFlow({
   const appId = settings.data?.app_id;
   useEffect(() => {
     if (account || !appId || !name?.trim() || busy || started.current === appId) return;
-    const timer = setTimeout(() => void autoStart.current(), 500);
-    return () => clearTimeout(timer);
+    return visibleTimeout(() => void autoStart.current(), 500);
   }, [appId, account, name, busy]);
 
   async function start() {

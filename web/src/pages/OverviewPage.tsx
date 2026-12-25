@@ -135,19 +135,17 @@ function Shortcuts({ accounts }: { accounts: Account[] }) {
 }
 
 export function OverviewPage() {
-  const { overview, call, seconds, idle, idlePaused } = useConsole();
+  const { overview, call, seconds, idlePaused } = useConsole();
   const [file, openFile] = useState<FileTarget | null>(null);
   const held = overview?.recovery?.held;
-  const tasks = usePollingQuery<Task[]>(call, held ? null : "/api/v1/sync-tasks", seconds);
+  const tasks = usePollingQuery<Task[]>(call, held ? null : "/api/v1/sync-tasks",
+    list => seconds || (idlePaused && list?.some(t => t.summary?.active_run) ? 10 : 0));
   const accounts = usePollingQuery<Account[]>(call, tasks.data?.length === 0 ? "/api/v1/accounts" : null, seconds);
   const list = tasks.data ?? [];
   const hasTasks = (tasks.data?.length ?? Number(overview?.counts.tasks_total)) > 0;
   const showRecent = !held && (hasTasks || !!accounts.data?.length);
   const recent = usePollingQuery<Recent>(call, showRecent ? "/api/v1/overview/recent" : null,
-    data => {
-      if (!idle) return seconds;
-      return (idlePaused || seconds) && data?.organizing.some(organizingNow) ? 10 : 0;
-    });
+    data => seconds || (idlePaused && data?.organizing.some(organizingNow) ? 10 : 0));
   const { act } = usePageAction(tasks.reload);
   if (!overview) return <p className="py-6 text-xs text-muted">正在加载首页…</p>;
   if (overview.recovery?.held) return <RecoveryAdmission mode={overview.recovery.mode} />;
@@ -173,7 +171,7 @@ export function OverviewPage() {
       <details className="min-w-0 flex-auto">
         <summary className="cursor-pointer py-2 text-secondary">近期同步运行</summary>
         <Card flush actions={<ButtonLink variant="ghost" size="sm" href={href("activity/runs")}>查看全部</ButtonLink>}>
-          <Runs runs={overview.recent_runs} tasks={list} call={call} act={act} pollSeconds={seconds ? 2 : 0} />
+          <Runs runs={overview.recent_runs} tasks={list} call={call} act={act} pollSeconds={seconds || idlePaused ? 2 : 0} />
         </Card>
       </details>
     </div>}
@@ -181,8 +179,8 @@ export function OverviewPage() {
 }
 
 function PlaybackIssue({onOpen}: {onOpen:(target: FileTarget) => void}) {
-  const { call, seconds, idle } = useConsole();
-  const failures = usePollingQuery<PlaybackFailurePage>(call, "/api/v1/playback-failures?minutes=60&limit=1", idle ? 0 : seconds);
+  const { call, seconds } = useConsole();
+  const failures = usePollingQuery<PlaybackFailurePage>(call, "/api/v1/playback-failures?minutes=60&limit=1", seconds);
   const count = failures.data?.summary.failures;
   const latest = failures.error ? undefined : failures.data?.items[0];
   if (!count && !failures.error) return null;

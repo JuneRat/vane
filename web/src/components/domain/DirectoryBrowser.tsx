@@ -126,7 +126,7 @@ export function DirectoryBrowser({
                     type="button"
                     aria-current={index === crumbs.length - 1 ? "location" : undefined}
                     onClick={() => void browse(d.id)}
-                    className="cursor-pointer rounded px-1.5 py-0.5 font-medium text-secondary hover:bg-subtle hover:text-ink aria-[current=location]:bg-accent-soft aria-[current=location]:text-accent"
+                    className="min-h-10 cursor-pointer rounded px-1.5 py-0.5 md:min-h-0 font-medium text-secondary hover:bg-subtle hover:text-ink aria-[current=location]:bg-accent-soft aria-[current=location]:text-accent"
                   >
                     <span className="wrap-anywhere">{d.name || "根目录"}</span>
                   </button>
@@ -161,10 +161,10 @@ export function DirectoryBrowser({
                 <button
                   type="button"
                   onClick={() => void browse(d.id)}
-                  className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-[13px] text-ink transition-colors hover:bg-subtle"
+                  className="flex min-h-11 w-full cursor-pointer items-center md:min-h-0 gap-2.5 px-3 py-2 text-left text-[13px] text-ink transition-colors hover:bg-subtle"
                 >
                   <Folder size={15} className="shrink-0 text-accent" />
-                  <span className="min-w-0 flex-1 truncate">{d.name}</span>
+                  <span className="min-w-0 flex-1 wrap-anywhere">{d.name}</span>
                   <ChevronRight size={14} className="shrink-0 text-muted" />
                 </button>
               </li>

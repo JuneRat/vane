@@ -348,6 +348,9 @@ function Composer({
             <span>下载链接（共 {urls.length} 条）</span>
             <Textarea
               rows={5}
+              autoCapitalize="none"
+              spellCheck={false}
+              autoComplete="off"
               className="font-mono text-xs"
               value={draft}
               disabled={busy || uncertain || !accounts.data}
@@ -379,7 +382,7 @@ function Composer({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 bg-surface pt-2 max-md:sticky max-md:bottom-0">
             {uncertain && (
               <Button
                 type="button"

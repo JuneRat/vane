@@ -283,7 +283,7 @@ export function ManagedFiles({
         />
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
+          <table className="managed-files w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-line text-[11px] font-medium text-muted">
                 <th className="w-9 px-4 py-2.5">
@@ -307,19 +307,21 @@ export function ManagedFiles({
                     className="px-4 py-3 align-middle"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <Input
-                      type="checkbox"
-                      aria-label={"选择 " + file.remote_rel_path}
-                      checked={selection.includes(file)}
-                      disabled={
-                        !editable ||
-                        loading ||
-                        !!error ||
-                        !file.can_retry ||
-                        (!selected[file.id] && selection.length >= 100)
-                      }
-                      onChange={(e) => select(file, e.target.checked)}
-                    />
+                    <label className="flex size-11 items-center justify-center md:size-auto">
+                      <Input
+                        type="checkbox"
+                        aria-label={"选择 " + file.remote_rel_path}
+                        checked={selection.includes(file)}
+                        disabled={
+                          !editable ||
+                          loading ||
+                          !!error ||
+                          !file.can_retry ||
+                          (!selected[file.id] && selection.length >= 100)
+                        }
+                        onChange={(e) => select(file, e.target.checked)}
+                      />
+                    </label>
                   </td>
                   <td className="max-w-[440px] px-2 py-3 align-middle">
                     <button

@@ -3865,6 +3865,7 @@ test("foreground idle keeps active sync fresh and pauses when it finishes", asyn
   await page.getByText("自动 10s", {exact:true}).waitFor();
   await page.clock.fastForward(130000);
   await page.waitForLoadState("networkidle");
+  await page.getByText("仅更新进度", {exact:true}).waitFor();
   const before = reads;
   counts.active_runs = "0";
   await page.clock.runFor(10000);
@@ -4592,7 +4593,7 @@ test("playback diagnostics link internal failures, export filtered rows and clea
   await start.waitFor();
   await page.waitForLoadState("networkidle");
   const before = reads;
-  await page.clock.runFor(12000);
+  await page.clock.runFor(65000);
   assert.equal(reads, before);
   await start.click();
   await page.getByText(/进度 00:01:15/).waitFor();
@@ -5530,3 +5531,90 @@ test("mobile composer explains automatic archive gates and rejects ambiguous rec
   assert.equal(await dialog.getByRole("button",{name:/提交添加/}).isDisabled(),true);
   assert.equal(writes,1);
 });
+
+test("idle sync refreshes only progress and resumes unrelated lists once", async t => {
+  const reads = [];
+  const counts = {active_runs:"1",tasks_total:"1"};
+  const page = await consolePage(t,{clock:true,extra:{"/api/v1/overview":{counts}},handle(req) {
+    if (req.method()==="GET") reads.push(new URL(req.url()).pathname);
+  }});
+  await go(page,"activity/files");
+  await page.clock.pauseAt(new Date("2026-12-06T04:00:10Z"));
+  await page.clock.fastForward(125000);
+  await page.getByText("仅更新进度",{exact:true}).waitFor();
+  await page.waitForLoadState("networkidle");
+  reads.length = 0;
+  const tick = page.waitForResponse(r => r.url().endsWith("/overview"));
+  await page.clock.runFor(10000);
+  await tick;
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(reads,["/api/v1/overview"]);
+  const resumed = page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/media-files");
+  await page.keyboard.press("Shift");
+  await resumed;
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(reads,["/api/v1/overview","/api/v1/media-files"]);
+});
+
+test("mobile conflict rows fit the screen and open the exact repair without incidental writes", async t => {
+  const file = managedFile("f1",{status:"CONFLICT_CREATE",remote_rel_path:"电影/"+ "Movie".repeat(18)+".mkv"});
+  const writes = [];
+  const page = await consolePage(t,{viewport:{width:360,height:740},hasTouch:true,
+    extra:{"/api/v1/media-files":{items:[file],next:null},
+      "/api/v1/media-files/f1":{file,task:task("a","电影"),local:{state:"UNTRACKED"}}},
+    handle(req) {
+      if(req.url().endsWith("/repair")) {
+        writes.push(req.postDataJSON());
+        return {json:{run_id:"repair1"}};
+      }
+    }});
+  await go(page,"activity/files?task_id=a&status=CONFLICT_CREATE,CONFLICT_MOVE");
+  const row = page.locator("tr").filter({hasText:file.remote_rel_path});
+  await row.waitFor();
+  assert.equal(await row.evaluate(el=>el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth),true);
+  await row.getByRole("checkbox").tap();
+  assert.equal(await page.getByRole("dialog").count(),0);
+  await row.getByRole("button").tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText(/请核对目标路径/).waitFor();
+  assert.deepEqual(writes,[]);
+  await dialog.getByRole("button",{name:"重试此文件"}).tap();
+  await page.waitForURL("**/#/activity/runs?task_id=a&run_id=repair1");
+  assert.deepEqual(writes,[{action:"RETRY",files:[{id:file.id,row_version:file.row_version}]}]);
+});
+
+for (const combined of [true,false]) {
+  test("mobile reauthorization defers hidden QR checks and resumes once " + (combined?"combined":"basic"), async t => {
+    const acct = account("acct","现有账号",{events:{configured:combined,enabled:combined}});
+    const checks = [];
+    const page = await consolePage(t,{clock:true,viewport:{width:390,height:760},hasTouch:true,
+      extra:{"/api/v1/accounts/acct":acct},handle(req){
+        const path = new URL(req.url()).pathname;
+        if (!path.includes("/accounts/115/")) return;
+        if (req.method() !== "DELETE" && (path.endsWith("/combined-auth/qr") || path.endsWith("/poll"))) checks.push(path);
+        return {json:{session_id:"qr",state:"pending",qrcode_content:"fixture",expires_at:"2026-12-06T04:04:00Z"}};
+      }});
+    await go(page,"storage/sources/acct?tab=auth");
+    await page.getByRole("button",{name:"扫码更新登录"}).first().tap();
+    await page.clock.pauseAt(new Date("2026-12-06T04:00:10Z"));
+    const dialog = page.getByRole("dialog");
+    assert.equal(await dialog.getByRole("checkbox",{name:/同时更新并开启事件同步/}).isChecked(),combined);
+    await dialog.getByRole("button",{name:"生成授权二维码"}).click();
+    await dialog.locator("canvas").waitFor();
+    const visible = value => page.evaluate(state=>{
+      Object.defineProperty(document,"visibilityState",{configurable:true,value:state});
+      document.dispatchEvent(new Event("visibilitychange"));
+    },value);
+    await visible("hidden");
+    await page.clock.runFor(30000);
+    assert.equal(checks.length,0);
+    const resumed = page.waitForResponse(r=>r.url().endsWith(combined?"/combined-auth/qr":"/poll"));
+    await visible("visible");
+    await resumed;
+    assert.equal(checks.length,1);
+    assert.equal(await dialog.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+    await page.keyboard.press("Escape");
+    await page.clock.runFor(5000);
+    assert.equal(checks.length,1);
+  });
+}

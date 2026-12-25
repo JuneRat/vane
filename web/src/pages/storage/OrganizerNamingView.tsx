@@ -49,7 +49,7 @@ export function OrganizerNamingView({ plan, busy, onNaming, onDirtyChange }: { p
       <p className="text-xs font-medium text-ink wrap-anywhere">{group.source_name}{plan.naming_issues?.[group.source_id] && ` · ${namingIssueMessage(plan.naming_issues[group.source_id])}`}</p>
       {rows.map(({video, candidate, value}) => {
         const change = (patch: Partial<NamingEdit>) => setDraft((d) => ({ ...d, [video.file_id]: { ...value, ...patch } }));
-        return <div key={video.file_id} className="space-y-1"><p className="text-xs text-secondary wrap-anywhere">{video.name} · {candidate?.origin === "manual" ? "人工修改（已锁定）" : candidate?.origin === "ai" ? "AI 候选" : "正则"}</p><div className="grid gap-2 md:grid-cols-2"><Field><span>目标文件夹</span><Input disabled={unavailable} aria-label={`目标文件夹 ${video.name}`} value={value.folder_name} onChange={(e) => change({ folder_name: e.target.value })} /></Field><Field><span>视频基名</span><Input disabled={unavailable} aria-label={`视频基名 ${video.name}`} value={value.file_stem} onChange={(e) => change({ file_stem: e.target.value })} /></Field></div>
+        return <div key={video.file_id} className="space-y-1"><p className="text-xs text-secondary wrap-anywhere">{video.name} · {candidate?.origin === "manual" ? "人工修改（已锁定）" : candidate?.origin === "ai" ? "AI 候选" : "正则"}</p><div className="grid gap-2 md:grid-cols-2"><Field><span>目标文件夹</span><Input autoCapitalize="none" spellCheck={false} disabled={unavailable} aria-label={`目标文件夹 ${video.name}`} value={value.folder_name} onChange={(e) => change({ folder_name: e.target.value })} /></Field><Field><span>视频基名</span><Input autoCapitalize="none" spellCheck={false} disabled={unavailable} aria-label={`视频基名 ${video.name}`} value={value.file_stem} onChange={(e) => change({ file_stem: e.target.value })} /></Field></div>
           {rows.length > 1 && value.folder_name.trim() && rows.some(row => row.value.folder_name !== value.folder_name) &&
             <Button size="sm" variant="secondary" disabled={unavailable}
               aria-label={`将 ${video.name} 的目标文件夹应用到本组`}
@@ -71,6 +71,6 @@ export function OrganizerNamingView({ plan, busy, onNaming, onDirtyChange }: { p
     </section>;
     })}
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-    <div className="flex flex-wrap gap-2"><Button disabled={unavailable || !Object.keys(draft).length} onClick={() => void apply(false)}>应用命名修改</Button>{plan.ai_fallback_enabled && <Button variant="secondary" disabled={unavailable} onClick={() => void apply(true)}>重试 AI 命名失败项</Button>}</div>
+    <div className={`flex flex-wrap gap-2 ${Object.keys(draft).length ? "max-md:sticky max-md:bottom-[calc(4.5rem+env(safe-area-inset-bottom))] bg-surface py-2" : ""}`}><Button disabled={unavailable || !Object.keys(draft).length} onClick={() => void apply(false)}>应用命名修改</Button>{plan.ai_fallback_enabled && <Button variant="secondary" disabled={unavailable} onClick={() => void apply(true)}>重试 AI 命名失败项</Button>}</div>
   </div>;
 }

@@ -155,8 +155,9 @@ function Console({
     if (idle && Number(overview?.counts?.active_runs ?? 0) === 0) return 0;
     return poll ?? autoRefresh(overview);
   });
-  const seconds = query.seconds;
-  const idlePaused = !seconds && poll !== 0;
+  // The overview follows active runs. Other pages opt in only for visible work.
+  const seconds = idle ? 0 : query.seconds;
+  const idlePaused = idle && poll !== 0;
   const quickTasks = usePollingQuery<Task[]>(
     call,
     cmdOpen ? "/api/v1/sync-tasks" : null,
@@ -300,12 +301,11 @@ function Console({
       downloadReceipt,
       signal: controller.signal,
       seconds,
-      idle,
       idlePaused,
       overview: query.data,
       refresh: query.reload,
     }),
-    [call, session, updateSession, controller, seconds, idle, idlePaused, query.data, query.reload],
+    [call, session, updateSession, controller, seconds, idlePaused, query.data, query.reload],
   );
 
   const downloadBlocked = query.data?.recovery?.held;
@@ -550,7 +550,7 @@ function Console({
                   aria-hidden="true"
                 />
                 <span className="font-mono tabular-nums">
-                  {idlePaused ? "空闲暂停" : poll === null ? `自动 ${seconds}s` : seconds > 0 ? `${seconds}s` : "已暂停"}
+                  {idlePaused ? (query.seconds ? "仅更新进度" : "空闲暂停") : poll === null ? `自动 ${seconds}s` : seconds > 0 ? `${seconds}s` : "已暂停"}
                 </span>
               </button>
               <Button

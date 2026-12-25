@@ -45,7 +45,7 @@ export function Drawer({
       }}
     >
       <div className="flex h-full flex-col">
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3 md:px-5 md:py-4">
           <div className="min-w-0 flex-1">
             <h2 id={id} className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
               {title}
@@ -59,7 +59,7 @@ export function Drawer({
             <X size={16} />
           </Button>
         </div>
-        <div className="min-w-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] md:px-5">{children}</div>
       </div>
     </dialog>
   );

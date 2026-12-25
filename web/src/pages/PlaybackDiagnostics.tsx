@@ -62,7 +62,7 @@ export function PlaybackDiagnostics({servers}: {servers?: Server[]}) {
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("");
   const query = usePollingQuery<Snapshot>(call, path, snapshot =>
-    seconds && snapshot?.remaining_secs ? 5 : seconds,
+    seconds && snapshot?.remaining_secs ? 5 : seconds, undefined, snapshot => !snapshot.remaining_secs,
   );
   const data = query.data;
   const active = !!data?.remaining_secs;

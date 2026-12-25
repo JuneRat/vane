@@ -11,6 +11,7 @@ import { confirmAction } from "../ui/ConfirmDialog";
 import { FileButton } from "./FileDrawer";
 import { modes, runTones, runStatuses } from "../../lib/labels";
 import { href, navigate, parseRoute } from "../../lib/router";
+import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -256,8 +257,11 @@ export function RunHistory({
   const cursor = cursors[cursors.length - 1];
   if (cursor) query.set("before", cursor);
   const path = base + "/sync-runs?" + query;
-  const activePoll = cursors.length === 1 ? pollSeconds : 0;
-  const queryResult = usePollingQuery<Run[]>(call, path, activePoll);
+  const { idlePaused } = useConsole();
+  const firstPage = cursors.length === 1;
+  const queryResult = usePollingQuery<Run[]>(call, path, runs => firstPage
+    ? pollSeconds || (idlePaused && runs?.some(r => ["RUNNING", "PAUSED_COOLDOWN"].includes(r.status)) ? 10 : 0)
+    : 0);
   const { error, loading, reload } = queryResult;
   useEffect(() => {
     if (revision) void reload();
@@ -350,7 +354,7 @@ export function RunHistory({
         tasks={tasks}
         call={call}
         act={act}
-        pollSeconds={activePoll ? 2 : 0}
+        pollSeconds={firstPage && (pollSeconds || idlePaused) ? 2 : 0}
       />
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-muted">
         <span className="font-mono tabular-nums">

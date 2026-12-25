@@ -32,7 +32,7 @@ export function ToastViewport() {
     };
   }, []);
   return (
-    <div className="pointer-events-none fixed right-4 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-100 flex w-[min(400px,calc(100vw-32px))] flex-col gap-2 md:right-6 md:bottom-6">
+    <div className="pointer-events-none fixed right-4 top-16 z-100 md:top-auto flex w-[min(400px,calc(100vw-32px))] flex-col gap-2 max-md:max-h-[40dvh] max-md:overflow-y-auto md:right-6 md:bottom-6">
       {items.map((m) => (
         <div
           className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-surface px-3.5 py-3 text-[13px] shadow-float ${
@@ -52,7 +52,7 @@ export function ToastViewport() {
           <Button
             variant="ghost"
             size="icon"
-            className="pointer-events-auto -my-1 -mr-1 size-6"
+            className="pointer-events-auto -my-1 -mr-1 size-9 md:size-6"
             aria-label="关闭提示"
             onClick={() => setItems((v) => v.filter((x) => x.id !== m.id))}
           >

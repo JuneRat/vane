@@ -108,7 +108,7 @@ export function TasksPage() {
 }
 
 function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe?: CreationProbe) => void }) {
-  const { call, seconds } = useConsole(),
+  const { call, seconds, idlePaused } = useConsole(),
     route = useRoute(),
     creating = route.id === "new",
     section = route.section || "sync";
@@ -119,7 +119,9 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
   const query = usePollingQuery<Task[] | Task>(
     call,
     creating ? null : "/api/v1/sync-tasks" + (route.id ? "/" + route.id : ""),
-    seconds,
+    data => seconds || (idlePaused && (Array.isArray(data)
+      ? data.some(t => t.summary?.active_run)
+      : data?.summary?.active_run) ? 10 : 0),
   );
   const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts"),
     servers = usePollingQuery<Server[]>(
