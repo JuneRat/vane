@@ -1,18 +1,4 @@
 use super::*;
-use vane_db::repos::media_files;
-
-// Keep the one-second schedule internally consistent while making it due.
-async fn make_due(pool: &PgPool, task: TaskId) {
-    let due = now().unix_timestamp();
-    let result = sqlx::query("UPDATE library_cron_cursors SET advanced_at=$2,next_due=$3 WHERE task_id=$1 AND next_due=advanced_at+1")
-        .bind(task.as_uuid())
-        .bind(due - 1)
-        .bind(due)
-        .execute(pool)
-        .await
-        .unwrap();
-    assert_eq!(result.rows_affected(), 1);
-}
 
 /// Wait until background runs have finished.
 async fn wait_idle(app: &Arc<vane_server::App>) {
@@ -200,163 +186,19 @@ async fn removed_shared_secret_route_never_starts_or_resumes_work() {
 
 #[tokio::test]
 #[ignore]
-async fn scheduler_admits_incremental_cron_hot_reloads_and_leaves_unrelated_paused_runs() {
+async fn scheduler_ignores_legacy_cron_and_does_not_seed_empty_tasks() {
     with_database(|pool| async move {
-        let fx = fixture(&pool).await;
-        let app = &fx.app;
-        let account = fx.insert_account("acct").await;
-        set_listing(&fx.storage, vec![]);
-        // A baseline so the watermark exists, then a new arrival for the flat
-        // listing to find.
-        let (t, id) = create_task_with_options(
-            app,
-            account,
-            format!("{}/lib", fx.root()),
-            serde_json::json!({
-                "incremental_cron_expr": "*/30 * * * *",
-                "cron_expr": null
-            }),
-        )
-        .await;
-        let scheduler = Scheduler::new(Arc::clone(app), SchedulerConfig::default());
+        let fx=fixture(&pool).await;
+        let app=&fx.app;
+        let account=fx.insert_account("acct").await;
+        let (task,id)=create_task_with_options(app,account,format!("{}/lib",fx.root()),serde_json::json!({})).await;
+        let (status,_)=admin_call(app.clone(),"PATCH",&format!("/api/v1/sync-tasks/{id}"),Some(TOKEN),Some(serde_json::json!({"incremental_cron_expr":"* * * * * *"}))).await;
+        assert_eq!(status,400);
+        sqlx::query("UPDATE sync_tasks SET incremental_cron_expr='* * * * * *' WHERE id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        let scheduler=Scheduler::new(app.clone(),SchedulerConfig::default());
         scheduler.tick().await;
-        let cursor: (uuid::Uuid, Option<i64>) =
-            sqlx::query_as("SELECT generation,next_due FROM library_cron_cursors WHERE task_id=$1")
-                .bind(t.as_uuid())
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert!(cursor.1.is_some());
-        assert!(
-            sync_runs::list_for_task(&pool, t, 5)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        sync_tasks::update_incremental_watermark(
-            &pool,
-            t,
-            time::OffsetDateTime::now_utc() - time::Duration::hours(1),
-        )
-        .await
-        .unwrap();
-        *fx.storage.flat.lock().unwrap() = vec![fvideo("701", "0", "Movie.mkv", "pc7a", 300)];
-
-        // Hot reload: every second fires on the next tick, in INCREMENTAL mode.
-        let (status, task) = admin_call(
-            Arc::clone(app),
-            "PATCH",
-            &format!("/api/v1/sync-tasks/{id}"),
-            Some(TOKEN),
-            Some(serde_json::json!({ "incremental_cron_expr": "* * * * * *" })),
-        )
-        .await;
-        assert_eq!(status, 200, "{task}");
-        assert_eq!(task["incremental_cron_expr"], "* * * * * *");
-        assert_eq!(
-            task["cron_expr"],
-            serde_json::Value::Null,
-            "full schedule is disabled"
-        );
-        scheduler.tick().await; // registers the new expression, waits for its slot
-        assert!(
-            sync_runs::list_for_task(&pool, t, 5)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        make_due(&pool, t).await;
         scheduler.tick().await;
-        assert!(
-            until(
-                || async {
-                    !sync_runs::list_for_task(&pool, t, 5)
-                        .await
-                        .unwrap()
-                        .is_empty()
-                },
-                Duration::from_secs(5)
-            )
-            .await,
-            "the incremental schedule fired without a restart"
-        );
-        wait_runs(&pool, t, 1).await;
-        let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
-        assert_eq!(runs[0].mode, "INCREMENTAL", "the right kind of run");
-        assert_eq!(runs[0].stats["created"], 1);
-        assert!(
-            media_files::get_by_file_id(&pool, t, "701")
-                .await
-                .unwrap()
-                .is_some(),
-            "the arrival was ingested"
-        );
-        assert!(
-            runs.iter().all(|r| r.mode != "FULL"),
-            "full scheduling stays disabled"
-        );
-        wait_idle(app).await;
-
-        // Clearing the schedule stops new admission and retains the audit cursor.
-        let (status, task) = admin_call(
-            Arc::clone(app),
-            "PATCH",
-            &format!("/api/v1/sync-tasks/{id}"),
-            Some(TOKEN),
-            Some(serde_json::json!({ "incremental_cron_expr": null })),
-        )
-        .await;
-        assert_eq!(status, 200, "{task}");
-        scheduler.tick().await;
-        let before = sync_runs::list_for_task(&pool, t, 50).await.unwrap().len();
-        make_due(&pool, t).await;
-        scheduler.tick().await;
-        let admitted: i64 = sqlx::query_scalar("SELECT count(*) FROM library_requests WHERE task_id=$1 AND source='cron'")
-            .bind(id).fetch_one(&pool).await.unwrap();
-        assert_eq!(admitted, 1, "disabled schedule admitted new work");
-        assert_eq!(
-            sync_runs::list_for_task(&pool, t, 50).await.unwrap().len(),
-            before
-        );
-
-        // An old paused run is preserved; the new durable request waits behind it.
-        let (status, _) = admin_call(
-            Arc::clone(app),
-            "PATCH",
-            &format!("/api/v1/sync-tasks/{id}"),
-            Some(TOKEN),
-            Some(serde_json::json!({ "incremental_cron_expr": "* * * * * *" })),
-        )
-        .await;
-        assert_eq!(status, 200);
-        let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
-            .await
-            .unwrap();
-        sync_runs::commit_page(&pool, run.id, &[], &serde_json::json!({ "next_offset": 0 }))
-            .await
-            .unwrap();
-        sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
-            .await
-            .unwrap();
-        scheduler.tick().await;
-        make_due(&pool, t).await;
-        Scheduler::new(app.clone(), SchedulerConfig::default())
-            .tick()
-            .await;
-        assert!(until(|| async {
-            sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM library_requests WHERE task_id=$1 AND source='cron' AND issue='busy')")
-                .bind(t.as_uuid()).fetch_one(&pool).await.unwrap()
-        },Duration::from_secs(5)).await);
-        wait_idle(app).await;
-        let runs = sync_runs::list_for_task(&pool, t, 50).await.unwrap();
-        assert_eq!(
-            runs.len(),
-            before + 1,
-            "legacy run preserved, request waits: {runs:?}"
-        );
-        assert_eq!(runs[0].id, run.id.as_uuid());
-        assert_eq!(runs[0].status, "PAUSED_COOLDOWN");
-
+        assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM library_requests WHERE task_id=$1) OR EXISTS(SELECT FROM library_cron_cursors WHERE task_id=$1) OR EXISTS(SELECT FROM library_coverage WHERE task_id=$1)").bind(task.as_uuid()).fetch_one(&pool).await.unwrap());
         // A full cron is refused even if incremental work is configured.
         let (status, _) = admin_call(
             app.clone(),

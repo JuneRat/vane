@@ -508,31 +508,33 @@ pub async fn outputs(pool: &PgPool, source: TaskId) -> Result<Vec<uuid::Uuid>> {
     .await?)
 }
 
-/// Record that an independent STRM output was skipped while busy and needs an
-/// automatic incremental catchup run once its task lock is free.
-pub async fn mark_output_catchup(pool: &PgPool, id: TaskId) -> Result<bool> {
-    let n = sqlx::query(
-        "UPDATE sync_tasks SET needs_output_catchup=true,updated_at=now() \
-         WHERE id=$1 AND source_task_id IS NOT NULL",
+/// Only failed fan-out needs scope storage. Keep at most 64 distinct video parents;
+/// missing or ambiguous directory identities require a manual review.
+pub async fn record_output_gap(
+    pool: &PgPool,
+    id: TaskId,
+    run: vane_core::ids::SyncRunId,
+) -> Result<()> {
+    sqlx::query("WITH parents AS (
+        SELECT DISTINCT regexp_replace(i.remote_rel_path,'(^|/)[^/]+$','') AS path
+        FROM sync_run_items i WHERE i.sync_run_id=$2 AND i.file_category='VIDEO' LIMIT 65
+    ), dirs AS (
+        SELECT p.path, CASE WHEN p.path='' THEN s.remote_root_id
+            WHEN p.path=r.scope_path AND r.requested_target_id IS NOT NULL THEN r.requested_target_id
+            ELSE (SELECT CASE WHEN count(*)=1 THEN min(d.dir_id) END FROM cloud_dirs d
+                 WHERE d.task_id=s.id AND d.remote_rel_path=p.path) END AS dir
+        FROM parents p CROSS JOIN sync_runs r JOIN sync_tasks s ON s.id=r.task_id WHERE r.id=$2
+    ), scope AS (
+        SELECT CASE WHEN count(*)<=64 AND bool_and(dir IS NOT NULL) THEN jsonb_object_agg(path,dir::text) END AS paths FROM dirs
     )
-    .bind(id.as_uuid())
-    .execute(pool)
-    .await?
-    .rows_affected();
-    Ok(n > 0)
-}
-
-/// Clear the pending catchup flag for an independent STRM output.
-pub async fn clear_output_catchup(pool: &PgPool, id: TaskId) -> Result<bool> {
-    let n = sqlx::query(
-        "UPDATE sync_tasks SET needs_output_catchup=false,updated_at=now() \
-         WHERE id=$1 AND needs_output_catchup",
-    )
-    .bind(id.as_uuid())
-    .execute(pool)
-    .await?
-    .rows_affected();
-    Ok(n > 0)
+    UPDATE sync_tasks t SET needs_output_catchup=true,catchup_at=clock_timestamp(),updated_at=now(),
+        catchup_dirs=CASE WHEN NOT needs_output_catchup THEN scope.paths
+            WHEN (SELECT count(*) FROM jsonb_object_keys(t.catchup_dirs || scope.paths))<=64
+            THEN t.catchup_dirs || scope.paths END
+        FROM scope WHERE t.id=$1 AND t.source_task_id=(SELECT task_id FROM sync_runs WHERE id=$2)
+        AND EXISTS(SELECT FROM parents)")
+        .bind(id.as_uuid()).bind(run.as_uuid()).execute(pool).await?;
+    Ok(())
 }
 
 /// Whether this enabled, active independent output currently awaits catchup.
@@ -547,12 +549,18 @@ pub async fn needs_output_catchup(pool: &PgPool, id: TaskId) -> Result<bool> {
     Ok(due.unwrap_or(false))
 }
 
-/// Independent outputs awaiting automatic incremental catchup, bounded per tick.
-pub async fn outputs_needing_catchup(pool: &PgPool, limit: i64) -> Result<Vec<uuid::Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT id FROM sync_tasks \
-         WHERE source_task_id IS NOT NULL AND enabled AND needs_output_catchup \
-         ORDER BY id LIMIT $1",
+/// One proven directory per output per pass. Unknown scopes never enter the queue.
+pub async fn outputs_needing_catchup(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<(uuid::Uuid, String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT t.id,d.key,d.value FROM sync_tasks t
+        JOIN accounts a ON a.id=t.account_id AND a.status='ACTIVE'
+        CROSS JOIN LATERAL (SELECT key,value FROM jsonb_each_text(t.catchup_dirs) LIMIT 1) d
+        WHERE t.source_task_id IS NOT NULL AND t.enabled AND t.needs_output_catchup
+        AND NOT EXISTS(SELECT FROM library_requests r WHERE r.task_id=t.id AND r.status IN ('waiting','running','needs_review'))
+        ORDER BY t.updated_at,t.id LIMIT $1",
     )
     .bind(limit)
     .fetch_all(pool)

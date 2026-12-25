@@ -24,10 +24,12 @@ async fn set_exclusions(fx: &Fixture, task: TaskId, excluded: &[&str]) -> vane_l
 
 #[tokio::test]
 #[ignore]
-async fn library_rotation_reviews_unverifiable_targets_and_continues_other_directories() {
+async fn event_hints_reviews_unverifiable_targets_and_continues_other_directories() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, _, _) = setup(&pool).await;
+        set_exclusions(&fx,task,&[]).await;
         for directory in ["0", "10"] {
+            sqlx::query("UPDATE library_coverage SET event_hint=true,next_due=now() WHERE task_id=$1 AND directory_id=$2").bind(task.as_uuid()).bind(directory).execute(&pool).await.unwrap();
             vane_server::library::rotate_for_test(&fx.app, 32)
                 .await
                 .unwrap();
@@ -53,7 +55,7 @@ async fn library_rotation_reviews_unverifiable_targets_and_continues_other_direc
             "20".into(),
             vec![sfile("201", "Other.mkv", 700 * 1024 * 1024, "pcother")],
         );
-        sqlx::query("UPDATE library_coverage SET next_due=CASE directory_id WHEN '10' THEN now()-interval '2 days' WHEN '20' THEN now()-interval '1 day' ELSE now()+interval '1 hour' END WHERE task_id=$1")
+        sqlx::query("UPDATE library_coverage SET event_hint=true,next_due=CASE directory_id WHEN '10' THEN now()-interval '2 days' WHEN '20' THEN now()-interval '1 day' ELSE now()+interval '1 hour' END WHERE task_id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         vane_server::library::rotate_for_test(&fx.app, 32).await.unwrap();
         let blocked = repo::page(&pool, task.as_uuid(), None).await.unwrap().pop().unwrap();
@@ -86,10 +88,12 @@ async fn library_rotation_reviews_unverifiable_targets_and_continues_other_direc
 
 #[tokio::test]
 #[ignore]
-async fn library_rotation_passes_excluded_directories_and_resumes_after_reinclusion() {
+async fn event_hints_passes_excluded_directories_and_resumes_after_reinclusion() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, _, _) = setup(&pool).await;
+        set_exclusions(&fx,task,&[]).await;
         for directory in ["0", "10"] {
+            sqlx::query("UPDATE library_coverage SET event_hint=true,next_due=now() WHERE task_id=$1 AND directory_id=$2").bind(task.as_uuid()).bind(directory).execute(&pool).await.unwrap();
             vane_server::library::rotate_for_test(&fx.app, 32)
                 .await
                 .unwrap();
@@ -109,7 +113,7 @@ async fn library_rotation_passes_excluded_directories_and_resumes_after_reinclus
             "20".into(),
             vec![sfile("201", "Other.mkv", 700 * 1024 * 1024, "pcother")],
         );
-        sqlx::query("UPDATE library_coverage SET next_due=CASE directory_id WHEN '10' THEN now()-interval '2 days' WHEN '20' THEN now()-interval '1 day' ELSE now()+interval '1 hour' END,event_hint=(directory_id='10') WHERE task_id=$1")
+        sqlx::query("UPDATE library_coverage SET event_hint=true,next_due=CASE directory_id WHEN '10' THEN now()-interval '2 days' WHEN '20' THEN now()-interval '1 day' ELSE now()+interval '1 hour' END WHERE task_id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         let before = observations::coverage_page(&pool, task.as_uuid(), None)
             .await
@@ -147,7 +151,7 @@ async fn library_rotation_passes_excluded_directories_and_resumes_after_reinclus
         set_exclusions(&fx, task, &[]).await;
         fx.storage.dirs.lock().unwrap().get_mut("10").unwrap()
             .push(sfile("102", "New.mkv", 700 * 1024 * 1024, "pcnew"));
-        sqlx::query("UPDATE library_coverage SET next_due=CASE directory_id WHEN '10' THEN now()-interval '1 day' ELSE now()+interval '1 hour' END WHERE task_id=$1")
+        sqlx::query("UPDATE library_coverage SET event_hint=true,next_due=CASE directory_id WHEN '10' THEN now()-interval '1 day' ELSE now()+interval '1 hour' END WHERE task_id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         vane_server::library::rotate_for_test(&fx.app, 32).await.unwrap();
         let resumed = repo::page(&pool, task.as_uuid(), None).await.unwrap().pop().unwrap();
@@ -165,13 +169,13 @@ async fn library_rotation_passes_excluded_directories_and_resumes_after_reinclus
 
 #[tokio::test]
 #[ignore]
-async fn library_rotation_advances_a_bounded_batch_of_excluded_directories() {
+async fn event_hints_advances_a_bounded_batch_of_excluded_directories() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, _, _) = setup(&pool).await;
         sqlx::query("INSERT INTO cloud_dirs(task_id,dir_id,remote_rel_path,last_seen_run_seq) SELECT $1,(1000+n)::text,'Skip'||n,0 FROM generate_series(1,40) AS n UNION ALL SELECT $1,'10','Movie',0")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         set_exclusions(&fx, task, &["Skip*"]).await;
-        sqlx::query("UPDATE library_coverage SET next_due=CASE WHEN directory_id='0' THEN now()+interval '1 hour' WHEN directory_id='10' THEN now() ELSE now()-interval '1 day' END WHERE task_id=$1")
+        sqlx::query("UPDATE library_coverage SET event_hint=true,next_due=CASE WHEN directory_id='0' THEN now()+interval '1 hour' WHEN directory_id='10' THEN now() ELSE now()-interval '1 day' END WHERE task_id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         vane_server::library::rotate_for_test(&fx.app, 32).await.unwrap();
         assert!(repo::page(&pool, task.as_uuid(), None).await.unwrap().is_empty());
@@ -193,7 +197,7 @@ async fn library_rotation_advances_a_bounded_batch_of_excluded_directories() {
 
 #[tokio::test]
 #[ignore]
-async fn library_rotation_rejects_stale_exclusion_decisions_and_preserves_queued_scopes() {
+async fn event_hints_rejects_stale_exclusion_decisions_and_preserves_queued_scopes() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, _, _) = setup(&pool).await;
         sqlx::query("INSERT INTO cloud_dirs(task_id,dir_id,remote_rel_path,last_seen_run_seq) VALUES($1,'10','Movie',0)")
@@ -224,10 +228,11 @@ async fn library_rotation_rejects_stale_exclusion_decisions_and_preserves_queued
             relative_path: "Moved".into(),
             directory_id: "10".into(),
         };
-        let queued = observations::enqueue(&pool, current.clone(), vane_library::Origin::Scheduled)
+        sqlx::query("UPDATE library_coverage SET event_hint=true,next_due=now() WHERE task_id=$1 AND directory_id='10'").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        let queued = observations::enqueue(&pool, current.clone(), vane_library::Origin::Event)
             .await.unwrap().unwrap();
         // Make it due to test the active request guard independently of the retry deadline.
-        sqlx::query("UPDATE library_coverage SET next_due=now()-interval '1 day' WHERE task_id=$1 AND directory_id='10'")
+        sqlx::query("UPDATE library_coverage SET event_hint=true,next_due=now()-interval '1 day' WHERE task_id=$1 AND directory_id='10'")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         assert!(!observations::defer_excluded(&pool, &current).await.unwrap());
         let saved = observations::coverage_page(&pool, task.as_uuid(), None)
@@ -244,7 +249,7 @@ async fn library_rotation_rejects_stale_exclusion_decisions_and_preserves_queued
 
 #[tokio::test]
 #[ignore]
-async fn library_rotation_interleaves_tasks_using_their_latest_attempt() {
+async fn event_hints_interleaves_tasks_using_their_latest_attempt() {
     event_cases::with_event_database(|pool| async move {
         let (fx, first, _, _) = setup(&pool).await;
         let other_account = fx.insert_account("rotation-other").await;
@@ -254,7 +259,7 @@ async fn library_rotation_interleaves_tasks_using_their_latest_attempt() {
         observations::seed(&pool, &other_binding).await.unwrap();
         sqlx::query("INSERT INTO library_coverage(task_id,directory_id,binding_generation,relative_path) VALUES($1,'10',$2,'Movie')")
             .bind(first.as_uuid()).bind(first_binding.generation).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE library_coverage SET last_attempt_at=CASE WHEN task_id=$1 AND directory_id='0' THEN now()-interval '2 days' WHEN task_id=$1 THEN now() ELSE now()-interval '1 hour' END,next_due=now()-interval '1 minute'")
+        sqlx::query("UPDATE library_coverage SET event_hint=true,last_attempt_at=CASE WHEN task_id=$1 AND directory_id='0' THEN now()-interval '2 days' WHEN task_id=$1 THEN now() ELSE now()-interval '1 hour' END,next_due=now()-interval '1 minute'")
             .bind(first.as_uuid()).execute(&pool).await.unwrap();
         assert_eq!(observations::rotation_tasks(&pool, 1).await.unwrap(), vec![other.as_uuid()]);
         vane_server::library::rotate_for_test(&fx.app, 1).await.unwrap();

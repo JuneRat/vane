@@ -202,10 +202,9 @@ pub async fn insert_for_admission(
     // Serialize automatic admission with events arriving during remote preflight.
     if automatic
         && sqlx::query(
-            "UPDATE organizer_checks c SET checked_at=now(),
-            next_check=now()+make_interval(mins=>(r.config_json->>'check_minutes')::int)
+            "UPDATE organizer_checks c SET checked_at=now(),attempts=0
         FROM organizer_rules r WHERE r.id=c.rule_id AND c.rule_id=$1 AND c.rule_updated_at=r.updated_at AND c.event_due IS NULL
-        AND c.checked_at IS NULL AND c.stable_hash IS NULL AND r.enabled AND r.retired_at IS NULL RETURNING c.rule_id",
+        AND c.attempts>0 AND c.checked_at IS NULL AND c.stable_hash IS NULL AND r.enabled AND r.retired_at IS NULL RETURNING c.rule_id",
         )
         .bind(rule)
         .fetch_optional(&mut *tx)

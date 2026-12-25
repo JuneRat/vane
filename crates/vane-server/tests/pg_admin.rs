@@ -1950,22 +1950,11 @@ async fn full_cron_is_rejected_and_legacy_values_never_dispatch() {
 
 #[tokio::test]
 #[ignore]
-async fn incremental_cron_is_independent_and_watermark_is_read_only() {
+async fn incremental_cron_is_rejected_and_watermark_is_read_only() {
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let app = &fx.app;
-        // This case checks configuration and read-only watermarks. The persistent
-        // worker now observes incremental schedules; dispatch and busy behavior
-        // are covered separately, so it must not race these PATCH assertions.
-        vane_server::library::suspend_for_test(app).await;
         let account = fx.insert_account("incremental-patch").await;
-        set_listing(&fx.storage, vec![]);
-
-        // Creation accepts the incremental schedule under the same contract: a
-        // 5-field expression is stored normalised, the full-scan schedule stays
-        // NULL, and a fresh task reports a NULL watermark (never a 1970 epoch).
-        // A dedicated account: the main task below also takes root `/`, and two
-        // `/` roots on one account are a 409.
         let inc_account = fx.insert_account("incremental-create").await;
         let inc_root = format!("{}/lib-inc", fx.root());
         std::fs::create_dir_all(&inc_root).unwrap();
@@ -1985,37 +1974,22 @@ async fn incremental_cron_is_independent_and_watermark_is_read_only() {
                 })),
             )
         };
-        // Garbage at creation is a 400 that names the offending key. It runs
-        // before the valid POST on purpose: root governance precedes field
-        // validation, and a second `/` root for the same account would be a 409.
-        let (status, err) = created(&format!("t-bad-{}", fx.tag), "every tuesday", &inc_root).await;
-        assert_eq!(status, 400, "{err}");
-        let message = err["error"]["message"].as_str().unwrap();
-        assert!(message.contains("incremental_cron_expr"), "{message}");
-        assert!(
-            !message.contains(" cron_expr "),
-            "must not blame cron_expr: {message}"
-        );
+        for expr in ["every tuesday", "*/15 * * * *"] {
+            let (status, err) = created(&format!("t-inc-{}", fx.tag), expr, &inc_root).await;
+            assert_eq!(status, 400, "{err}");
+            assert!(
+                err["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("定时增量")
+            );
+        }
         assert!(
             sync_tasks::list_for_account(&pool, inc_account)
                 .await
                 .unwrap()
-                .is_empty(),
-            "nothing was created"
+                .is_empty()
         );
-
-        let (status, task) = created(&format!("t-inc-{}", fx.tag), "*/15 * * * *", &inc_root).await;
-        assert_eq!(status, 201, "{task}");
-        assert_eq!(task["incremental_cron_expr"], "0 */15 * * * *");
-        assert!(task["cron_expr"].is_null(), "{task}");
-        assert!(task["incremental_watermark"].is_null(), "{task}");
-        let inc_id: uuid::Uuid = task["id"].as_str().unwrap().parse().unwrap();
-        let row = sync_tasks::get_row(&pool, TaskId::from_uuid(inc_id))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.incremental_cron_expr.as_deref(), Some("0 */15 * * * *"));
-
         let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
         let patch = |body: serde_json::Value| {
             let app = Arc::clone(app);
@@ -2030,48 +2004,14 @@ async fn incremental_cron_is_independent_and_watermark_is_read_only() {
                 .await
             }
         };
-        let get = || async {
-            admin_call(
-                Arc::clone(app),
-                "GET",
-                &format!("/api/v1/sync-tasks/{id}"),
-                Some(TOKEN),
-                None,
-            )
-            .await
-        };
-
-        // Five-field input gains a seconds field, and a
-        // fresh task reports a NULL watermark (never a 1970 epoch).
-        let (status, task) =
-            patch(serde_json::json!({ "incremental_cron_expr": "*/10 * * * *" })).await;
-        assert_eq!(status, 200, "{task}");
-        assert_eq!(task["incremental_cron_expr"], "0 */10 * * * *");
-        assert_eq!(
-            task["cron_expr"],
-            serde_json::Value::Null,
-            "full-scan schedule untouched"
-        );
-        assert_eq!(task["incremental_watermark"], serde_json::Value::Null);
-        // Garbage is refused before anything is written.
-        let (status, err) =
-            patch(serde_json::json!({ "incremental_cron_expr": "every tuesday" })).await;
-        assert_eq!(status, 400, "{err}");
-        let (_, task) = get().await;
-        assert_eq!(
-            task["incremental_cron_expr"], "0 */10 * * * *",
-            "unchanged by refused patches"
-        );
-
-        // The two keys are independent: clearing `cron_expr` never touches the
-        // incremental schedule, and `null` on the incremental key clears only it.
-        let (status, task) = patch(serde_json::json!({ "cron_expr": null })).await;
-        assert_eq!(status, 200, "{task}");
-        assert_eq!(
-            task["incremental_cron_expr"], "0 */10 * * * *",
-            "clearing cron_expr leaves the incremental schedule alone: {task}"
-        );
-        assert!(task["cron_expr"].is_null(), "{task}");
+        for expr in ["every tuesday", "*/10 * * * *"] {
+            assert_eq!(
+                patch(serde_json::json!({"incremental_cron_expr":expr}))
+                    .await
+                    .0,
+                400
+            );
+        }
         let (status, task) = patch(serde_json::json!({ "incremental_cron_expr": null })).await;
         assert_eq!(status, 200, "{task}");
         assert!(task["incremental_cron_expr"].is_null(), "{task}");
@@ -2096,8 +2036,7 @@ async fn incremental_cron_is_independent_and_watermark_is_read_only() {
                 .unwrap(),
             "older candidates never move the cursor"
         );
-        let (status, task) =
-            patch(serde_json::json!({ "incremental_cron_expr": "0 */5 * * * *" })).await;
+        let (status, task) = patch(serde_json::json!({"enabled":false})).await;
         assert_eq!(status, 200, "{task}");
         assert_eq!(
             task["incremental_watermark"],
@@ -2106,11 +2045,7 @@ async fn incremental_cron_is_independent_and_watermark_is_read_only() {
         );
         let row = sync_tasks::get_row(&pool, t).await.unwrap().unwrap();
         assert_eq!(row.incremental_watermark, Some(wm));
-        assert_eq!(row.incremental_cron_expr.as_deref(), Some("0 */5 * * * *"));
-        // Tidy up the schedule with the worker still suspended.
-        let (status, task) = patch(serde_json::json!({ "incremental_cron_expr": null })).await;
-        assert_eq!(status, 200, "{task}");
-        assert!(task["incremental_cron_expr"].is_null(), "{task}");
+        assert!(row.incremental_cron_expr.is_none());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

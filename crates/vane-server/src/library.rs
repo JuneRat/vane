@@ -146,8 +146,8 @@ impl vane_cloud::DirectoryReader for CloudReader<'_> {
 
 pub(crate) struct Source(pub Weak<App>);
 
-/// Admit a bounded, fair rotation pass; the ordinary library worker fulfills it.
-pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<bool, Error> {
+/// Admit only directories explicitly flagged by event reconciliation; the ordinary library worker fulfills it.
+pub(crate) async fn admit_event_hints(app: &Arc<App>, limit: usize) -> Result<bool, Error> {
     if !vane_db::repos::recovery::allowed(&app.pool)
         .await
         .map_err(db)?
@@ -167,9 +167,6 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<bool, Error> 
         if !enabled || app.organizing.contains(binding.account_id) {
             continue;
         }
-        vane_db::repos::library_observations::seed(&app.pool, &binding)
-            .await
-            .map_err(db)?;
         let Some(config) =
             vane_db::repos::sync_tasks::get(&app.pool, vane_core::ids::TaskId::from_uuid(task))
                 .await
@@ -184,7 +181,7 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<bool, Error> 
         )
         .await
         .map_err(db)?;
-        for (directory_id, relative_path, event_hint) in candidates {
+        for (directory_id, relative_path, _) in candidates {
             let target = Target {
                 binding: binding.clone(),
                 relative_path,
@@ -201,17 +198,9 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<bool, Error> 
             if app.organizing.contains(binding.account_id) {
                 break;
             }
-            if vane_db::repos::library_observations::enqueue(
-                &app.pool,
-                target,
-                if event_hint {
-                    Origin::Event
-                } else {
-                    Origin::Scheduled
-                },
-            )
-            .await?
-            .is_some()
+            if vane_db::repos::library_observations::enqueue(&app.pool, target, Origin::Event)
+                .await?
+                .is_some()
             {
                 app.wake_library();
             }
@@ -223,7 +212,7 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<bool, Error> 
 
 #[cfg(feature = "test-hooks")]
 pub async fn rotate_for_test(app: &Arc<App>, limit: usize) -> Result<(), Error> {
-    rotate(app, limit).await.map(|_| ())
+    admit_event_hints(app, limit).await.map(|_| ())
 }
 #[async_trait::async_trait]
 impl vane_jobs::WorkSource for Source {

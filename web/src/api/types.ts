@@ -69,6 +69,8 @@ export type Task = {
   has_records: boolean;
   summary?: {
     multi_output?: boolean;
+    output_review?: boolean;
+    output_catchup?: string[] | null;
     active_run: ActiveRunSummary | null;
     server_count: string;
     bound_servers?: { id: string; name: string; server_kind: string }[];
@@ -253,6 +255,8 @@ export type EventStatus = {
   configured: boolean;
   enabled: boolean;
   coverage_gap?: boolean;
+  gap_start?: string | null;
+  gap_end?: string | null;
   last_success_at?: string | null;
   issue_code?: string | null;
   pending: string;

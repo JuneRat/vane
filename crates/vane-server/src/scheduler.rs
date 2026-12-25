@@ -1,4 +1,4 @@
-//! Periodic maintenance and durable incremental cron admission. The library
+//! Periodic maintenance and targeted event admission. The library
 //! worker owns execution and recovery of fixed requests.
 use crate::App;
 use chrono::{NaiveDate, Utc};
@@ -9,8 +9,7 @@ use std::{
 };
 use tokio::sync::watch;
 use vane_core::ids::AccountId;
-use vane_db::repos::{accounts, library_requests::PgStore, sync_tasks};
-use vane_library::schedule::Store;
+use vane_db::repos::{accounts, sync_tasks};
 
 /// Deterministic 200–800 ms stagger derived from a task or rule UUID so
 /// aligned periodic ticks do not fire simultaneous cloud bursts on the same
@@ -62,17 +61,8 @@ impl Scheduler {
             tracing::info!(tick = ?scheduler.cfg.tick, "scheduler started");
             let mut maintenance = tokio::time::interval(scheduler.cfg.tick);
             maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut rotation = tokio::time::Instant::now();
             loop {
                 tokio::select! {
-                _ = tokio::time::sleep_until(rotation) => {
-                    let seconds = match crate::library::rotate(&scheduler.app, 32).await {
-                        Ok(true) => 2,
-                        Ok(false) => 60,
-                        Err(_) => { tracing::warn!("directory rotation admission deferred"); 10 }
-                    };
-                    rotation = tokio::time::Instant::now()+Duration::from_secs(seconds);
-                }
                 _ = maintenance.tick() => scheduler.tick().await,
                 _ = shutdown.changed() => break}
             }
@@ -162,8 +152,8 @@ impl Scheduler {
         if let Err(e) = self.refresh_expiries().await {
             tracing::warn!(error = %e, "refresh-token expiry check failed");
         }
-        if let Err(e) = self.dispatch().await {
-            tracing::warn!(error = %e, "scheduler dispatch failed");
+        if let Err(e) = crate::library::admit_event_hints(&self.app, 32).await {
+            tracing::warn!(error=?e,"event directory admission deferred");
         }
         if let Err(e) = self.dispatch_output_catchups().await {
             tracing::warn!(error = %e, "output catchup dispatch failed");
@@ -225,43 +215,16 @@ impl Scheduler {
         Ok(())
     }
 
-    async fn dispatch(&self) -> crate::Result<()> {
-        let revision = crate::library::revision(&self.app);
-        let store = PgStore(self.app.pool.clone());
-        let now = Utc::now().timestamp();
-        for task in vane_db::repos::library_cron::due_tasks(&self.app.pool, now).await? {
-            if self.app.runs.is_closed() {
-                break;
-            }
-            match store.poll(task, &revision, now).await {
-                Ok(Some(request)) => {
-                    self.app.wake_library();
-                    tracing::info!(task=%task,request=%request.id(),"cron request admitted")
-                }
-                Ok(None) => {}
-                Err(_) => tracing::warn!(task=%task,"cron request admission deferred"),
-            }
-        }
-        Ok(())
-    }
-
     async fn dispatch_output_catchups(&self) -> crate::Result<()> {
         let revision = crate::library::revision(&self.app);
-        let store = PgStore(self.app.pool.clone());
         let ids = sync_tasks::outputs_needing_catchup(&self.app.pool, 16).await?;
-        for id in ids {
+        for (id, relative_path, directory_id) in ids {
             if self.app.runs.is_closed()
                 || !vane_db::repos::recovery::allowed(&self.app.pool)
                     .await
                     .unwrap_or(false)
             {
                 break;
-            }
-            if vane_db::repos::library_requests::has_unsettled_for_task(&self.app.pool, id)
-                .await
-                .unwrap_or(true)
-            {
-                continue;
             }
             let Ok((binding, enabled)) =
                 vane_db::repos::library_requests::binding(&self.app.pool, id, revision.clone())
@@ -306,45 +269,19 @@ impl Scheduler {
                     continue;
                 }
             }
-            let Ok(reader) = crate::library::CloudReader::new(&self.app, binding.account_id).await
-            else {
-                tracing::warn!(output_task = %id, "output catchup deferred: cloud access unavailable");
+            if !task.sync_options().includes_directory(&relative_path) {
                 continue;
+            }
+            let target = vane_library::Target {
+                binding,
+                relative_path,
+                directory_id,
             };
-            let options = vane_library::ManualOptions {
-                mode: vane_library::ManualMode::Full,
-                force: false,
-            };
-            let key = format!("output-catchup:{}", uuid::Uuid::now_v7());
-            match tokio::time::timeout(
-                Duration::from_secs(30),
-                vane_library::accept_manual(&store, &reader, &key, binding, String::new(), options),
-            )
-            .await
+            match vane_db::repos::library_observations::enqueue_output(&self.app.pool, target).await
             {
-                Ok(Ok(request)) => {
-                    self.app.wake_library();
-                    if let Err(err) =
-                        sync_tasks::clear_output_catchup(&self.app.pool, task_id).await
-                    {
-                        tracing::warn!(output_task = %id, error = %err, "failed to clear output catchup flag");
-                    }
-                    tracing::info!(
-                        output_task = %id,
-                        request = %request.id(),
-                        "admitted durable full upsert catchup request for output"
-                    );
-                }
-                Ok(Err(err)) => {
-                    tracing::warn!(
-                        output_task = %id,
-                        error = %err,
-                        "output catchup admission deferred"
-                    );
-                }
-                Err(_) => {
-                    tracing::warn!(output_task = %id, "output catchup admission timed out");
-                }
+                Ok(Some(_)) => self.app.wake_library(),
+                Ok(None) => {}
+                Err(_) => tracing::warn!(output_task=%id,"output catchup admission deferred"),
             }
         }
         Ok(())

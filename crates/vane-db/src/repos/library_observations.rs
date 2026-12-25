@@ -1,4 +1,4 @@
-//! Durable directory evidence and fair rotation. All transactions are local only.
+//! Durable directory evidence and targeted event admission. All transactions are local only.
 use crate::{
     DbError, LockDomain,
     lock::lock_key,
@@ -239,7 +239,7 @@ pub async fn candidates(
     if !(1..=observation::ROTATION_CANDIDATES).contains(&limit) {
         return Err(DbError::invariant("invalid directory candidate limit"));
     }
-    sqlx::query_as("SELECT directory_id,relative_path,event_hint FROM library_coverage c WHERE task_id=$1 AND next_due<=now()
+    sqlx::query_as("SELECT directory_id,relative_path,event_hint FROM library_coverage c WHERE task_id=$1 AND event_hint AND next_due<=now()
         AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=c.task_id AND q.target->>'directory_id'=c.directory_id AND q.source IN ('scheduled','event') AND q.status IN ('waiting','running'))
         ORDER BY next_due,directory_id LIMIT $2")
         .bind(task).bind(limit as i64).fetch_all(pool).await.map_err(Into::into)
@@ -251,7 +251,7 @@ pub async fn defer_excluded(pool: &PgPool, target: &Target) -> Result<bool, Erro
     target.validate_scope(Scope::Directory)?;
     let mut tx = pool.begin().await.map_err(|_| Error::Unavailable)?;
     let current: Option<(i64, bool)> =
-        sqlx::query_as("SELECT library_generation,enabled FROM sync_tasks WHERE id=$1 FOR SHARE")
+        sqlx::query_as("SELECT library_generation,enabled FROM sync_tasks WHERE id=$1 FOR UPDATE")
             .bind(target.binding.task_id)
             .fetch_optional(&mut *tx)
             .await
@@ -285,7 +285,7 @@ pub async fn rotation_tasks_except(
         WHERE t.enabled AND a.status='ACTIVE' AND t.account_id <> ALL($2::uuid[])
         AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=t.id AND q.status IN ('waiting','running'))
         AND NOT EXISTS(SELECT 1 FROM account_quota_states q WHERE q.account_id=t.account_id AND q.sync_cooldown_until>now())
-        AND (NOT EXISTS(SELECT 1 FROM library_coverage c WHERE c.task_id=t.id) OR EXISTS(SELECT 1 FROM library_coverage c WHERE c.task_id=t.id AND c.next_due<=now()))
+        AND EXISTS(SELECT 1 FROM library_coverage c WHERE c.task_id=t.id AND c.event_hint AND c.next_due<=now())
         ORDER BY COALESCE((SELECT max(last_attempt_at) FROM library_coverage c WHERE c.task_id=t.id),'epoch'::timestamptz),t.id LIMIT $1")
         .bind(limit as i64).bind(excluded).fetch_all(pool).await.map_err(Into::into)
 }
@@ -297,12 +297,26 @@ pub(super) async fn prioritize(
 ) -> Result<(), DbError> {
     sqlx::query("INSERT INTO library_coverage(task_id,directory_id,binding_generation,relative_path,event_hint)
         SELECT t.id,d.dir_id,t.library_generation,d.remote_rel_path,true FROM cloud_dirs d JOIN sync_tasks t ON t.id=d.task_id WHERE t.id=$1 AND d.dir_id=$2
-        ON CONFLICT(task_id,directory_id) DO UPDATE SET next_due=LEAST(library_coverage.next_due,now()),event_hint=true")
+        ON CONFLICT(task_id,directory_id) DO UPDATE SET next_due=now(),event_hint=true,binding_generation=excluded.binding_generation,relative_path=excluded.relative_path")
         .bind(task).bind(directory).execute(conn).await?;
     Ok(())
 }
 /// Bounded admission, preserving one fixed target and one active scheduled run per task.
 pub async fn enqueue(pool: &PgPool, target: Target, origin: Origin) -> Result<Option<Uuid>, Error> {
+    enqueue_directory(pool, target, origin, Actions::Reconcile).await
+}
+
+/// Transfer one scope into a durable upsert in the same transaction as its removal.
+pub async fn enqueue_output(pool: &PgPool, target: Target) -> Result<Option<Uuid>, Error> {
+    enqueue_directory(pool, target, Origin::Scheduled, Actions::Upsert).await
+}
+
+async fn enqueue_directory(
+    pool: &PgPool,
+    target: Target,
+    origin: Origin,
+    actions: Actions,
+) -> Result<Option<Uuid>, Error> {
     target.validate_scope(Scope::Directory)?;
     let source = match origin {
         Origin::Scheduled => "scheduled",
@@ -313,13 +327,17 @@ pub async fn enqueue(pool: &PgPool, target: Target, origin: Origin) -> Result<Op
     let request = Request::restore_scoped(
         id,
         origin,
-        format!("directory-{id}"),
+        if actions == Actions::Upsert {
+            format!("output-catchup:{id}")
+        } else {
+            format!("directory-{id}")
+        },
         target,
         State::Waiting,
         None,
         false,
         Scope::Directory,
-        Actions::Reconcile,
+        actions,
     )?;
     let target = request.target();
     let mut tx = pool.begin().await.map_err(|_| Error::Unavailable)?;
@@ -329,7 +347,7 @@ pub async fn enqueue(pool: &PgPool, target: Target, origin: Origin) -> Result<Op
         .await
         .map_err(|_| Error::Unavailable)?;
     let generation: Option<(i64, bool)> =
-        sqlx::query_as("SELECT library_generation,enabled FROM sync_tasks WHERE id=$1 FOR SHARE")
+        sqlx::query_as("SELECT library_generation,enabled FROM sync_tasks WHERE id=$1 FOR UPDATE")
             .bind(target.binding.task_id)
             .fetch_optional(&mut *tx)
             .await
@@ -342,16 +360,25 @@ pub async fn enqueue(pool: &PgPool, target: Target, origin: Origin) -> Result<Op
     if total >= 10_000 || own > 0 {
         return Ok(None);
     }
-    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM library_requests WHERE task_id=$1 AND target->>'directory_id'=$2 AND source IN ('scheduled','event') AND status IN ('waiting','running'))")
-        .bind(target.binding.task_id).bind(&target.directory_id).fetch_one(&mut *tx).await.map_err(|_| Error::Unavailable)?;
-    if active {
-        return Ok(None);
-    }
-    sqlx::query("INSERT INTO library_requests(id,task_id,idempotency_key,target,source,scope_kind,actions) VALUES($1,$2,$3,$4,$5,'directory','reconcile')")
-        .bind(id).bind(target.binding.task_id).bind(request.key()).bind(serde_json::to_value(target).map_err(|_| Error::Invalid)?).bind(source)
+    sqlx::query("INSERT INTO library_requests(id,task_id,idempotency_key,target,source,scope_kind,actions) VALUES($1,$2,$3,$4,$5,'directory',$6)")
+        .bind(id).bind(target.binding.task_id).bind(request.key()).bind(serde_json::to_value(target).map_err(|_| Error::Invalid)?).bind(source).bind(if actions==Actions::Upsert {"upsert"} else {"reconcile"})
         .execute(&mut *tx).await.map_err(|_| Error::Unavailable)?;
-    sqlx::query("UPDATE library_coverage SET request_id=$3,last_attempt_at=now(),event_hint=false,next_due=now()+interval '1 hour' WHERE task_id=$1 AND directory_id=$2")
-        .bind(target.binding.task_id).bind(&target.directory_id).bind(id).execute(&mut *tx).await.map_err(|_| Error::Unavailable)?;
+    if actions == Actions::Upsert {
+        let changed=sqlx::query("UPDATE sync_tasks SET catchup_dirs=NULLIF(catchup_dirs-$2::text,'{}'::jsonb),
+            needs_output_catchup=(catchup_dirs-$2::text)<>'{}'::jsonb,catchup_at=CASE WHEN (catchup_dirs-$2::text)<>'{}'::jsonb THEN catchup_at END,updated_at=now()
+            WHERE id=$1 AND source_task_id IS NOT NULL AND needs_output_catchup AND catchup_dirs->>$2=$3")
+            .bind(target.binding.task_id).bind(&target.relative_path).bind(&target.directory_id)
+            .execute(&mut *tx).await.map_err(|_|Error::Unavailable)?;
+        if changed.rows_affected() != 1 {
+            return Ok(None);
+        }
+    } else {
+        let updated=sqlx::query("UPDATE library_coverage SET request_id=$3,last_attempt_at=now(),event_hint=false,next_due=now()+interval '1 hour' WHERE task_id=$1 AND directory_id=$2 AND relative_path=$4 AND ($5 OR (event_hint AND next_due<=now()))")
+        .bind(target.binding.task_id).bind(&target.directory_id).bind(id).bind(&target.relative_path).bind(origin==Origin::Scheduled).execute(&mut *tx).await.map_err(|_| Error::Unavailable)?;
+        if origin == Origin::Event && updated.rows_affected() != 1 {
+            return Ok(None);
+        }
+    }
     tx.commit().await.map_err(|_| Error::Unavailable)?;
     Ok(Some(id))
 }
@@ -364,8 +391,18 @@ pub(crate) async fn settle_in_tx(
     if !state.terminal() && state != State::NeedsReview {
         return Ok(());
     }
+    // Only an explicit, complete root scan started after the most recent gap
+    // can retire an unknown scope. Concurrent failed fan-out keeps its marker.
+    if state == State::Succeeded {
+        sqlx::query("UPDATE sync_tasks t SET needs_output_catchup=false,catchup_dirs=NULL,catchup_at=NULL
+            FROM library_requests q JOIN sync_runs r ON r.id=q.run_id
+            WHERE q.id=$1 AND q.status='succeeded' AND q.task_id=t.id AND t.needs_output_catchup
+            AND q.source='manual' AND q.manual_options->>'mode'='FULL' AND q.target->>'relative_path'=''
+            AND r.failed_dirs=0 AND r.status='COMPLETED' AND t.catchup_at<q.created_at")
+            .bind(id).execute(&mut *conn).await?;
+    }
     sqlx::query("UPDATE library_coverage c SET last_complete_at=CASE WHEN $2 AND o.state='complete' THEN o.completed_at ELSE c.last_complete_at END,
-        next_due=now()+make_interval(secs=>$3),issue=$4 FROM library_requests q LEFT JOIN library_observations o ON o.request_id=q.id WHERE c.request_id=$1 AND q.id=$1")
+        next_due=CASE WHEN c.event_hint THEN now() ELSE now()+make_interval(secs=>$3) END,issue=$4 FROM library_requests q LEFT JOIN library_observations o ON o.request_id=q.id WHERE c.request_id=$1 AND q.id=$1")
         .bind(id).bind(state==State::Succeeded).bind(if state==State::Succeeded { observation::REVISIT_SECONDS as f64 } else { 3600.0 }).bind(issue)
         .execute(conn).await?;
     Ok(())

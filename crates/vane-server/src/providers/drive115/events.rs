@@ -89,7 +89,7 @@ impl EventService {
             account: row,
             source,
             mut has_work,
-            automatic,
+            inbox_pending,
         }) = events::poll_context(&app.pool, account).await?
         else {
             lock.unlock().await?;
@@ -129,7 +129,7 @@ impl EventService {
                         .map_err(|_| events::invalid_snapshot())?;
                     let partial: Vec<EventHint> = serde_json::from_value(source.partial_snapshot)
                         .map_err(|_| events::invalid_snapshot())?;
-                    let continuous = !source.coverage_gap
+                    let continuous = (!source.coverage_gap || source.gap_end.is_some())
                         && source.issue_code.is_none()
                         && partial.is_empty()
                         && source
@@ -181,7 +181,7 @@ impl EventService {
                         account,
                         source.generation,
                         snapshot.complete,
-                        continuous && !automatic && !has_work,
+                        continuous && !inbox_pending && !has_work,
                         Instant::now(),
                     );
                     let value = serde_json::to_value(snapshot.items)

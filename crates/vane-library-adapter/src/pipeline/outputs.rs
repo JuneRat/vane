@@ -45,7 +45,9 @@ impl RunCtx<'_> {
             match self.publish_one(target).await {
                 OutputDisposition::Completed => {}
                 OutputDisposition::QueueCatchup => {
-                    if let Err(err) = sync_tasks::mark_output_catchup(self.db(), target).await {
+                    if let Err(err) =
+                        sync_tasks::record_output_gap(self.db(), target, self.run_id).await
+                    {
                         tracing::warn!(output_task=%id, error=%err, "failed to persist output catchup flag");
                     }
                     tracing::warn!(

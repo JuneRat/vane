@@ -116,8 +116,9 @@ export function EventAuthorization({
             role="status"
             className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn"
           >
-            <span>离线超过事件观察窗口，可能遗漏变化。手动核对相关目录后可清除此提示。</span>
+            <span>事件可能遗漏变化（{status.gap_start ? date(status.gap_start) : "起点未知"} 至 {status.gap_end ? date(status.gap_end) : "尚未恢复"}）。增量仅检查近期变化，请按需核对指定目录或全量同步。</span>
             <Button
+              disabled={!status.gap_end || !status.enabled || !!status.issue_code}
               variant="secondary"
               size="sm"
               type="button"
@@ -214,7 +215,7 @@ export function ScopedScan({
       !target ||
       (!task.enabled &&
         !(await confirmAction(
-          "任务已停用，仍要手动扫描一次？定时调度保持停用。",
+          "任务已停用，仍要手动扫描一次？自动更新保持停用。",
         )))
     )
       return;

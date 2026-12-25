@@ -407,7 +407,7 @@ export function AccountsPage() {
                   <span className="block text-xs text-muted">
                     {combined ? "自动发现网盘文件变化，一次扫码即可完成两项授权。"
                       : account ? "仅更新基础授权，保留现有事件同步设置。"
-                      : "可正常播放、手动扫描和定时增量同步，稍后也能单独开启事件同步。"}
+                      : "可正常播放和手动同步。自动发现需要单独开启事件同步。"}
                   </span>
                 </span>
               </label>

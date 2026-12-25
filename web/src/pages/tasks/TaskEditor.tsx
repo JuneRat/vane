@@ -1,4 +1,3 @@
-import { driverOf } from "../../lib/drivers";
 import { useRef, useState } from "react";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { suggestedNasHost, type Nas } from "../settings/NasSettings";
@@ -13,7 +12,6 @@ import {
 } from "../../components/ui/FormControls";
 import type { Task, Account, Server, Binding, DiagnosticCheck } from "../../api";
 import { DirectoryPicker } from "../../components/domain/DirectoryBrowser";
-import { Schedule } from "../../components/domain/SchedulePicker";
 import {
   TaskSettings,
   SyncFilterFields,
@@ -64,7 +62,7 @@ function taskDraft(task: Task | undefined, accounts: Account[]): TaskDraft {
     remote_root_path: task?.remote_root_path ?? "/",
     local_root: task?.local_root ?? "",
     enabled: task?.enabled ?? true,
-    incremental_cron_expr: task?.incremental_cron_expr ?? null,
+    incremental_cron_expr: null,
     ...taskSettingsDraft(task ?? defaultTaskSettings),
   };
 }
@@ -109,7 +107,6 @@ function TaskCreateForm({
 }) {
   const draft = useDraftForm(taskDraft(undefined, accounts));
   const v = draft.value;
-  const { incremental } = driverOf(accounts.find(a => a.id === v.account_id)).capabilities;
   const named = useRef(false);
   const media = useDraftForm({
     bindings: [] as Binding[],
@@ -159,7 +156,7 @@ function TaskCreateForm({
         ...settings,
         ...taskSettingsValues(v),
         name: v.name.trim(),
-        incremental_cron_expr: incremental ? v.incremental_cron_expr || null : null,
+        incremental_cron_expr: null,
         account_id,
         remote_root_id,
         remote_root_path,
@@ -300,23 +297,15 @@ function TaskCreateForm({
           <div className="space-y-4">
             <details className="space-y-3" onInvalidCapture={(e) => { e.currentTarget.open = true; }}>
               <summary className="cursor-pointer text-sm font-medium text-ink">
-                同步计划 · {v.enabled ? "创建后启用" : "创建后停用"}，{incremental && v.incremental_cron_expr ? "已定时" : "未定时"}
+                同步计划 · {v.enabled ? "创建后启用" : "创建后停用"}
               </summary>
               <div className="grid grid-cols-1 gap-4 border-t border-line pt-4 md:grid-cols-2">
-                {incremental && <Schedule
-                  name="inc_cron"
-                  label="定时增量同步（可选）"
-                  value={v.incremental_cron_expr || ""}
-                  onChange={(incremental_cron_expr) =>
-                    draft.set({ ...v, incremental_cron_expr })
-                  }
-                />}
                 <div className="rounded-xl border border-line bg-subtle/25 p-3.5">
                   <Switch
                     checked={v.enabled}
                     onChange={(enabled) => draft.set({ ...v, enabled })}
                     label="创建后立即启用任务"
-                    description="启用事件同步与增量计划；首次入库仍需手动选择目录"
+                    description="事件授权正常时自动处理变化。首次入库需手动选择目录。"
                   />
                 </div>
               </div>
@@ -379,7 +368,6 @@ function TaskEditForm({
   const initial = taskDraft(task, accounts);
   const draft = useDraftForm(initial);
   const v = draft.value;
-  const { incremental } = driverOf(accounts.find(a => a.id === v.account_id)).capabilities;
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   const multiOutput = task.summary?.multi_output || !!task.source_task_id;
   const canMove = !multiOutput && task.has_records === false;
@@ -402,7 +390,7 @@ function TaskEditForm({
               ...settings,
               ...taskSettingsValues(v),
               name: v.name.trim(),
-              incremental_cron_expr: incremental || account_id === task.account_id ? v.incremental_cron_expr || null : null,
+              incremental_cron_expr: null,
               ...(canMove
                 ? {
                     account_id,
@@ -433,7 +421,7 @@ function TaskEditForm({
                   checked={v.enabled}
                   onChange={(enabled) => draft.set({ ...v, enabled })}
                   label="启用此同步任务"
-                  description="停用后暂停事件处理与定时增量；仍可手动触发"
+                  description="停用后暂停事件处理，仍可手动同步。"
                 />
               </div>
 
@@ -475,18 +463,6 @@ function TaskEditForm({
               )}
             </FieldGrid>
 
-            <div className="border-t border-line pt-4">
-              {task.source_task_id ? <p className="text-sm text-muted">定时增量同步由来源同步目录统一安排。</p> : incremental && <div className="max-w-md">
-                <Schedule
-                  name="inc_cron"
-                  label="定时增量同步"
-                  value={v.incremental_cron_expr || ""}
-                  onChange={(incremental_cron_expr) =>
-                    draft.set({ ...v, incremental_cron_expr })
-                  }
-                />
-              </div>}
-            </div>
           </div>
         </Card>
 

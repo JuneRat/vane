@@ -334,10 +334,13 @@ async fn library_observation_expiry_and_binding_changes_never_authorize_missing(
 
 #[tokio::test]
 #[ignore]
-async fn library_rotation_discovers_children_and_repairs_a_missed_event() {
+async fn only_explicit_event_hints_admit_directory_checks() {
     event_cases::with_event_database(|pool|async move {
         use vane_db::repos::library_observations as observations;
         let (fx,task,token,_)=setup(&pool).await;
+        vane_server::library::rotate_for_test(&fx.app,32).await.unwrap();
+        assert!(repo::page(&pool,task.as_uuid(),None).await.unwrap().is_empty());
+        sqlx::query("INSERT INTO library_coverage(task_id,directory_id,binding_generation,relative_path,event_hint) SELECT id,remote_root_id,library_generation,'',true FROM sync_tasks WHERE id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
         vane_server::library::rotate_for_test(&fx.app,32).await.unwrap();
         let root=repo::page(&pool,task.as_uuid(),None).await.unwrap().pop().unwrap();
         assert_eq!(root.target().directory_id,"0");
@@ -346,14 +349,18 @@ async fn library_rotation_discovers_children_and_repairs_a_missed_event() {
         let coverage=observations::coverage_page(&pool,task.as_uuid(),None).await.unwrap();
         assert_eq!(coverage.len(),3);
         assert!(coverage.iter().any(|c|c.directory_id=="10" && c.last_complete_at.is_none()));
+        sqlx::query("UPDATE library_coverage SET event_hint=true WHERE task_id=$1 AND directory_id='10'").bind(task.as_uuid()).execute(&pool).await.unwrap();
         vane_server::library::rotate_for_test(&fx.app,32).await.unwrap();
         let first=repo::page(&pool,task.as_uuid(),None).await.unwrap().pop().unwrap();
         assert_eq!(first.target().directory_id,"10");
         wait_state(&fx.app,first.id(),State::Succeeded).await;
         assert!(std::path::Path::new(&format!("{}/library/Movie/Movie.strm",fx.root())).exists());
-        // No event job is supplied; a subsequent directory rotation repairs it.
+        // An overdue directory alone is not an event.
         fx.storage.dirs.lock().unwrap().get_mut("10").unwrap().push(sfile("102","Lost.mkv",700*1024*1024,"pclost"));
         sqlx::query("UPDATE library_coverage SET next_due=now()-interval '1 day' WHERE task_id=$1 AND directory_id='10'").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        vane_server::library::rotate_for_test(&fx.app,32).await.unwrap();
+        assert_eq!(repo::page(&pool,task.as_uuid(),None).await.unwrap().len(),2);
+        sqlx::query("UPDATE library_coverage SET event_hint=true WHERE task_id=$1 AND directory_id='10'").bind(task.as_uuid()).execute(&pool).await.unwrap();
         vane_server::library::rotate_for_test(&fx.app,32).await.unwrap();
         let repair=repo::page(&pool,task.as_uuid(),None).await.unwrap().pop().unwrap();
         wait_state(&fx.app,repair.id(),State::Succeeded).await;
@@ -1979,7 +1986,7 @@ async fn busy_independent_output_records_catchup_and_scheduler_closes_the_gap() 
         assert!(!std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists());
 
         // Once the child's task lock is free, the next scheduler tick admits a durable
-        // root FULL Upsert library request and clears `needs_output_catchup`.
+        // single-directory Upsert library request and clears `needs_output_catchup`.
         busy_guard.unlock().await.unwrap();
         let scheduler = vane_server::Scheduler::new(fx.app.clone(), Default::default());
         scheduler.tick().await;
@@ -1991,20 +1998,18 @@ async fn busy_independent_output_records_catchup_and_scheduler_closes_the_gap() 
         let queued = repo::page(&pool, child.as_uuid(), None).await.unwrap();
         assert_eq!(queued.len(), 1);
         let catchup = &queued[0];
-        assert_eq!(catchup.origin(), vane_library::Origin::Manual);
-        assert_eq!(
-            catchup.manual(),
-            Some(vane_library::ManualOptions {
-                mode: vane_library::ManualMode::Full,
-                force: false,
-            })
-        );
+        assert_eq!(catchup.origin(), vane_library::Origin::Scheduled);
+        assert_eq!(catchup.scope(), vane_library::Scope::Directory);
         assert_eq!(catchup.actions(), vane_library::Actions::Upsert);
-        assert_eq!(catchup.target().relative_path, "");
+        assert_eq!(catchup.target().relative_path, "Movie");
         assert!(catchup.key().starts_with("output-catchup:"));
 
-        // Re-marking while the catchup request is still unsettled does not stack duplicates.
-        assert!(sync_tasks::mark_output_catchup(&pool, child).await.unwrap());
+        // A legacy gap without a proven scope cannot trigger another request.
+        sqlx::query("UPDATE sync_tasks SET needs_output_catchup=true,catchup_at=now() WHERE id=$1")
+            .bind(child.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
         scheduler.tick().await;
         assert_eq!(
             repo::page(&pool, child.as_uuid(), None)
@@ -2018,13 +2023,24 @@ async fn busy_independent_output_records_catchup_and_scheduler_closes_the_gap() 
                 .await
                 .unwrap()
         );
-        sync_tasks::clear_output_catchup(&pool, child)
-            .await
-            .unwrap();
-
         // The standard library worker executes the durable request and writes the STRM
         // without advancing the child output's incremental watermark.
         wait_state(&fx.app, catchup.id(), State::Succeeded).await;
+        scheduler.tick().await;
+        assert_eq!(
+            repo::page(&pool, child.as_uuid(), None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let full = manual(&fx, child, "manual-gap-check", Some("/"), false).await;
+        wait_state(&fx.app, full, State::Succeeded).await;
+        assert!(
+            !sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap()
+        );
         assert!(std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists());
         assert!(
             sync_tasks::get_row(&pool, child)
@@ -2167,6 +2183,7 @@ async fn offline_mount_queues_output_catchup_while_file_conflict_remains_manual(
 
         // Restoring the original mount (same dev+ino) lets the next tick admit catchup and heal.
         std::fs::rename(&offline_staging, &child_root).unwrap();
+        fx.storage.listing_calls.lock().unwrap().clear();
         scheduler.tick().await;
         assert!(
             !sync_tasks::needs_output_catchup(&pool, child)
@@ -2180,6 +2197,21 @@ async fn offline_mount_queues_output_catchup_while_file_conflict_remains_manual(
 
         // 1) Externally modified managed file (per-file ownership conflict) stays manual.
         let modified = format!("{child_root}/Other/Other.strm");
+        assert!(
+            !std::path::Path::new(&modified).exists(),
+            "catchup must not visit unrelated siblings"
+        );
+        assert!(
+            !fx.storage
+                .listing_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, _, _)| id == "20")
+        );
+        let other = submit(&fx, &token, "seed-other-for-conflict", "Other").await;
+        wait_state(&fx.app, other, State::Succeeded).await;
+        assert!(std::path::Path::new(&modified).is_file());
         std::fs::write(&modified, b"manual modified strm\n").unwrap();
         let conflict_run = submit(&fx, &token, "fanout-modified-conflict", "Other").await;
         wait_state(&fx.app, conflict_run, State::Succeeded).await;

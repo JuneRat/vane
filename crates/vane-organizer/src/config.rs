@@ -92,6 +92,7 @@ pub struct OrganizerRuleConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub addon_order: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    // Retained only to reproduce hashes of existing execution snapshots.
     pub check_minutes: Option<u16>,
     #[serde(skip_serializing_if = "is_false")]
     pub auto_execute: bool,

@@ -319,11 +319,12 @@ fn apply_fields(mut params: SyncTaskParams, fields: SyncTaskFields) -> ApiResult
         ));
     }
     if let Some(value) = fields.incremental_cron_expr {
-        params.incremental_cron_expr = value
-            .as_deref()
-            .map(|raw| vane_library::schedule::normalize("incremental_cron_expr", raw))
-            .transpose()
-            .map_err(ApiError::bad_request)?;
+        if value.is_some_and(|s| !s.trim().is_empty()) {
+            return Err(ApiError::bad_request(
+                "已停止定时增量，请使用事件同步或手动检查",
+            ));
+        }
+        params.incremental_cron_expr = None;
     }
     params.soft_delete_scans = fields.soft_delete_scans.unwrap_or(params.soft_delete_scans);
     params.fsync_files = fields.fsync_files.unwrap_or(params.fsync_files);
@@ -494,11 +495,6 @@ pub(super) async fn task_patch_locked(
         sync_tasks::update_all_in_tx_with_identity(&mut tx, &updated, root_identity).await?;
         tx.commit().await.map_err(DbError::from)?;
     } else {
-        if updated.incremental_cron_expr().is_some()
-            && updated.incremental_cron_expr() != current.incremental_cron_expr()
-        {
-            check_driver(app, &updated).await?;
-        }
         sync_tasks::update(&app.pool, &updated).await?;
     }
     if updated.enabled() && !current.enabled() {

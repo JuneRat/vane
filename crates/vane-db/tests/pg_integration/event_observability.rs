@@ -99,14 +99,14 @@ async fn coverage_detection_survives_failed_disabled_and_first_time_sources_and_
         events::acknowledge_gap(&pool, a.id()).await.unwrap();
         alerts::acknowledge(&pool, AlertKind::EventCoverageGap, &claim).await.unwrap();
         events::prepare_poll(&pool).await.unwrap();
-        assert!(!events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap, "acknowledgment must not re-alert on every scheduler tick");
+        assert!(events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap, "disabled sources still have an open gap");
         events::set_enabled(&pool, a.id(), true).await.unwrap();
         let source = events::source(&pool, a.id()).await.unwrap().unwrap();
         sqlx::query("UPDATE account_event_sources SET coverage_checked_at=NOW()-INTERVAL '25 hours' WHERE account_id=$1")
             .bind(a.id().as_uuid()).execute(&pool).await.unwrap();
         events::commit_partial(&pool, a.id(), source.generation, &serde_json::json!([]), &[]).await.unwrap();
         assert!(events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap);
-        assert!(alerts::claim(&pool, AlertKind::EventCoverageGap).await.unwrap().is_some());
+        assert!(events::source(&pool,a.id()).await.unwrap().unwrap().gap_end.is_none());
         events::commit_snapshot(&pool, a.id(), source.generation, &serde_json::json!([]), &[]).await.unwrap();
         assert!(events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap, "recovered polling cannot erase an historical gap");
         events::acknowledge_gap(&pool, a.id()).await.unwrap();
@@ -162,7 +162,7 @@ async fn idle_poll_delays_and_admission_checks() {
             vec![id.as_uuid()]
         );
         let ctx = events::poll_context(&pool, id).await.unwrap().unwrap();
-        assert!(!ctx.automatic && !ctx.has_work);
+        assert!(!ctx.inbox_pending && !ctx.has_work);
         let generation = ctx.source.generation;
         assert!(
             events::request_driver(&pool, id, generation)
@@ -196,6 +196,24 @@ async fn idle_poll_delays_and_admission_checks() {
                 seconds
             );
         }
+        let gap = events::source(&pool, id).await.unwrap().unwrap();
+        assert!(gap.coverage_gap && gap.gap_start == gap.last_success_at && gap.gap_end.is_none());
+        assert!(!events::acknowledge_gap(&pool, id).await.unwrap());
+        events::save_cookie(&pool, id, b"replacement")
+            .await
+            .unwrap();
+        let renewed = events::source(&pool, id).await.unwrap().unwrap();
+        assert!(renewed.coverage_gap && renewed.gap_start == gap.gap_start);
+        events::commit_snapshot(&pool, id, renewed.generation, &ctx.source.snapshot, &[])
+            .await
+            .unwrap();
+        let complete = events::source(&pool, id).await.unwrap().unwrap();
+        assert!(
+            complete.coverage_gap
+                && complete.gap_start == gap.gap_start
+                && complete.gap_end.is_some()
+        );
+        let generation = renewed.generation;
         vane_db::repos::accounts::set_sync_cooldown(
             &pool,
             id,

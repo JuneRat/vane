@@ -143,7 +143,7 @@ pub(super) async fn view(app: &App, id: Uuid) -> ApiResult<serde_json::Value> {
             serde_json::json!({"configured":false,"enabled":false,"pending":pending,"needs_review":review,"metrics":metrics})
         }
         Some(r) => {
-            serde_json::json!({"configured":true,"enabled":r.enabled,"coverage_gap":r.coverage_gap,"last_poll_at":date(r.last_poll_at),"last_success_at":date(r.last_success_at),"next_poll_at":date(Some(r.next_poll_at)),"issue_code":r.issue_code,"pending":pending,"needs_review":review,"metrics":metrics})
+            serde_json::json!({"configured":true,"enabled":r.enabled,"coverage_gap":r.coverage_gap,"gap_start":date(r.gap_start),"gap_end":date(r.gap_end),"last_poll_at":date(r.last_poll_at),"last_success_at":date(r.last_success_at),"next_poll_at":date(Some(r.next_poll_at)),"issue_code":r.issue_code,"pending":pending,"needs_review":review,"metrics":metrics})
         }
     })
 }

@@ -28,7 +28,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[嵌入迁
 
 ## 多目标映射
 
-基线将账号与远端根的唯一性限定到主任务。独立输出通过 `sync_tasks.source_task_id` 和账号、远端 ID、路径的复合外键绑定来源；当主任务分发因目标任务锁忙碌、挂载暂时不可用或瞬态 I/O 失败未完成该输出时，持久化标记 `sync_tasks.needs_output_catchup = true`。后续普通增量分发成功不清除该标记，由调度器在确认输出根可达且无未结算入库请求时，通过 `library_requests` 自动受理一次全量只增不删（`FULL` / `Upsert`）持久补偿请求并接管清除标记；文件冲突与配置异常保留人工处理。每个目标与 `sync_runs.source_run_id` 的组合至多登记一次。来源历史可独立清理。各输出保存真实网盘键，解析在已核验 UID 对应账号内匹配当前受管文件及授权范围。运行规则见[多目标输出](features.md#受管文件与多目标输出)。
+基线将账号与远端根的唯一性限定到主任务。独立输出通过 `sync_tasks.source_task_id` 和账号、远端 ID、路径的复合外键绑定来源；当主任务分发因目标任务锁忙碌、挂载暂时不可用或瞬态 I/O 失败未完成该输出时，持久化标记 `sync_tasks.needs_output_catchup = true`。失败范围保存在同一行的 `catchup_dirs`，按相对路径保存目录 ID。已标记但范围为空时须人工核对。调度器在同一事务创建单层只增请求并移交对应目录。`catchup_at` 防止旧全量结果覆盖新的失败。每个目标与 `sync_runs.source_run_id` 的组合至多登记一次。来源历史可独立清理。各输出保存真实网盘键，解析在已核验 UID 对应账号内匹配当前受管文件及授权范围。运行规则见[多目标输出](features.md#受管文件与多目标输出)。
 
 ## 当前持久模型
 
@@ -40,13 +40,13 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[嵌入迁
 | media | 媒体实例、任务绑定、持久刷新意向、预热策略/进度与逐视频发现目标 |
 | 管理与播放 | 全局 NAS 取源列表、维护暂停与恢复模式开关（`recovery_admission`，区分 `maintenance` 与 `recovery`）、主密钥校验（`master_key_check`）、配置修订、运行历史、告警和有界观测 |
 
-`organizer_checks` 按规则保存规则更新时间、下次定时检查时间与可选稳定摘要。生活事件与账号快照在同一事务更新该行，清除稳定摘要并设置事件检查时间 `event_due`。最近完成检查时间 `checked_at` 用于降低事件健康时的兜底频率。Web 写入许可存入 `application_settings.organizer_write`（见[定时检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
+`organizer_checks` 按规则保存事件到期时间、规则版本和稳定摘要。新事件重置摘要与尝试次数。仅检查中断后使用 `next_check` 和 `attempts` 有限重试。Web 写入许可存入 `application_settings.organizer_write`（见[事件检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
 
 持久行经所属域受检构造还原，非法枚举、ID、状态、版本或配额不能变成默认实体。账号状态归 cloud，入库运行和审批状态归 library，SQL 约束与领域 wire 值由测试核对。
 
 media_files 保存当前受管身份、远端与本地路径、强指纹、状态、row_version 和最近确认。旧 missing_scans 与 last_missing_run_seq 已删除，缺失进度只在 library_missing 中保存并引用 library_cleanup_observations 的有效观察。管理 API 与控制台不再展示旧连续缺失扫描字段。
 
-基线中的 `sync_tasks.cron_expr` 保留为闲置列，任务仓储不读写它，已有值不参与调度。有效任务计划仅使用 [incremental_cron_expr](features.md#入库请求)。
+基线中的 `sync_tasks.cron_expr` 保留为闲置列，任务仓储不读写它，已有值不参与调度。旧增量计划和游标仅为历史请求与恢复校验保留，不再触发新请求。
 
 ## 预热状态
 
@@ -77,6 +77,8 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 [2026122401_organizer_events.sql](../crates/vane-db/migrations/2026122401_organizer_events.sql) 为整理检查增加两个可空时间字段，沿用已有规则与检查记录。允许从迁移历史完整、手动清理约束有效且尚无这两个字段的 2026122304 升级。
 
 [2026122402_event_review.sql](../crates/vane-db/migrations/2026122402_event_review.sql) 将事件批次的任务唯一索引限定为 `waiting` 和 `running`。从上版升级时检查迁移历史、整理时间字段和原索引。保留待复核记录与队列中的事件，不自动确认、取消或重放异常批次。
+
+[2026122501_event_sync.sql](../crates/vane-db/migrations/2026122501_event_sync.sql) 增加收件箱尝试次数、事件缺口起止、输出补偿范围和事件提示索引。允许从完整的 2026122402 升级，保留已排定的稳定性复查。旧版输出缺口范围未知，不自动补扫。升级前备份，回退须恢复对应版本的成套备份。
 
 2026-12-12 用户明确允许旧 Vane 开发数据不保留。新安装/开发切换使用新空库，更早的 schema 自动升级不受支持，迁移器和只读 verify-restore 必须核对嵌入迁移的版本、成功标记和 checksum。不能修改历史期限或状态制造通过，也不能把不完整当前表解释为空库存。
 

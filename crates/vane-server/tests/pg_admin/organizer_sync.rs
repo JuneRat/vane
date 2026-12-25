@@ -1392,6 +1392,7 @@ async fn organizer_priority_defers_only_same_account_rotations_and_releases_queu
             )
             .unwrap();
             crate::common::insert_registered(&pool, &task, None).await;
+            sqlx::query("INSERT INTO library_coverage(task_id,directory_id,binding_generation,relative_path,event_hint) SELECT id,remote_root_id,library_generation,'',true FROM sync_tasks WHERE id=$1").bind(task.id().as_uuid()).execute(&pool).await.unwrap();
             if id == "30" {
                 rotate_for_test(&fx.app, 1).await.unwrap();
             }
@@ -1454,7 +1455,7 @@ async fn organizer_event_routes_new_inbox_items_but_keeps_ambiguous_jobs() {
         let task = archive_task(&fx, account).await;
         sqlx::query("UPDATE organizer_rules SET config_json=config_json || $2 WHERE id=$1")
             .bind(rule)
-            .bind(json!({"check_minutes":5,"auto_execute":true}))
+            .bind(json!({"auto_execute":true}))
             .execute(&pool)
             .await
             .unwrap();

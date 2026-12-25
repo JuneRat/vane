@@ -174,9 +174,14 @@ pub(super) async fn enabled(
         {
             return Err(ApiError::bad_request("请先扫码授权事件源"));
         }
-        repo::set_enabled(&state.app.pool, AccountId::from_uuid(id), body.enabled).await?;
         if body.acknowledge_gap {
-            repo::acknowledge_gap(&state.app.pool, AccountId::from_uuid(id)).await?;
+            if !repo::acknowledge_gap(&state.app.pool, AccountId::from_uuid(id)).await? {
+                return Err(ApiError::bad_request(
+                    "请等事件完整采集恢复并核对遗漏范围后再确认",
+                ));
+            }
+        } else {
+            repo::set_enabled(&state.app.pool, AccountId::from_uuid(id), body.enabled).await?;
         }
         Ok(())
     })

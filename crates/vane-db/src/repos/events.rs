@@ -19,6 +19,8 @@ pub struct Source {
     pub snapshot: Value,
     pub partial_snapshot: Value,
     pub coverage_gap: bool,
+    pub gap_start: Option<OffsetDateTime>,
+    pub gap_end: Option<OffsetDateTime>,
     pub last_poll_at: Option<OffsetDateTime>,
     pub last_success_at: Option<OffsetDateTime>,
     pub next_poll_at: OffsetDateTime,
@@ -39,7 +41,7 @@ pub struct Job {
     pub observed_at: OffsetDateTime,
 }
 pub async fn source(pool: &PgPool, account: AccountId) -> Result<Option<Source>> {
-    Ok(sqlx::query_as("SELECT account_id,cookie_enc,generation,enabled,snapshot,partial_snapshot,coverage_gap,last_poll_at,last_success_at,next_poll_at,issue_code FROM account_event_sources WHERE account_id=$1").bind(account.as_uuid()).fetch_optional(pool).await?)
+    Ok(sqlx::query_as("SELECT account_id,cookie_enc,generation,enabled,snapshot,partial_snapshot,coverage_gap,gap_start,gap_end,last_poll_at,last_success_at,next_poll_at,issue_code FROM account_event_sources WHERE account_id=$1").bind(account.as_uuid()).fetch_optional(pool).await?)
 }
 #[derive(sqlx::FromRow)]
 pub struct PollContext {
@@ -48,17 +50,18 @@ pub struct PollContext {
     #[sqlx(flatten)]
     pub source: Source,
     pub has_work: bool,
-    pub automatic: bool,
+    pub inbox_pending: bool,
 }
 
 /// Read once under the account event lock. Queued jobs are independent of polling.
 pub async fn poll_context(pool: &PgPool, account: AccountId) -> Result<Option<PollContext>> {
     Ok(sqlx::query_as("SELECT a.*,s.account_id,s.cookie_enc,s.generation,s.enabled,s.snapshot,
-        s.partial_snapshot,s.coverage_gap,s.last_poll_at,s.last_success_at,s.next_poll_at,s.issue_code,
+        s.partial_snapshot,s.coverage_gap,s.gap_start,s.gap_end,s.last_poll_at,s.last_success_at,s.next_poll_at,s.issue_code,
         EXISTS(SELECT FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id
             WHERE t.account_id=a.id AND ((t.enabled AND j.pending AND j.run_generation IS NULL) OR (j.run_generation IS NOT NULL AND j.library_request_id IS NULL))) AS has_work,
-        EXISTS(SELECT FROM organizer_rules r WHERE r.account_id=a.id AND r.enabled AND r.retired_at IS NULL
-            AND r.config_json ? 'check_minutes' AND r.config_json->>'auto_execute'='true') AS automatic
+        EXISTS(SELECT FROM organizer_checks c JOIN organizer_rules r ON r.id=c.rule_id
+            WHERE r.account_id=a.id AND r.enabled AND r.retired_at IS NULL AND r.updated_at=c.rule_updated_at
+            AND (c.event_due IS NOT NULL OR c.attempts BETWEEN 1 AND 2)) AS inbox_pending
         FROM accounts a JOIN account_event_sources s ON s.account_id=a.id
         LEFT JOIN account_quota_states q ON q.account_id=a.id
         WHERE a.id=$1 AND a.status='ACTIVE' AND s.enabled AND (q.sync_cooldown_until IS NULL OR q.sync_cooldown_until<=now())")
@@ -97,7 +100,7 @@ pub async fn cookie_envelopes(pool: &PgPool) -> Result<Vec<(Uuid, Vec<u8>)>> {
 pub async fn prepare_poll(pool: &PgPool) -> Result<Vec<Uuid>> {
     Ok(sqlx::query_scalar(
         "WITH gaps AS (
-            UPDATE account_event_sources SET coverage_gap=TRUE,coverage_alert_after=NULL,updated_at=NOW()
+            UPDATE account_event_sources SET coverage_gap=TRUE,gap_start=last_success_at,gap_end=NULL,coverage_alert_after=NULL,updated_at=NOW()
             WHERE NOT coverage_gap AND coverage_checked_at<NOW()-INTERVAL '24 hours'
         )
         SELECT s.account_id FROM account_event_sources s JOIN accounts a ON a.id=s.account_id
@@ -151,7 +154,9 @@ pub async fn save_cookie_checked(
     Ok(true)
 }
 pub async fn set_enabled(pool: &PgPool, account: AccountId, enabled: bool) -> Result<()> {
-    sqlx::query("UPDATE account_event_sources SET enabled=$2,generation=generation+1,next_poll_at=NOW(),updated_at=NOW() WHERE account_id=$1").bind(account.as_uuid()).bind(enabled).execute(pool).await?;
+    sqlx::query("UPDATE account_event_sources SET enabled=$2,
+        gap_start=CASE WHEN NOT $2 AND NOT coverage_gap THEN last_success_at ELSE gap_start END,
+        gap_end=CASE WHEN $2 THEN gap_end END, coverage_gap=coverage_gap OR NOT $2,generation=generation+1,next_poll_at=NOW(),updated_at=NOW() WHERE account_id=$1").bind(account.as_uuid()).bind(enabled).execute(pool).await?;
     Ok(())
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,7 +256,11 @@ pub async fn commit_observation(
         snapshot=CASE WHEN $3 AND snapshot IS DISTINCT FROM $2 THEN $2 ELSE snapshot END,
         partial_snapshot=CASE WHEN $3 THEN '[]'::jsonb
             WHEN partial_snapshot IS DISTINCT FROM $2 THEN $2 ELSE partial_snapshot END,
-        coverage_gap=coverage_gap OR coverage_checked_at<NOW()-INTERVAL '24 hours',
+        gap_start=CASE WHEN NOT coverage_gap AND (NOT $3 OR coverage_checked_at<NOW()-INTERVAL '24 hours')
+            THEN last_success_at ELSE gap_start END,
+        gap_end=CASE WHEN $3 AND (coverage_gap OR coverage_checked_at<NOW()-INTERVAL '24 hours')
+            THEN CASE WHEN coverage_checked_at<NOW()-INTERVAL '24 hours' THEN NOW() ELSE COALESCE(gap_end,NOW()) END END,
+        coverage_gap=coverage_gap OR NOT $3 OR coverage_checked_at<NOW()-INTERVAL '24 hours',
         coverage_checked_at=CASE WHEN $3 THEN NOW() ELSE coverage_checked_at END,
         last_poll_at=NOW(),last_success_at=CASE WHEN $3 THEN NOW() ELSE last_success_at END,
         next_poll_at=NOW()+make_interval(secs=>$5),issue_code=$4,updated_at=NOW() WHERE account_id=$1")
@@ -270,7 +279,7 @@ pub async fn poll_failed(
     } else {
         300
     };
-    sqlx::query("UPDATE account_event_sources SET last_poll_at=NOW(),auth_alert_after=CASE WHEN $5 AND issue_code IS DISTINCT FROM $3 THEN NULL ELSE auth_alert_after END,issue_code=$3,next_poll_at=NOW()+make_interval(secs=>$4),enabled=CASE WHEN $5 THEN FALSE ELSE enabled END,updated_at=NOW() WHERE account_id=$1 AND generation=$2")
+    sqlx::query("UPDATE account_event_sources SET gap_start=CASE WHEN coverage_gap THEN gap_start ELSE last_success_at END,gap_end=NULL,coverage_gap=TRUE,last_poll_at=NOW(),auth_alert_after=CASE WHEN $5 AND issue_code IS DISTINCT FROM $3 THEN NULL ELSE auth_alert_after END,issue_code=$3,next_poll_at=NOW()+make_interval(secs=>$4),enabled=CASE WHEN $5 THEN FALSE ELSE enabled END,updated_at=NOW() WHERE account_id=$1 AND generation=$2")
         .bind(account.as_uuid()).bind(generation).bind(issue.as_str()).bind(f64::from(delay)).bind(issue==EventIssue::Auth).execute(pool).await?;
     Ok(())
 }
@@ -424,14 +433,14 @@ pub fn invalid_snapshot() -> DbError {
 }
 
 /// Operator acknowledgement after manually reviewing affected directories.
-pub async fn acknowledge_gap(pool: &PgPool, account: AccountId) -> Result<()> {
-    sqlx::query(
-        "UPDATE account_event_sources SET coverage_gap=FALSE,coverage_checked_at=NOW(),coverage_alert_after=NULL,updated_at=NOW() WHERE account_id=$1",
+pub async fn acknowledge_gap(pool: &PgPool, account: AccountId) -> Result<bool> {
+    let result=sqlx::query(
+        "UPDATE account_event_sources SET coverage_gap=FALSE,gap_start=NULL,gap_end=NULL,coverage_alert_after=NULL,updated_at=NOW() WHERE account_id=$1 AND enabled AND issue_code IS NULL AND gap_end IS NOT NULL",
     )
     .bind(account.as_uuid())
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 /// Generation-stamped membership persisted before a batch starts network work.

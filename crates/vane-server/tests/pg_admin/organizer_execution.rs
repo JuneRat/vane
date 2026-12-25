@@ -1779,11 +1779,14 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
         assert_eq!(switch().await.0, 409);
         sqlx::query("UPDATE organizer_rules SET config_json=config_json || $2 WHERE id=$1")
             .bind(rule)
-            .bind(json!({"check_minutes":5,"auto_execute":true}))
+            .bind(json!({"auto_execute":true}))
             .execute(&pool)
             .await
             .unwrap();
         let tick = || tick_organizer(&fx);
+        tick().await;
+        assert!(vane_db::repos::organizer::due_checks(&pool).await.unwrap().is_empty());
+        sqlx::query("INSERT INTO organizer_checks(rule_id,rule_updated_at,next_check,event_due) SELECT id,updated_at,now(),now() FROM organizer_rules WHERE id=$1").bind(rule).execute(&pool).await.unwrap();
         // A due observation while organizer writes are disabled cannot be
         // reused as the first stable observation after re-enabling writes.
         enable_live(&fx, false).await;
@@ -1796,7 +1799,7 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
                 .unwrap()
         );
         enable_live(&fx, true).await;
-        sqlx::query("UPDATE organizer_checks SET next_check=now()")
+        sqlx::query("UPDATE organizer_checks SET event_due=now()")
             .execute(&pool)
             .await
             .unwrap();
@@ -1809,7 +1812,7 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
                 .await
                 .unwrap()
         );
-        sqlx::query("UPDATE organizer_checks SET next_check=now()")
+        sqlx::query("UPDATE organizer_checks SET event_due=now()")
             .execute(&pool)
             .await
             .unwrap();
@@ -1827,7 +1830,7 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
         vane_db::repos::organizer::set_enabled(&pool, rule, false)
             .await
             .unwrap();
-        sqlx::query("UPDATE organizer_checks SET next_check=now()")
+        sqlx::query("UPDATE organizer_checks SET event_due=now()")
             .execute(&pool)
             .await
             .unwrap();
@@ -1844,7 +1847,7 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
 
 #[tokio::test]
 #[ignore]
-async fn scheduled_organizer_coalesces_events_and_falls_back_when_disabled() {
+async fn organizer_coalesces_events_without_disabled_source_fallback() {
     use vane_db::repos::{events, organizer};
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
@@ -1860,7 +1863,7 @@ async fn scheduled_organizer_coalesces_events_and_falls_back_when_disabled() {
         .await;
         sqlx::query("UPDATE organizer_rules SET config_json=config_json || $2 WHERE id=$1")
             .bind(rule)
-            .bind(json!({"check_minutes":5,"auto_execute":true}))
+            .bind(json!({"auto_execute":true}))
             .execute(&pool)
             .await
             .unwrap();
@@ -1876,6 +1879,9 @@ async fn scheduled_organizer_coalesces_events_and_falls_back_when_disabled() {
             )
             .unwrap();
         events::save_cookie(&pool, account, &cookie).await.unwrap();
+        // An enabled inbox alone neither schedules work nor blocks idle polling.
+        assert!(!events::poll_context(&pool,account).await.unwrap().unwrap().inbox_pending);
+        assert!(organizer::due_checks(&pool).await.unwrap().is_empty());
         let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
         Mock::given(path("/android/behavior/detail"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1908,7 +1914,7 @@ async fn scheduled_organizer_coalesces_events_and_falls_back_when_disabled() {
 
         // A second upload during the confirmation window invalidates the observation.
         let source = events::source(&pool, account).await.unwrap().unwrap();
-        assert!(events::poll_context(&pool, account).await.unwrap().unwrap().automatic);
+        assert!(events::poll_context(&pool, account).await.unwrap().unwrap().inbox_pending);
         let wake = |generation, parent: &'static str| {
             let snapshot = &source.snapshot;
             let pool = &pool;
@@ -1940,20 +1946,20 @@ async fn scheduled_organizer_coalesces_events_and_falls_back_when_disabled() {
         assert!(!stable().await);
         let row = organizer::get(&pool, rule).await.unwrap().unwrap();
         assert!(
-            organizer::begin_check(&pool, &row, 5)
+            organizer::begin_check(&pool, &row)
                 .await
                 .unwrap()
                 .is_none()
         );
         advance().await;
-        let check = organizer::begin_check(&pool, &row, 5)
+        let check = organizer::begin_check(&pool, &row)
             .await
             .unwrap()
             .unwrap();
-        assert!(check.event && check.previous.is_none());
+        assert!(check.previous.is_none());
         assert!(wake(source.generation, "10").await);
         assert!(
-            !organizer::finish_check(&pool, &row, 5, None, true)
+            !organizer::finish_check(&pool, &row, None)
                 .await
                 .unwrap()
         );
@@ -1989,7 +1995,7 @@ async fn scheduled_organizer_coalesces_events_and_falls_back_when_disabled() {
         tick().await;
         assert!(stable().await);
         assert_eq!(p.calls.load(SeqCst),0);
-        sqlx::query("UPDATE organizer_checks SET next_check=now()").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE organizer_checks SET event_due=now()").execute(&pool).await.unwrap();
         tick().await;
         assert_eq!(p.calls.load(SeqCst), 6);
         assert_eq!(
@@ -2006,7 +2012,7 @@ async fn scheduled_organizer_coalesces_events_and_falls_back_when_disabled() {
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(organizer::due_checks(&pool).await.unwrap(), vec![rule]);
+        assert!(organizer::due_checks(&pool).await.unwrap().is_empty());
         sqlx::query("UPDATE account_event_sources SET last_success_at=now()")
             .execute(&pool)
             .await
@@ -2015,13 +2021,23 @@ async fn scheduled_organizer_coalesces_events_and_falls_back_when_disabled() {
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(organizer::due_checks(&pool).await.unwrap(), vec![rule]);
+        assert!(organizer::due_checks(&pool).await.unwrap().is_empty());
         sqlx::query("UPDATE organizer_checks SET checked_at=now()")
             .execute(&pool)
             .await
             .unwrap();
+        assert!(!events::poll_context(&pool, account).await.unwrap().unwrap().inbox_pending);
+        assert!(wake(source.generation,"10").await);
         events::set_enabled(&pool, account, false).await.unwrap();
-        assert_eq!(organizer::due_checks(&pool).await.unwrap(), vec![rule]);
+        advance().await;
+        // Previously scheduled work survives a loss of events, but a crash
+        // during observation can only cause two fresh retries.
+        for _ in 0..3 {
+            assert_eq!(organizer::due_checks(&pool).await.unwrap(),vec![rule]);
+            assert!(organizer::begin_check(&pool,&row).await.unwrap().is_some());
+            sqlx::query("UPDATE organizer_checks SET next_check=now()").execute(&pool).await.unwrap();
+        }
+        assert!(organizer::due_checks(&pool).await.unwrap().is_empty());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

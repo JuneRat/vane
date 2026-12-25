@@ -16,7 +16,7 @@ const states = {
   waiting: "等待执行", running: "正在执行", needs_review: "需要核对",
   succeeded: "已完成", failed: "执行失败", cancelled: "已取消",
 };
-const sources = { manual: "手动", webhook: "Webhook", organizer: "整理交接", scheduled: "目录轮转", cron: "增量定时", event: "事件目录核对", event_batch: "事件批次" };
+const sources = { manual: "手动", webhook: "Webhook", organizer: "整理交接", scheduled: "目录核对", cron: "增量定时", event: "事件目录核对", event_batch: "事件批次" };
 const issues: Record<string, string> = {
   capacity: "后台执行名额已满，空闲后继续",
   busy: "任务被其他工作占用，释放后继续",
@@ -61,7 +61,7 @@ function RequestList({ taskId, call, seconds, revision }: Props) {
       <ul className="divide-y divide-line">
         {query.data?.items.map(request => <li key={request.request_id} className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 wrap-anywhere text-sm">{sources[request.source]} · {(request.source === "cron" || request.manual?.mode === "INCREMENTAL") ? "增量扫描" : request.scope === "selection" ? `${request.events?.members.length ?? 0} 条定点提示` : request.scope === "directory" ? "单层核对" : "递归扫描"} · {request.path || "/"}</span><Badge tone={tone(request)}>{label(request)}</Badge></div>
+            <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 wrap-anywhere text-sm">{request.source === "scheduled" && request.actions === "upsert" ? "输出补同步" : sources[request.source]} · {(request.source === "cron" || request.manual?.mode === "INCREMENTAL") ? "增量扫描" : request.scope === "selection" ? `${request.events?.members.length ?? 0} 条定点提示` : request.scope === "directory" ? "单层核对" : "递归扫描"} · {request.path || "/"}</span><Badge tone={tone(request)}>{label(request)}</Badge></div>
             {request.issue && <p className="text-xs text-muted">{issues[request.issue] || request.issue}</p>}
           </div>
           <Button variant="secondary" size="sm" onClick={() => navigate(`tasks/${taskId}/sync`, { request_id: request.request_id })}>查看请求</Button>
@@ -96,7 +96,7 @@ function RequestDetail({ endpoint, call, seconds, onChanged }: { endpoint: strin
       <div className="flex items-center justify-between gap-2"><Badge tone={tone(request)}>{label(request)}</Badge>
         {!terminal(request) && <Button variant="danger" disabled={blocked || request.cancel_requested} onClick={() => void act(() => call(endpoint + "/cancel", "POST"), "取消请求已受理")}>取消请求</Button>}
       </div>
-      <DataList items={[["目录", request.path || "/"], ["来源", sources[request.source]], ["处理策略", request.actions === "upsert" ? "新增和更新" : "完整扫描后核对"]]} />
+      <DataList items={[["目录", request.path || "/"], ["来源", request.source === "scheduled" && request.actions === "upsert" ? "输出补同步" : sources[request.source]], ["处理策略", request.actions === "upsert" ? "新增和更新" : "完整扫描后核对"]]} />
       {request.manual?.force && <p className="text-xs text-muted">允许任务停用时运行一次</p>}
       <details key={request.request_id} className="space-y-2">
         <summary className="cursor-pointer text-sm text-muted">技术详情</summary>

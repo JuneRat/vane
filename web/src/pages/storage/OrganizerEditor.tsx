@@ -71,7 +71,7 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
       config.ai_provider_version = undefined;
       config.ai_allow_external = false;
     }
-    if (!config.check_minutes || config.ai_fallback_enabled || !executableCleanup) config.auto_execute = false;
+    if (config.ai_fallback_enabled || !executableCleanup) config.auto_execute = false;
     return { ...d, config };
   });
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
@@ -93,7 +93,7 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
       finally { setBusy(false); }
     }}>
       <h3 className="text-sm font-semibold text-ink">1 · {manual ? "选择归档位置" : "选择来源和归档位置"}</h3>
-      {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。默认保留原目录和杂项，可在下方“视频筛选”中更改。不会定时执行。</p>}
+      {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。默认保留原目录和杂项，可在下方“视频筛选”中更改。仅手动执行。</p>}
       <FieldGrid>
         <Field><span>{manual ? "策略名称" : "规则名称"}</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
         <Field><span>网盘账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, config: { ...draft.config, append_folder: undefined }, name: named ? draft.name : "", account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
@@ -199,11 +199,9 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
       </details>
       {manual && <AddonEditor onEditing={setEditingAddon} config={draft.config} change={changeConfig}
         sources={rules.filter(r => r.manual && !r.retired_at && r.id !== rule?.id && r.account_id === draft.account_id)} />}
-      {!manual && <Switch label="定时检查收件箱" description="仅使用本地规则，不调用 AI。没有变化时沿用最近计划。" checked={!!draft.config.check_minutes} onChange={v => changeConfig({ check_minutes: v ? 30 : undefined })} />}
-      {draft.config.check_minutes !== undefined && <>
-        <Field><span>检查间隔（分钟）</span><Input type="number" required min={5} max={1440} value={draft.config.check_minutes || ""} onChange={e => changeConfig({ check_minutes: Number(e.target.value) })} /></Field>
+      {!manual && <>
         {(draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && !draft.config.ai_fallback_enabled
-          ? <Switch label="自动归档" description="生活事件更新后等 60 秒检查，再等至少 60 秒复查。无 Cookie 或事件异常时按设置间隔检查。开启全局写入后，两次计划一致且无待处理项才自动归档。隔离项留在原处。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
+          ? <Switch label="自动归档" description="仅在收到网盘事件后等待 60 秒检查，再等至少 60 秒复查。无事件授权时请手动整理。开启全局写入后，两次计划一致且无待处理项才自动归档。隔离项留在原处。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
           : <p className="text-xs text-muted">选择保留杂项或移到杂项回收目录，并关闭 AI 兜底后可启用自动归档。</p>}
       </>}
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />

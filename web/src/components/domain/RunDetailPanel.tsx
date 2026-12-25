@@ -421,7 +421,7 @@ export function RunStop({
       onClick={async () => {
         if (
           !(await confirmAction(
-            "停止本次同步？已完成的文件操作会保留，当前文件处理完成后停止；后续定时计划仍会运行。",
+            "停止本次同步？已完成的文件操作会保留，当前文件处理完成后停止。",
           ))
         )
           return;

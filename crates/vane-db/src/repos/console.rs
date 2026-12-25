@@ -44,7 +44,7 @@ pub async fn account_events(pool: &PgPool) -> Result<HashMap<Uuid, serde_json::V
             SUM(r.merged_reconciliations)::text AS merged_reconciliations
         FROM task_event_totals r JOIN sync_tasks t ON t.id=r.task_id GROUP BY t.account_id
     ) SELECT a.id,jsonb_build_object('configured',s.account_id IS NOT NULL,'enabled',COALESCE(s.enabled,false),
-        'coverage_gap',COALESCE(s.coverage_gap,false),'last_poll_at',s.last_poll_at,'last_success_at',s.last_success_at,
+        'coverage_gap',COALESCE(s.coverage_gap,false),'gap_start',s.gap_start,'gap_end',s.gap_end,'last_poll_at',s.last_poll_at,'last_success_at',s.last_success_at,
         'next_poll_at',s.next_poll_at,'issue_code',s.issue_code,'pending',COALESCE(q.pending,0)::text,'needs_review',COALESCE(q.needs_review,0)::text,
         'metrics',jsonb_build_object('pending',COALESCE(q.pending,0)::text,'needs_review',COALESCE(q.needs_review,0)::text,
         'oldest_pending_at',q.oldest_pending_at,'batches',COALESCE(r.batches,'0'),'directory_requests',COALESCE(r.directory_requests,'0'),
@@ -72,6 +72,8 @@ pub async fn task_summaries(
     active AS (SELECT DISTINCT ON(task_id) task_id,jsonb_build_object('id',id,'run_seq',run_seq,'mode',mode,'status',status,'cancel_requested',cancel_requested,'started_at',started_at) AS run
         FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN') AND ($1::uuid IS NULL OR task_id=$1) ORDER BY task_id,started_at DESC,id DESC)
     SELECT t.id,jsonb_build_object('has_records',(SELECT m.id FROM media_files m WHERE m.task_id=t.id ORDER BY m.id LIMIT 1) IS NOT NULL OR EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id) OR p.task_id IS NOT NULL,
+        'output_catchup',CASE WHEN t.needs_output_catchup THEN (SELECT jsonb_agg(path ORDER BY path) FROM jsonb_object_keys(t.catchup_dirs) AS paths(path)) END,
+        'output_review',t.needs_output_catchup AND t.catchup_dirs IS NULL,
         'multi_output',t.source_task_id IS NOT NULL OR EXISTS(SELECT 1 FROM sync_tasks output WHERE output.source_task_id=t.id),
         'active_run',a.run,'server_count',COALESCE(b.count,0)::text,'bound_servers',COALESCE(b.servers,'[]'::jsonb),
         'conflict_count',COALESCE(f.conflicts,0)::text,'pending_delete_count',COALESCE(p.count,0)::text,

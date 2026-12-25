@@ -1150,15 +1150,11 @@ test("new organizer rules summarize defaults and keep management separate", asyn
   const summary = editor.getByText("视频筛选 · 100 MiB · 保留杂项", { exact: true });
   const schedule = editor.getByRole("switch", { name: /定时检查收件箱/ });
   const automatic = editor.getByRole("switch", { name: /自动归档/ });
-  assert.equal(await schedule.isChecked(), false);
-  await schedule.check();
-  assert.equal(await editor.getByLabel("检查间隔（分钟）").inputValue(), "30");
+  assert.equal(await schedule.count(), 0);
   assert.equal(await automatic.isChecked(), false);
   await automatic.check();
-  await schedule.uncheck();
-  assert.equal(await automatic.count(), 0);
-  await schedule.check();
-  assert.equal(await automatic.isChecked(), false);
+  assert.equal(await automatic.isChecked(), true);
+  await automatic.uncheck();
   await summary.waitFor();
   assert.equal(await editor.getByLabel("最小主视频大小").isVisible(), false);
   await summary.click();

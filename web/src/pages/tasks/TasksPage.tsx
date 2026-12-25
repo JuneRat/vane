@@ -72,7 +72,7 @@ function TaskQuickActions({
           if (
             !task.enabled &&
             !(await confirmAction(
-              "任务已停用，仍要手动运行一次？定时调度保持停用。",
+              "任务已停用，仍要手动运行一次？自动更新保持停用。",
             ))
           )
             return;
@@ -378,6 +378,8 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                                 {runStatuses[t.summary.active_run.status]}
                               </Badge>
                             )}
+                            {t.summary?.output_review && <Badge tone="warn">输出范围未知，请手动核对</Badge>}
+                            {t.summary?.output_catchup?.length ? <span className="text-warn wrap-anywhere">待补同步 · {t.summary.output_catchup.map(path => path || "根目录本层").join("、")}</span> : null}
                             {!t.has_records && (
                               <Badge tone="accent">待首次扫描</Badge>
                             )}

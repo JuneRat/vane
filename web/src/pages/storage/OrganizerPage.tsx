@@ -114,7 +114,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         {rules.data && !rules.data.write_enabled && <span>当前仅预演，执行前需开启全局整理写入</span>}
       </div>
       {(error || rules.error || accounts.error) && <p role="alert" className="text-sm text-danger">{error || rules.error || accounts.error}</p>}
-    </> : <Card title="整理归档规则" description="手动策略从网盘管理选择来源。收件箱规则绑定固定目录，可开启定时检查。" actions={<>
+    </> : <Card title="整理归档规则" description="手动策略从网盘管理选择来源。收件箱规则绑定固定目录，可开启事件触发的自动归档。" actions={<>
       {available.length > 0 && !showRetired && <Button variant="secondary" disabled={!!busy} onClick={() => setEditor("manual")}>新增策略</Button>}<Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={async () => { if (await confirmDiscard()) { setPlan(null); setShowRetired(!showRetired); setAfter(null); } }}>{showRetired ? "日常规则" : "退役历史"}</Button>{available.length > 0 && !showRetired && <Button disabled={!!busy} onClick={() => setEditor("new")}>新增规则</Button>}</>}>
       {rules.data && !showRetired && <section aria-label="整理写入权限" className="mb-4 space-y-3 rounded-lg border border-line bg-subtle/25 p-4 text-sm">
         <div className="flex flex-wrap items-center gap-3">
@@ -148,7 +148,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       <div className="space-y-3">{rules.data?.rules.map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
         <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : !rule.manual && rule.config.cleanup_mode === "DELETE" ? "云端删除（仅预演）" : cleanupLabels[rule.config.cleanup_mode]}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.manual ? "手动选择" : rule.source_dir_path}</code> → <code>{rule.target_dir_path}</code></p>
-        {rule.config.check_minutes && <p className="mt-2 text-xs text-secondary">{rule.config.auto_execute ? `自动归档 · 生活事件优先，无事件源时每 ${rule.config.check_minutes} 分钟检查` : `每 ${rule.config.check_minutes} 分钟检查 · 仅预演`}{rule.config.auto_execute && !rules.data?.write_enabled && "（写入关闭）"}</p>}
+        {rule.config.auto_execute && <p className="mt-2 text-xs text-secondary">自动归档 · 仅由网盘事件触发{!rules.data?.write_enabled && "（写入关闭）"}</p>}
         {rule.latest_run && <p className="mt-2 text-xs text-muted">最近预演就绪 {rule.latest_run.stats.ready} / {rule.latest_run.stats.items} 项</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           {available.some(a => a.id === rule.account_id) && <>

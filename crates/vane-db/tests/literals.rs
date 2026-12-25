@@ -17,6 +17,10 @@ const MIGRATION: &str = include_str!("../migrations/2026122302_current.sql");
 const MIGRATIONS: &[(&str, &str)] = &[
     ("current", MIGRATION),
     (
+        "event_sync",
+        include_str!("../migrations/2026122501_event_sync.sql"),
+    ),
+    (
         "manual_organizer",
         include_str!("../migrations/2026122303_manual_organizer.sql"),
     ),

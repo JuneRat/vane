@@ -541,14 +541,14 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
         };
         let rule = row.rule()?;
         let config = &rule.params().config;
-        let Some(minutes) = config.check_minutes.filter(|_| rule.runnable()) else {
+        if !rule.runnable() || !config.auto_execute {
             return Ok(None);
         };
-        let Some(check) = repo::begin_check(&app.pool, &row, minutes).await? else {
+        let Some(check) = repo::begin_check(&app.pool, &row).await? else {
             return Ok(None);
         };
         if repo::unresolved(&app.pool, id).await? {
-            repo::finish_check(&app.pool, &row, minutes, None, false).await?;
+            repo::finish_check(&app.pool, &row, None).await?;
             return Ok(None);
         }
         let enabled = write_enabled(app).await?;
@@ -573,7 +573,7 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
         {
             repo::save_plan(&app.pool, id, &plan).await?;
         }
-        repo::finish_check(&app.pool, &row, minutes, next_hash, check.event).await?;
+        repo::finish_check(&app.pool, &row, next_hash).await?;
         Ok(None)
     })
     .await?;

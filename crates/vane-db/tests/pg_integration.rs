@@ -2393,6 +2393,29 @@ async fn event_review_upgrade_from_2401_requires_intact_history() {
 
 #[tokio::test]
 #[ignore]
+async fn event_sync_upgrade_from_2402_requires_intact_history() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        let baseline = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Borrowed(&vane_db::MIGRATOR.migrations[..5]),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        baseline.run(&pool).await.unwrap();
+        migrate(&pool).await.unwrap();
+        vane_db::verify_schema(&pool).await.unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=2026122501")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(migrate(&pool).await, Err(DbError::NotDedicated)));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn current_baseline_and_schema_rejection_preserve_current_rows() {
     if database_url().is_none() {
         return;
