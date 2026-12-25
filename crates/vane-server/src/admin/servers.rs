@@ -156,6 +156,16 @@ pub(super) struct Library {
     pub(super) id: String,
     #[serde(rename(deserialize = "Name"))]
     pub(super) name: String,
+    #[serde(skip_deserializing)]
+    locations: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Folder {
+    #[serde(rename = "ItemId")]
+    id: Option<String>,
+    #[serde(rename = "Locations")]
+    locations: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -164,7 +174,7 @@ pub(super) struct LibraryList {
     pub(super) items: Vec<Library>,
 }
 
-pub(super) async fn fetch_libraries(state: &AdminState, id: Uuid) -> ApiResult<Vec<Library>> {
+async fn fetch_libraries(state: &AdminState, id: Uuid, paths: bool) -> ApiResult<Vec<Library>> {
     let row = media_servers::get(&state.app.pool, MediaServerId::from_uuid(id))
         .await?
         .ok_or_else(|| ApiError::not_found("media server"))?;
@@ -174,6 +184,7 @@ pub(super) async fn fetch_libraries(state: &AdminState, id: Uuid) -> ApiResult<V
         server.server_kind(),
         server.upstream_url(),
         server.api_key(),
+        paths,
     )
     .await
 }
@@ -195,9 +206,15 @@ pub(super) async fn probe(
     if input.api_key.trim().is_empty() {
         return Err(ApiError::bad_request("请填写服务器 API Key"));
     }
-    read_libraries(&state.http, kind, &url, &SecretString::new(input.api_key))
-        .await
-        .map(Json)
+    read_libraries(
+        &state.http,
+        kind,
+        &url,
+        &SecretString::new(input.api_key),
+        false,
+    )
+    .await
+    .map(Json)
 }
 
 async fn read_libraries(
@@ -205,14 +222,45 @@ async fn read_libraries(
     kind: ServerKind,
     upstream: &UpstreamUrl,
     key: &SecretString,
+    paths: bool,
 ) -> ApiResult<Vec<Library>> {
+    let mut data: LibraryList = library_request(http, kind, upstream, key, "MediaFolders").await?;
+    if paths && !data.items.is_empty() {
+        // VirtualFolders may require additional permissions. Only join by exact ID.
+        if let Ok(folders) =
+            library_request::<Vec<Folder>>(http, kind, upstream, key, "VirtualFolders").await
+        {
+            let mut roots = std::collections::HashMap::new();
+            for folder in folders {
+                if let Some(id) = folder.id {
+                    roots
+                        .entry(id)
+                        .and_modify(|v| *v = None)
+                        .or_insert(folder.locations);
+                }
+            }
+            for item in &mut data.items {
+                item.locations = roots.remove(&item.id).flatten().unwrap_or_default();
+            }
+        }
+    }
+    Ok(data.items)
+}
+
+async fn library_request<T: serde::de::DeserializeOwned>(
+    http: &reqwest::Client,
+    kind: ServerKind,
+    upstream: &UpstreamUrl,
+    key: &SecretString,
+    endpoint: &str,
+) -> ApiResult<T> {
     let prefix = if kind == ServerKind::Emby {
         "/emby"
     } else {
         ""
     };
     let url = format!(
-        "{}{prefix}/Library/MediaFolders",
+        "{}{prefix}/Library/{endpoint}",
         upstream.as_str().trim_end_matches('/')
     );
     let failure = || {
@@ -259,22 +307,21 @@ async fn read_libraries(
         }
         body.extend_from_slice(&chunk);
     }
-    let data: LibraryList = serde_json::from_slice(&body).map_err(|_| failure())?;
-    Ok(data.items)
+    serde_json::from_slice(&body).map_err(|_| failure())
 }
 
 pub(super) async fn libraries(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<Library>>> {
-    Ok(Json(fetch_libraries(&state, id).await?))
+    Ok(Json(fetch_libraries(&state, id, true).await?))
 }
 
 pub(super) async fn test_server(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let libraries = fetch_libraries(&state, id).await?;
+    let libraries = fetch_libraries(&state, id, false).await?;
     Ok(Json(
         serde_json::json!({"connected":true,"libraries":libraries.len()}),
     ))
@@ -408,6 +455,7 @@ mod probe_tests {
                     kind,
                     &UpstreamUrl::new(&mock.uri()).unwrap(),
                     &SecretString::new("fixture-key"),
+                    true,
                 )
                 .await;
                 if status == 200 {
@@ -426,6 +474,7 @@ mod probe_tests {
             ServerKind::Jellyfin,
             &UpstreamUrl::new(&mock.uri()).unwrap(),
             &SecretString::new(bad_key),
+            true,
         )
         .await
         .err()

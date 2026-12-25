@@ -50,7 +50,7 @@ export function CombinedAuthFlow({
   account?: Account;
   call: Call;
   act: Action;
-  onCreated?: () => void;
+  onCreated?: (createdId?: string) => void;
   name: string;
   onNameChange: (name: string) => void;
   onActiveChange: (active: boolean) => void;
@@ -145,7 +145,7 @@ export function CombinedAuthFlow({
         setError("");
         if (next.state === "authorized") {
           void callbacks.current.act(async () => {
-            callbacks.current.onCreated?.();
+            callbacks.current.onCreated?.(next.account_id ?? undefined);
           }, "基础功能与事件授权已完成");
           return;
         }
@@ -202,7 +202,18 @@ export function CombinedAuthFlow({
     }
   }
 
+  const started = useRef<string | undefined>(undefined);
+  const autoStart = useRef(start);
+  autoStart.current = start;
+  const appId = settings.data?.app_id;
+  useEffect(() => {
+    if (account || !appId || !name?.trim() || busy || started.current === appId) return;
+    const timer = setTimeout(() => void autoStart.current(), 500);
+    return () => clearTimeout(timer);
+  }, [appId, account, name, busy]);
+
   async function start() {
+    started.current = appId ?? undefined;
     if (running.current) return;
     running.current = true;
     const seq = ++generation.current;
@@ -289,7 +300,7 @@ export function CombinedAuthFlow({
             required
             value={name}
             maxLength={255}
-            disabled={busy || saving}
+            disabled={active}
             placeholder="例如：主 115 网盘"
             onChange={(e) => onNameChange(e.target.value)}
           />
@@ -365,9 +376,9 @@ export function CombinedAuthFlow({
         </div>
       )}
 
-      {!busy && !invalidAppId && (session?.state === "partial" || session?.state === "failed" || (!session && error)) && (
+      {!busy && !invalidAppId && (session?.state === "pending" || session?.state === "partial" || session?.state === "failed" || (!session && error)) && (
         <Button type="button" variant="secondary" onClick={() => {
-          if (session?.state === "partial") void cancel(true);
+          if (session?.state === "partial" || session?.state === "pending") void cancel(true);
           else onBasic();
         }}>改为仅授权基础功能</Button>
       )}

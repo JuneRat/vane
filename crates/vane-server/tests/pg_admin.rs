@@ -2162,6 +2162,12 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             .expect(2)
             .mount(&up)
             .await;
+        Mock::given(path(format!("{prefix}/Library/VirtualFolders")))
+            .and(wiremock::matchers::header(auth_name,auth_value.as_str()))
+            .respond_with(if empty {ResponseTemplate::new(403)} else {ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"ItemId":"other","Name":"Cinema","Locations":["/wrong"]},
+                {"ItemId":"1234567890123456789","Locations":["/media"]}
+            ]))}).expect(1).mount(&up).await;
         let (status,server)=admin_call(app.clone(),"POST","/api/v1/media-servers",Some(TOKEN),Some(serde_json::json!({"name":format!("{kind}-{empty}-{}",fx.tag),"server_kind":kind,"upstream_url":up.uri(),"api_key":"library-key","route_host":format!("{kind}-{empty}-{}.example",fx.tag)}))).await;
         assert_eq!(status, 201, "{server}");
         let sid = server["id"].as_str().unwrap();
@@ -2187,33 +2193,11 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             .0,
             200
         );
-        if kind == "JELLYFIN" {
-            Mock::given(method("GET"))
-                .and(path("/Items"))
-                .and(wiremock::matchers::header(auth_name, auth_value.as_str()))
-                .and(wiremock::matchers::query_param(
-                    "ParentId",
-                    "1234567890123456789",
-                ))
-                .and(wiremock::matchers::query_param("MediaTypes", "Video"))
-                .and(wiremock::matchers::query_param("Limit", "1"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(if empty {
-                    serde_json::json!({"TotalRecordCount":0,"Items":[]})
-                } else {
-                    serde_json::json!({"TotalRecordCount":1,"Items":[{"Id":"video"}]})
-                }))
-                .expect(1)
-                .mount(&up)
-                .await;
-        }
+        assert_eq!(libs[0]["locations"],if empty {serde_json::json!([])} else {serde_json::json!(["/media"])});
         let mut refresh = Mock::given(method("POST"))
-            .and(path(if empty {
-                "/Library/Refresh".into()
-            } else {
-                format!("{prefix}/Items/1234567890123456789/Refresh")
-            }))
+            .and(path(format!("{prefix}/Items/1234567890123456789/Refresh")))
             .and(wiremock::matchers::header(auth_name, auth_value.as_str()));
-        if kind == "JELLYFIN" && !empty {
+        if kind == "JELLYFIN" {
             for (key, val) in [
                 ("metadataRefreshMode", "Default"),
                 ("imageRefreshMode", "Default"),

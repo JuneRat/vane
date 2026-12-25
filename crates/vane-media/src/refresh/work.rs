@@ -1,10 +1,7 @@
 //! Durable refresh use case. Only the store commits dispatch and retry facts;
 //! an accepted POST is never replayed because its prewarm receipt failed.
 use super::{BoundLibrary, MediaRegistry, RegistryError};
-use crate::{
-    ServerKind,
-    control::{ControlError, MediaControl, VideoQuery},
-};
+use crate::control::{ControlError, MediaControl};
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -24,6 +21,8 @@ impl RefreshId {
     }
 }
 
+#[cfg(test)]
+use crate::{ServerKind, control::VideoQuery};
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -351,21 +350,8 @@ impl<'a> DurableRefresh<'a> {
             Ok(permit) => permit,
             Err(_) => return self.store.defer(&work).await,
         };
-        if !self.registry.current(work.task(), binding).await? {
-            return Ok(());
-        }
-        let mut library = binding.library();
-        if server.server_kind() == ServerKind::Jellyfin && library.is_some() {
-            let query = VideoQuery::new(library, 0, 1).map_err(|_| RegistryError)?;
-            if self
-                .control
-                .videos(&permit, server, &query)
-                .await
-                .is_ok_and(|page| page.is_known_empty())
-            {
-                library = None;
-            }
-        }
+        // An empty library never authorizes a server-wide scan.
+        let library = binding.library();
         if !self.registry.current(work.task(), binding).await? || !self.store.start(&work).await? {
             return Ok(());
         }

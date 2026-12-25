@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useConsole, usePageAction } from "../lib/console";
 import { alerts } from "../lib/labels";
-import { href } from "../lib/router";
+import { href, parseRoute } from "../lib/router";
 import { Runs } from "../components/domain/RunDetailPanel";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { Card } from "../components/ui/Card";
@@ -134,12 +134,12 @@ export function OverviewPage() {
         accounts.error ? <p role="alert">无法读取网盘账号，请刷新重试。{accounts.error}</p>
         : !accounts.data ? <p role="status">正在读取网盘账号…</p>
         : <div className="rounded-xl border border-line bg-surface">
-          {!accounts.data.length ? <EmptyState icon={CloudDownload} title="连接你的 115 网盘"
+          {!accounts.data.length ? <EmptyState icon={CloudDownload} title="连接你的网盘"
             description="连接后即可同步影片、管理网盘文件和使用云下载。"
             action={<ButtonLink variant="primary" href={href("storage/sources", {add:"overview"})}>添加网盘账号</ButtonLink>} />
           : accounts.data.some(a => a.status === "ACTIVE" && supportsSync(a)) ? <EmptyState icon={FolderSync} title="创建第一个同步目录"
             description="选择网盘目录，生成 Emby 和 Jellyfin 可读取的 STRM 文件。"
-            action={<ButtonLink variant="primary" href={href("tasks/new")}>新建同步目录</ButtonLink>} />
+            action={<ButtonLink variant="primary" href={href("tasks/new", {account_id:parseRoute().query.get("account_id") || ""})}>新建同步目录</ButtonLink>} />
           : <EmptyState title="暂无可用的网盘账号" description="请选择支持同步的驱动，并确认账号已启用且授权有效。"
             action={<ButtonLink variant="primary" href={href("storage/sources")}>管理网盘账号</ButtonLink>} />}
         </div>

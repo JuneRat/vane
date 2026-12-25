@@ -195,7 +195,7 @@ export type MediaRefreshStatus = {
   newer_pending: boolean;
 };
 export type MediaRefreshPage = { items: MediaRefreshStatus[]; next: string | null };
-export type Library = { id: string; name: string };
+export type Library = { id: string; name: string; locations?: string[] };
 export type Data = {
   accounts: Account[];
   servers: Server[];

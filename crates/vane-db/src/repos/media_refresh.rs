@@ -26,6 +26,27 @@ pub async fn enqueue_on(conn: &mut PgConnection, task: TaskId, generation: Uuid)
     Ok(())
 }
 
+/// Explicit refresh only for the confirmed, current single-library binding.
+/// Coalesce with pending work and never replay an in-flight or unknown POST.
+pub async fn enqueue_bound(
+    pool: &PgPool,
+    task: TaskId,
+    server: vane_core::ids::MediaServerId,
+    library: &str,
+) -> Result<bool> {
+    let changed=sqlx::query("INSERT INTO media_refresh_intents AS q (task_id,media_server_id,generation,due_at)
+        SELECT b.task_id,b.media_server_id,$4,NOW()
+        FROM task_media_servers b JOIN sync_tasks t ON t.id=b.task_id JOIN media_servers s ON s.id=b.media_server_id
+        WHERE b.task_id=$1 AND b.media_server_id=$2 AND b.library_id=$3 AND t.enabled AND s.enabled
+        FOR SHARE OF b,t,s
+        ON CONFLICT (task_id,media_server_id) DO UPDATE SET generation=EXCLUDED.generation,
+            first_pending_at=NOW(),due_at=NOW(),retry_at=NULL
+        WHERE q.generation=q.settled_generation AND q.sending_generation IS NULL
+            AND q.last_result IS DISTINCT FROM 'unknown'")
+        .bind(task.as_uuid()).bind(server.as_uuid()).bind(library).bind(Uuid::now_v7()).execute(pool).await?;
+    Ok(changed.rows_affected() == 1)
+}
+
 /// Automatic prewarm queues durable refresh intents. Only waiting targets
 /// newer than the last accepted/unknown dispatch need a new refresh; a failed
 /// receipt cannot cause the already sent POST to be replayed.

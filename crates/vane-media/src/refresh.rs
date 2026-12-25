@@ -2,8 +2,8 @@
 pub mod status;
 pub mod work;
 use crate::{
-    MediaServer, ServerKind,
-    control::{ControlError, MediaControl, VideoQuery, valid_library_id},
+    MediaServer,
+    control::{ControlError, MediaControl, valid_library_id},
 };
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -124,30 +124,8 @@ impl LibraryRefresh {
                         continue;
                     }
                 }
-                let mut library = binding.library();
-                if server.server_kind() == ServerKind::Jellyfin && library.is_some() {
-                    let query = VideoQuery::new(library, 0, 1).map_err(|_| RegistryError)?;
-                    if self
-                        .control
-                        .videos(&permit, server, &query)
-                        .await
-                        .is_ok_and(|page| page.is_known_empty())
-                    {
-                        library = None;
-                    }
-                    // Discovery can outlive a disable, unbind or credential change.
-                    match self.registry.current(task, &binding).await {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            report.skipped += 1;
-                            continue;
-                        }
-                        Err(_) => {
-                            report.failed += 1;
-                            continue;
-                        }
-                    }
-                }
+                // An empty library never authorizes a server-wide scan.
+                let library = binding.library();
                 let result = self.control.refresh(&permit, server, library).await;
                 drop(permit);
                 vane_core::metrics::refresh(
@@ -181,6 +159,8 @@ impl LibraryRefresh {
     }
 }
 
+#[cfg(test)]
+use crate::{ServerKind, control::VideoQuery};
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

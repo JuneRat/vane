@@ -261,3 +261,28 @@ async fn refresh_status_pages_inactive_bindings_and_never_replays_terminal_resul
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn refresh_confirmed_binding_only_without_prewarm() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, up, first) = setup(&pool, ServerKind::Jellyfin).await;
+        let endpoint = format!("/api/v1/sync-tasks/{}/media-refresh", task.as_uuid());
+        for (id, status) in [("", 400), ("stale", 409), ("42", 202), ("42", 409)] {
+            let body = serde_json::json!({"media_server_id":first.as_uuid(),"library_id":id});
+            let (code, response) =
+                admin_call(fx.app.clone(), "POST", &endpoint, Some(TOKEN), Some(body)).await;
+            assert_eq!(code, status, "{response}");
+            if status == 202 {
+                assert_eq!(response["queued"], true);
+            }
+        }
+        assert_eq!(item(&view(&fx.app, task).await, first)["state"], "pending");
+        media_servers::set_task_bindings(&pool, task, &[(first, Some("43"))])
+            .await
+            .unwrap();
+        assert_eq!(item(&view(&fx.app, task).await, first)["state"], "idle");
+        assert!(up.received_requests().await.unwrap().is_empty());
+    })
+    .await;
+}

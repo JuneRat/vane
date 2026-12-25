@@ -58,8 +58,8 @@ function taskDraft(task: Task | undefined, accounts: Account[]): TaskDraft {
       accounts.find(a => a.status === "ACTIVE")?.id ??
       accounts[0]?.id ??
       "",
-    remote_root_id: task?.remote_root_id ?? "0",
-    remote_root_path: task?.remote_root_path ?? "/",
+    remote_root_id: task?.remote_root_id ?? "",
+    remote_root_path: task?.remote_root_path ?? "",
     local_root: task?.local_root ?? "",
     enabled: task?.enabled ?? true,
     incremental_cron_expr: null,
@@ -108,6 +108,7 @@ function TaskCreateForm({
   const draft = useDraftForm(taskDraft(undefined, accounts));
   const v = draft.value;
   const named = useRef(false);
+  const [outputEdited, setOutputEdited] = useState(false);
   const media = useDraftForm({
     bindings: [] as Binding[],
     checkOutput: true,
@@ -121,12 +122,14 @@ function TaskCreateForm({
   const [savedNas, setSavedNas] = useState<Nas>();
   const current = savedNas ?? nas.data;
   const firstAddress = current && !current.host && !current.ip && !current.managed_videos;
+  const [confirmedBase, setConfirmedBase] = useState("");
   const address = useDraftForm({
     ip: suggestedNasHost(),
-    port: String(current?.resolver_port ?? 10032),
+    port: String(suggestedNasHost() && window.location.protocol === "http:" && window.location.port || current?.resolver_port || 10032),
   });
   const valid =
-    !!current && !nas.error &&
+    !!current && !nas.error && (!firstAddress || !!address.value.ip.trim() || (!!current.base && confirmedBase === current.base)) &&
+    bindings.every(b => !!b.library_id) &&
     v.name.trim().length > 0 &&
     v.account_id.length > 0 &&
     v.remote_root_id.trim().length > 0 &&
@@ -135,7 +138,8 @@ function TaskCreateForm({
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!valid) return;
+    if (!valid || busy) return;
+    if (v.remote_root_id === "0" && !await confirmAction("确认将整个网盘作为同步目录？首次扫描仍需手动发起。")) return;
     void act(async () => {
       const {
         account_id,
@@ -151,6 +155,14 @@ function TaskCreateForm({
         });
         setSavedNas(saved);
         address.reset(address.value);
+      }
+      if (!outputEdited && local_root) {
+        // The suggested root is always one new child of the dedicated mount.
+        // A collision requires explicit selection, never silently adopt a directory.
+        await call("/api/v1/output-directories", "POST", {
+          parent: "", name: local_root.slice("/media/".length),
+        });
+        setOutputEdited(true);
       }
       const saved = await call<Task>(`${base}/sync-tasks`, "POST", {
         ...settings,
@@ -223,8 +235,10 @@ function TaskCreateForm({
               call={call}
               onChange={(fields) => {
                 const leaf = fields.remote_root_path.split("/").filter(Boolean).at(-1) || "";
+                const safeLeaf = leaf && !/^(\.|\.\.)$|[\\\x00-\x1f]/.test(leaf) && leaf.trim() === leaf;
                 draft.set({
                   ...v, ...fields,
+                  local_root: outputEdited ? v.local_root : safeLeaf ? "/media/" + leaf : "",
                   name: named.current ? v.name : leaf.length <= 128 ? leaf : "",
                 });
               }}
@@ -249,13 +263,14 @@ function TaskCreateForm({
                 className="font-mono"
                 placeholder="例如：/media/Movies"
                 value={v.local_root}
-                onChange={(e) =>
-                  draft.set({ ...v, local_root: e.target.value })
-                }
+                onChange={(e) => { setOutputEdited(!!e.target.value); draft.set({ ...v, local_root: e.target.value }); }}
               />
             </Field>
           </FieldGrid>
-          <OutputPicker call={call} onSelect={local_root => draft.set({...v,local_root})}/>
+          {!outputEdited && v.local_root && <p className="text-xs text-muted wrap-anywhere">
+            保存时新建 {v.local_root}。已有同名目录请通过「浏览本地目录」选择，或填写其他已有目录。
+          </p>}
+          <OutputPicker call={call} onSelect={local_root => { setOutputEdited(true); draft.set({...v,local_root}); }}/>
           <Switch label="创建后自检输出目录" checked={media.value.checkOutput}
             description="在已保存的目录内创建临时样本，验证写入、替换和清理。不会启动扫描。"
             onChange={checkOutput => media.set({...media.value, checkOutput})} />
@@ -271,14 +286,20 @@ function TaskCreateForm({
           <FieldGrid>
             <Field><span>NAS IP 或内网主机名</span>
               <Input value={address.value.ip} placeholder="192.168.1.10 或 vane"
-                onChange={e => address.set({...address.value, ip:e.target.value})} />
+                onChange={e => { setConfirmedBase(""); address.set({...address.value, ip:e.target.value}); }} />
             </Field>
             <Field><span>STRM 解析端口</span>
               <Input required disabled={!address.value.ip.trim()} type="number" min={1} max={65535} value={address.value.port}
                 onChange={e => address.set({...address.value, port:e.target.value})} />
             </Field>
           </FieldGrid>
-          <p className="text-xs text-muted wrap-anywhere">主机名留空则沿用当前地址 {current.base}。默认仅允许本机回环。跨容器或设备取源时，请在「系统设置 → NAS 地址」添加媒体服务器的直连 IP。</p>
+          {!address.value.ip.trim() && current.base && <Switch
+            label={"确认沿用当前取源地址 " + current.base}
+            checked={confirmedBase === current.base}
+            onChange={checked => setConfirmedBase(checked ? current.base : "")}
+            description="只在取源端可访问这个地址时选择。跨容器不能使用回环地址。"
+          />}
+          <p className="text-xs text-muted wrap-anywhere">请确认实际映射端口，反向代理下请手动核对。示例 {address.value.ip.trim() ? "http://" + address.value.ip.trim() + ":" + address.value.port : current.base}/p/… 。创建即确认取源地址。默认仅允许本机回环。跨容器或设备取源时，请在「系统设置 → NAS 地址」添加媒体服务器的直连 IP。</p>
         </Card> : <p className="text-xs text-muted wrap-anywhere">STRM 解析地址 {current.base} · <a href="#/settings/nas">管理地址与取源权限</a></p>}
         <Card title="输出内容" description="只下载网盘已有的附属文件，不刮削或改写原文件。可在自定义过滤中逐项调整。">
           <MetadataPreset value={v.sync_options} onChange={options => draft.set({
@@ -287,7 +308,7 @@ function TaskCreateForm({
         </Card>
 
         {servers.length > 0 && (
-          <Card title="媒体库绑定" description="绑定用于自动刷库和预热，可跳过。选中后自动读取列表。默认刷新全部媒体库，也可只刷新指定媒体库。">
+          <Card title="媒体库绑定" description="绑定用于自动刷库和预热，可跳过。选中后自动读取列表。确认目标库后才会自动刷新。">
             <BindingFields localRoot={v.local_root} servers={servers} bindings={bindings} call={call}
               onChange={(bindings) => media.set({ ...media.value, bindings })} />
           </Card>

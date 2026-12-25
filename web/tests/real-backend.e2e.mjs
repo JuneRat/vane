@@ -180,6 +180,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
 
     await page.getByRole("link", { name: "新建同步目录" }).click();
     await page.getByLabel("同步目录名称", { exact: true }).fill("浏览器贯通电影");
+    await page.getByRole("switch",{name:/确认沿用当前取源地址/}).click();
     await page.getByLabel("账号", { exact: true }).selectOption(fixture.account_id);
     await page.getByRole("button", { name: "浏览目录", exact: true }).click();
     await page.getByRole("button", { name: "Movies", exact: true }).click();

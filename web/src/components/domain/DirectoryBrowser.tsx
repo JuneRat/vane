@@ -239,8 +239,8 @@ export function DirectoryPicker({
             onChange={(e) => {
               change({
                 account_id: e.target.value,
-                remote_root_id: "0",
-                remote_root_path: "/",
+                remote_root_id: "",
+                remote_root_path: "",
               });
               setOpen(false);
             }}
@@ -256,7 +256,7 @@ export function DirectoryPicker({
         <Field>
           <span>远端根路径</span>
           <div className="flex w-full items-center gap-2">
-            <Input aria-label="远端根路径" readOnly value={value.remote_root_path} />
+            <Input aria-label="远端根路径" placeholder="请选择网盘目录" readOnly value={value.remote_root_path} />
             <Button
               variant="secondary"
               type="button"

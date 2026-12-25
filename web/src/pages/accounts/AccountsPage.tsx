@@ -51,7 +51,7 @@ export function AccountsPage() {
     : add === "downloads" || add === "organizer" ? `storage/${add}` : null;
   const [modal, setModal] = useState(false);
   const [includeEvents, setIncludeEvents] = useState(true),
-    [authName, setAuthName] = useState(""),
+    [authName, setAuthName] = useState<string>(),
     [authActive, setAuthActive] = useState(false),
     [authSaving, setAuthSaving] = useState(false);
 
@@ -62,16 +62,20 @@ export function AccountsPage() {
   const activeDriver = driverOf(accountId ? account : catalog.data?.find(d => d.driver_kind === open115.id));
   const canLogin = activeDriver.capabilities.deviceLogin;
 
+  let number = 1;
+  const names = new Set(list.map(a => a.name));
+  while (names.has(activeDriver.shortName + " " + number)) number++;
+  const suggested = query.data ? activeDriver.shortName + " " + number : "";
   const canCombine = activeDriver.capabilities.combinedLogin && activeDriver.capabilities.events;
   const combined = canCombine && includeEvents;
   function openAuthorization() {
     setIncludeEvents(!account || !!account.events?.enabled);
-    setAuthName(account?.name ?? "");
+    setAuthName(account?.name);
     setModal(true);
   }
   function resetAuthorization() {
     setIncludeEvents(true);
-    setAuthName("");
+    setAuthName(undefined);
     setAuthActive(false);
   }
 
@@ -88,11 +92,14 @@ export function AccountsPage() {
     }
   };
 
-  const completeAuthorization = () => {
+  const completeAuthorization = (createdId?: string) => {
     setAuthSaving(false);
     setModal(false);
     resetAuthorization();
-    if (destination) navigate(destination);
+    if (createdId && !account && (destination === "tasks/new" || destination === "overview")) {
+      navigate(destination, {account_id: createdId});
+    } else if (createdId && !account && !destination) navigate("storage/sources/" + createdId);
+    else if (destination) navigate(destination);
     else void query.reload();
   };
 
@@ -414,7 +421,7 @@ export function AccountsPage() {
             )}
             {combined ? (
               <CombinedAuthFlow
-                name={authName}
+                name={authName ?? suggested}
                 onNameChange={setAuthName}
                 onActiveChange={setAuthActive}
                 onBasic={() => setIncludeEvents(false)}
@@ -427,7 +434,7 @@ export function AccountsPage() {
               />
             ) : (
               <QrAuthFlow
-                name={authName}
+                name={authName ?? suggested}
                 onNameChange={setAuthName}
                 onActiveChange={setAuthActive}
                 account={account}

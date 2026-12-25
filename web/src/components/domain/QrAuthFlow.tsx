@@ -38,7 +38,7 @@ export function QrAuthFlow({
   account?: Account;
   call: Call;
   act: Action;
-  onCreated?: () => void;
+  onCreated?: (createdId?: string) => void;
   name?: string;
   onNameChange?: (name: string) => void;
   onActiveChange?: (active: boolean) => void;
@@ -115,7 +115,7 @@ export function QrAuthFlow({
                 `${base}/accounts/${account?.id}/events/qr/${id}`,
                 "POST",
               )
-            : await call<{ state: string; error?: string }>(
+            : await call<{ state: string; error?: string; account_id?: string }>(
                 `${base}/accounts/115/poll`,
                 "POST",
                 { session_id: id },
@@ -139,7 +139,7 @@ export function QrAuthFlow({
         if (["authorized", "exchanged"].includes(state)) {
           void complete.current.act(
             async () => {
-              complete.current.onCreated?.();
+              complete.current.onCreated?.("state" in data ? data.account_id : undefined);
             },
             kind === "events" ? "事件授权已完成" : "115 授权成功",
           );
@@ -173,7 +173,18 @@ export function QrAuthFlow({
     };
   }, [id, deadline, call, kind, account?.id]);
 
+  const started = useRef<string | undefined>(undefined);
+  const autoStart = useRef(start);
+  autoStart.current = start;
+  const appId = settings.data?.app_id;
+  useEffect(() => {
+    if (account || !appId || !name?.trim() || busy || started.current === appId) return;
+    const timer = setTimeout(() => void autoStart.current(), 500);
+    return () => clearTimeout(timer);
+  }, [appId, account, name, busy]);
+
   async function start() {
+    started.current = appId ?? undefined;
     const seq = ++generation.current;
     setError("");
     setBusy(true);
@@ -257,6 +268,7 @@ export function QrAuthFlow({
             <Input
               required
               maxLength={255}
+              disabled={activeSession || session?.state === "confirmed"}
               value={name}
               placeholder="例如：主 115 网盘"
               onChange={(e) => onNameChange?.(e.target.value)}
@@ -277,6 +289,15 @@ export function QrAuthFlow({
         </Button>
       </form>
 
+      {kind === "openapi" && session?.state === "pending" && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={async () => {
+        setBusy(true);
+        try {
+          await cancelPending.current?.();
+          cancelPending.current = null;
+          setSession(null);
+        } catch (e) { setError(formatError(e)); }
+        finally { setBusy(false); }
+      }}>取消本次授权</Button>}
       {session?.qr && (
         <div className="flex flex-col items-center rounded-xl border border-line bg-subtle/40 p-5">
           <div className="rounded-xl bg-white p-2.5 shadow-sm">

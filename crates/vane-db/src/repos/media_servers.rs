@@ -142,12 +142,20 @@ pub async fn set_task_bindings(
         return Err(DbError::invariant("duplicate media server binding"));
     }
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT id FROM sync_tasks WHERE id=$1 FOR UPDATE")
+        .bind(task_id.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM task_media_servers WHERE task_id = $1 AND NOT(media_server_id=ANY($2::uuid[]))")
         .bind(task_id.as_uuid())
         .bind(selected)
         .execute(&mut *tx)
         .await?;
     for (server_id, library_id) in bindings {
+        // Replacing a library revokes the old target and its queued receipts.
+        // Never redirect previously confirmed work to the new library.
+        sqlx::query("DELETE FROM task_media_servers WHERE task_id=$1 AND media_server_id=$2 AND library_id IS DISTINCT FROM $3")
+            .bind(task_id.as_uuid()).bind(server_id.as_uuid()).bind(*library_id).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO task_media_servers (task_id, media_server_id, library_id) VALUES ($1, $2, $3)
             ON CONFLICT (task_id,media_server_id) DO UPDATE SET library_id=EXCLUDED.library_id")
             .bind(task_id.as_uuid())

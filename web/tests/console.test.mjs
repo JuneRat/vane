@@ -294,7 +294,7 @@ async function consolePage(
     "/api/v1/settings/115": { app_id: "100197369", source: "database" },
     "/api/v1/settings/policies": policySettings(),
     "/api/v1/media-servers": [server("srv-1", "nas-emby")],
-    "/api/v1/media-servers/srv-1/libraries": [],
+    "/api/v1/media-servers/srv-1/libraries": [{id:"cinema",name:"电影库",locations:["/media"]}],
     "/api/v1/sync-tasks": tasks,
     "/api/v1/sync-runs": runs,
     "/api/v1/pending-deletes": pending,
@@ -468,7 +468,7 @@ async function consolePage(
   if (autoLogin) {
     await page.getByLabel("管理员令牌", { exact: true }).fill("test");
     await page.getByRole("button", { name: "进入控制台" }).click();
-    await page.getByText(/^(近期同步运行|创建第一个同步目录|连接你的 115 网盘|暂无可用的网盘账号|备份恢复暂停保护)$/).first().waitFor();
+    await page.getByText(/^(近期同步运行|创建第一个同步目录|连接你的网盘|暂无可用的网盘账号|备份恢复暂停保护)$/).first().waitFor();
   }
   return page;
 }
@@ -553,6 +553,17 @@ test("effective routing table highlights Host precedence over port fallback", as
   await page.getByText("10.0.0.60 会优先路由到 nas-emby").waitFor();
 });
 
+async function selectMovieDirectory(page) {
+  const movies = {id:"9007199254740993",name:"Movies",path:"/Movies"};
+  await page.route("**/accounts/acct/directories**", route => route.fulfill({json:{
+    current:movies,breadcrumbs:[{id:"0",name:"",path:"/"},movies],directories:[],next_offset:null,
+  }}));
+  assert.equal(await page.getByLabel("远端根路径",{exact:true}).inputValue(),"");
+  await page.getByRole("button",{name:"浏览目录",exact:true}).click();
+  await page.getByRole("button",{name:"选择当前目录",exact:true}).click();
+  assert.equal(await page.getByLabel("本地输出目录（容器内路径）",{exact:true}).inputValue(),"/media/Movies");
+}
+
 test("single-page task form chains task creation, media bindings and prewarm", async (t) => {
   const calls = [];
   const page = await consolePage(t, {
@@ -568,13 +579,16 @@ test("single-page task form chains task creation, media bindings and prewarm", a
     },
   });
   await go(page, "tasks/new");
+  await selectMovieDirectory(page);
   await page.getByLabel("同步目录名称", { exact: true }).fill("新电影库");
   await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
-  await page.getByText(/当前选择整个网盘/).waitFor();
+  assert.equal(await page.getByText(/当前选择整个网盘/).count(),0);
   await page.getByLabel("同步内容",{exact:true}).selectOption("all");
   const binding = page.getByRole("switch",{name:/nas-emby/});
   assert.equal(await binding.isChecked(), false);
   await binding.click();
+  assert.ok(await page.getByRole("button",{name:"创建同步目录"}).isDisabled());
+  await page.getByLabel("绑定媒体库 nas-emby").selectOption("cinema");
   await page.getByRole("switch",{name:/创建后自检/}).click();
   await page.locator("summary").filter({hasText:"播放预热"}).click();
   assert.equal(await page.getByRole("switch",{name:/开启新入库视频自动预热/}).isChecked(), true);
@@ -585,7 +599,7 @@ test("single-page task form chains task creation, media bindings and prewarm", a
   assert.equal(calls[0][1], "/api/v1/sync-tasks");
   for (const key of ["download_nfo","download_images","download_subtitles"]) assert.equal(calls[0][2].sync_options[key],true);
   assert.equal(calls[1][1], "/api/v1/sync-tasks/new-id/servers");
-  assert.deepEqual(calls[1][2], [{ media_server_id: "srv-1", library_id: null }]);
+  assert.deepEqual(calls[1][2], [{ media_server_id: "srv-1", library_id: "cinema" }]);
   assert.deepEqual(calls[0][2].prewarm, {auto_new: true, enabled: false});
 });
 
@@ -1956,18 +1970,18 @@ test("saving media bindings reloads refresh status without discarding an unfinis
   let configured = false;
   const page = await consolePage(t, { handle(req) {
     const path = new URL(req.url()).pathname;
-    if (path === "/api/v1/sync-tasks/a/media-refresh") return { json: { items: [refreshStatus("srv-1", "配置中的媒体库", "pending", { library_id: configured ? null : "42" })], next: null } };
+    if (path === "/api/v1/sync-tasks/a/media-refresh") return { json: { items: [refreshStatus("srv-1", "配置中的媒体库", "pending", { library_id: configured ? "cinema" : "42" })], next: null } };
     if (path === "/api/v1/sync-tasks/a/servers" && req.method() === "PUT") { configured = true; return { json: req.postDataJSON() }; }
   }, extra: { "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: "42" }] } });
   await go(page, "tasks/a/media");
   const select = page.getByLabel("绑定媒体库 nas-emby", { exact: true });
-  await select.selectOption("");
+  await select.selectOption("cinema");
   await page.getByText("有未保存的绑定更改", { exact: true }).waitFor();
   await page.getByRole("button", { name: "更新媒体刷新状态", exact: true }).click();
-  assert.equal(await select.inputValue(), "");
+  assert.equal(await select.inputValue(), "cinema");
   await page.getByText("有未保存的绑定更改", { exact: true }).waitFor();
   await page.getByRole("button", { name: "保存绑定", exact: true }).click();
-  await page.getByRole("article", { name: "媒体刷新 配置中的媒体库", exact: true }).getByText("整个服务器", { exact: true }).waitFor();
+  await page.getByRole("article", { name: "媒体刷新 配置中的媒体库", exact: true }).getByText(/cinema/).waitFor();
 });
 
 test("organizer AI provider settings never echo keys and preserve blank replacement", async (t) => {
@@ -2377,10 +2391,10 @@ test("home offers task creation after authorization", async (t) => {
     }
   } });
   await page.getByRole("link", { name: "添加网盘账号" }).click();
-  await page.getByLabel("账号名称").fill("测试账号");
-  await page.getByRole("button", { name: "生成授权二维码" }).click();
+  assert.ok(await page.getByLabel("账号名称").inputValue());
   await page.getByRole("link", { name: "新建同步目录" }).waitFor();
   await page.getByText("创建第一个同步目录").waitFor();
+  assert.equal(await page.getByRole("link",{name:"新建同步目录"}).getAttribute("href"),"#/tasks/new?account_id=acct");
 });
 
 test("first scan links to the active run and root selection never starts a scan", async (t) => {
@@ -2588,6 +2602,7 @@ test("creation saves the first NAS address, checks the saved root and waits for 
     }
   }});
   await page.getByRole("link",{name:"新建同步目录"}).click();
+  await selectMovieDirectory(page);
   await page.getByLabel("同步目录名称",{exact:true}).fill("家庭电影");
   await page.getByLabel("本地输出目录（容器内路径）").fill("/media/home");
   await page.getByLabel("NAS IP").fill("nas");
@@ -2616,6 +2631,7 @@ test("failed output check keeps the saved task and retry never starts a scan", a
       : {status:"PASS",detail:"写入已恢复"}};
   }});
   await go(page,"tasks/new");
+  await selectMovieDirectory(page);
   await page.getByLabel("同步目录名称",{exact:true}).fill("电影");
   await page.getByLabel("本地输出目录（容器内路径）").fill(saved.local_root);
   await page.getByRole("button",{name:"创建同步目录"}).click();
@@ -2866,7 +2882,7 @@ test("creation reads the selected server and previews only reversible directory 
   },handle(req){
     if(req.url().endsWith("/libraries")){
       reads.push(new URL(req.url()).pathname);
-      return {json:[{id:"9007199254740993",name:"电影库"}]};
+      return {json:[{id:"9007199254740993",name:"电影库",locations:["/cinema"]},{id:"wrong",name:"错误",locations:["/cin"]}]};
     }
   }});
   await go(page,"tasks/new");
@@ -2877,7 +2893,9 @@ test("creation reads the selected server and previews only reversible directory 
   assert.deepEqual(reads,[]);
   await page.getByRole("switch",{name:/客厅/}).click();
   const select=page.getByLabel("绑定媒体库 客厅");
-  await select.selectOption("9007199254740993");
+  await page.getByText("推荐媒体库，请确认").waitFor();
+  assert.equal(await select.inputValue(),"");
+  await page.getByRole("button",{name:/选择 电影库/}).click();
   await page.getByText(/\/cinema\/4K/).waitFor();
   await output.fill("/media/private");
   await page.getByText(/客厅 的路径映射未覆盖/).waitFor();
@@ -2916,9 +2934,11 @@ test("new library goes to first scan or binding repair without automatically sca
       if(req.method()==="PUT")return {json:req.postDataJSON()};
     }});
     await go(page,"tasks/new");
+  await selectMovieDirectory(page);
     await page.getByLabel("同步目录名称",{exact:true}).fill("新库");
     await page.getByLabel("本地输出目录（容器内路径）").fill("/media/New");
     await page.getByRole("switch",{name:/nas-emby/}).click();
+    await page.getByLabel("绑定媒体库 nas-emby").selectOption("cinema");
     await page.getByRole("button",{name:"创建同步目录"}).click();
     await page.getByText(fail?/绑定未保存。请在下方/:/立即扫描整个目录/).waitFor();
     if(!fail) await page.getByRole("button",{name:/目录自检 新库/}).waitFor();
@@ -3249,7 +3269,6 @@ test("invalid App ID opens the inline editor and permits a fresh QR session", as
   await page.getByLabel("115 App ID").fill("456");
   await page.getByRole("button", {name:"保存 App ID"}).click();
   await page.getByText("456", {exact:true}).waitFor();
-  await page.getByRole("button", {name:"重新生成二维码"}).click();
   await page.getByText("请使用 115 手机端扫码并确认").waitFor();
   assert.equal(starts, 2);
   assert.equal(app_id, "456");
@@ -3613,7 +3632,7 @@ for (const scenario of ["empty","idle","running"]) {
     await page.clock.pauseAt(new Date("2026-12-06T04:00:05Z"));
     await page.getByLabel("管理员令牌",{exact:true}).fill("test");
     await page.getByRole("button",{name:"进入控制台"}).click();
-    await page.getByText(scenario==="empty"?"连接你的 115 网盘":"近期同步运行",{exact:true}).waitFor();
+    await page.getByText(scenario==="empty"?"连接你的网盘":"近期同步运行",{exact:true}).waitFor();
     await page.waitForLoadState("networkidle");
     const counts = {};
     const pending = new Set();
@@ -4853,4 +4872,67 @@ test("event support alone does not imply combined login", async t => {
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("账号名称").waitFor();
   assert.equal(await dialog.getByRole("checkbox",{name:/开启事件同步/}).count(),0);
+});
+
+test("whole drive selection requires explicit confirmation and cancel writes nothing",async t=>{
+  const writes=[];
+  const root={id:"0",name:"",path:"/"};
+  const page=await consolePage(t,{extra:{
+    "/api/v1/accounts/acct/directories":{current:root,breadcrumbs:[root],directories:[],next_offset:null},
+  },handle(req){if(req.method()==="POST")writes.push(req.url());}});
+  await go(page,"tasks/new");
+  await page.getByRole("button",{name:"浏览目录",exact:true}).click();
+  await page.getByRole("button",{name:"选择当前目录",exact:true}).click();
+  await page.getByLabel("同步目录名称",{exact:true}).fill("全盘");
+  await page.getByLabel("本地输出目录（容器内路径）").fill("/media/all");
+  await page.getByRole("button",{name:"创建同步目录"}).click();
+  await page.getByText(/确认将整个网盘/).waitFor();
+  await page.getByRole("dialog").getByRole("button",{name:"取消"}).click();
+  assert.deepEqual(writes,[]);
+});
+
+test("multiple matching libraries retain the binding and only confirmed refresh is posted",async t=>{
+  const writes=[];
+  const binding={media_server_id:"srv-1",library_id:"42"};
+  const page=await consolePage(t,{extra:{
+    "/api/v1/sync-tasks/a/servers":[binding],
+    "/api/v1/media-servers/srv-1/libraries":[
+      {id:"42",name:"电影",locations:["/media"]},
+      {id:"43",name:"新片",locations:["/media/a"]},
+      {id:"44",name:"其他",locations:["/media/ab"]},
+    ],
+  },handle(req){
+    if(req.method()!=="GET"){
+      writes.push([new URL(req.url()).pathname,req.postDataJSON()]);
+      return {status:202,json:{queued:true}};
+    }
+  }});
+  await go(page,"tasks/a/media");
+  await page.getByText("多个库覆盖此目录，请选择").waitFor();
+  assert.equal(await page.getByLabel("绑定媒体库 nas-emby").inputValue(),"42");
+  assert.equal(await page.getByRole("button",{name:/选择 其他/}).count(),0);
+  for(const action of ["取消","确认"]){
+    await page.getByRole("button",{name:/刷新目标媒体库/}).click();
+    assert.deepEqual(writes,[]);
+    await page.getByRole("dialog").getByRole("button",{name:action,exact:true}).click();
+  }
+  await page.getByText(/已提交刷新/).waitFor();
+  assert.deepEqual(writes,[["/api/v1/sync-tasks/a/media-refresh",binding]]);
+});
+
+test("suggested output creates one child only on save and refuses an existing entry", async t=>{
+  const writes=[];
+  const page=await consolePage(t,{handle(req){
+    if(req.method()!=="POST")return;
+    writes.push([new URL(req.url()).pathname,req.postDataJSON()]);
+    return {status:409,json:{error:"conflict",message:"同名目录或文件已存在"}};
+  }});
+  await go(page,"tasks/new");
+  await selectMovieDirectory(page);
+  assert.deepEqual(writes,[]);
+  await page.getByText(/保存时新建/).waitFor();
+  const response=page.waitForResponse(r=>r.url().endsWith("/output-directories"));
+  await page.getByRole("button",{name:"创建同步目录"}).click();
+  assert.equal((await response).status(),409);
+  assert.deepEqual(writes,[["/api/v1/output-directories",{parent:"",name:"Movies"}]]);
 });

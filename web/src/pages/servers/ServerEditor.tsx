@@ -436,7 +436,7 @@ function PlaybackEntry({ server, peers, sources }: { server: Server; peers: Serv
   const port = server.listen_port;
   const url = !shadowed && port ? `http://${host}:${port}` : null;
   const task = server.bound_tasks?.[0];
-  return <Card title="客户端播放地址" description="在手机或电视上添加此服务器。使用反向代理或修改过端口映射时，请改用实际对外地址。">
+  return <Card title="客户端播放地址" description="在手机或电视上添加此服务器，用原媒体服务器账号登录。试播时核对画面、声音、拖动和续播。使用反向代理或修改过端口映射时，请改用实际对外地址。">
     <div className="flex flex-wrap items-center gap-2 text-sm">
       {url ? <>
         <code className="select-all wrap-anywhere">{url}</code>

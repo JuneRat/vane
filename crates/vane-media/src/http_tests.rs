@@ -54,80 +54,10 @@ impl MediaRegistry for Registry {
     }
 }
 #[tokio::test]
-async fn empty_jellyfin_library_uses_discovery_but_unknown_results_stay_scoped() {
-    let cases = [
-        (
-            ResponseTemplate::new(200).set_body_json(json!({"TotalRecordCount":0,"Items":[]})),
-            true,
-        ),
-        (
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"TotalRecordCount":1,"Items":[{"Id":"video"}]})),
-            false,
-        ),
-        (
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"TotalRecordCount":0,"Items":[{"Id":"video"}]})),
-            false,
-        ),
-        (
-            ResponseTemplate::new(200).set_body_json(json!({"Items":[]})),
-            false,
-        ),
-        (ResponseTemplate::new(401), false),
-        (
-            ResponseTemplate::new(200).set_body_string("not JSON"),
-            false,
-        ),
-        (
-            ResponseTemplate::new(200).set_body_bytes(vec![b' '; 2 * 1024 * 1024 + 1]),
-            false,
-        ),
-    ];
-    for (response, discovery) in cases {
-        let up = MockServer::start().await;
-        Mock::given(matchers::method("GET"))
-            .and(matchers::path("/Items"))
-            .and(matchers::header(
-                "Authorization",
-                "MediaBrowser Token=\"test-library-key\"",
-            ))
-            .and(matchers::query_param("ParentId", "42"))
-            .and(matchers::query_param("Recursive", "true"))
-            .and(matchers::query_param("MediaTypes", "Video"))
-            .and(matchers::query_param("Limit", "1"))
-            .respond_with(response)
-            .expect(1)
-            .mount(&up)
-            .await;
-        Mock::given(matchers::method("POST"))
-            .and(matchers::path(if discovery {
-                "/Library/Refresh"
-            } else {
-                "/Items/42/Refresh"
-            }))
-            .and(matchers::header(
-                "Authorization",
-                "MediaBrowser Token=\"test-library-key\"",
-            ))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(1)
-            .mount(&up)
-            .await;
-        let registry = Arc::new(Registry::new(server(&up, ServerKind::Jellyfin), Some("42")));
-        let service = LibraryRefresh::new(registry.clone(), Arc::new(MediaClient::new().unwrap()));
-        let report = service.refresh(TaskId::generate()).await.unwrap();
-        assert_eq!(
-            (report.requested, report.failed, report.receipt_failed),
-            (1, 0, 0)
-        );
-        assert_eq!(registry.receipts.load(Ordering::SeqCst), 1);
-    }
-}
-#[tokio::test]
-async fn emby_and_unbound_jellyfin_refresh_need_no_discovery_query() {
+async fn refresh_posts_only_the_confirmed_scope_without_discovery() {
     for (kind, library, path) in [
         (ServerKind::Emby, Some("42"), "/emby/Items/42/Refresh"),
+        (ServerKind::Jellyfin, Some("42"), "/Items/42/Refresh"),
         (ServerKind::Jellyfin, None, "/Library/Refresh"),
     ] {
         let up = MockServer::start().await;
@@ -140,12 +70,13 @@ async fn emby_and_unbound_jellyfin_refresh_need_no_discovery_query() {
             .mount(&up)
             .await;
         let registry = Arc::new(Registry::new(server(&up, kind), library));
-        let service = LibraryRefresh::new(registry, Arc::new(MediaClient::new().unwrap()));
+        let service = LibraryRefresh::new(registry.clone(), Arc::new(MediaClient::new().unwrap()));
         assert_eq!(
             service.refresh(TaskId::generate()).await.unwrap().requested,
             1
         );
         assert_eq!(up.received_requests().await.unwrap().len(), 1);
+        assert_eq!(registry.receipts.load(Ordering::SeqCst), 1);
     }
 }
 #[test]
@@ -340,44 +271,26 @@ async fn item_identity_and_probe_source_are_explicit() {
 }
 #[tokio::test]
 async fn changed_binding_while_waiting_for_admission_never_refreshes() {
-    let up = MockServer::start().await;
-    let registry = Arc::new(Registry::new(server(&up, ServerKind::Emby), Some("42")));
-    let client = Arc::new(MediaClient::new().unwrap());
-    let held = client.admit(registry.binding.server().id()).await.unwrap();
-    let service = LibraryRefresh::new(registry.clone(), client);
-    let handle = tokio::spawn(async move { service.refresh(TaskId::generate()).await });
-    tokio::task::yield_now().await;
-    assert!(!handle.is_finished());
-    registry.current.store(false, Ordering::SeqCst);
-    drop(held);
-    let report = tokio::time::timeout(Duration::from_secs(1), handle)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!((report.requested, report.skipped), (0, 1));
-    assert_eq!(registry.receipts.load(Ordering::SeqCst), 0);
-    assert!(up.received_requests().await.unwrap().is_empty());
-}
-#[tokio::test]
-async fn changed_binding_during_discovery_never_posts_refresh() {
-    let up = MockServer::start().await;
-    let registry = Arc::new(Registry::new(server(&up, ServerKind::Jellyfin), Some("42")));
-    let changed = registry.clone();
-    Mock::given(matchers::method("GET"))
-        .and(matchers::path("/Items"))
-        .respond_with(move |_: &wiremock::Request| {
-            changed.current.store(false, Ordering::SeqCst);
-            ResponseTemplate::new(200).set_body_json(json!({"Items":[],"TotalRecordCount":0}))
-        })
-        .expect(1)
-        .mount(&up)
-        .await;
-    let service = LibraryRefresh::new(registry.clone(), Arc::new(MediaClient::new().unwrap()));
-    let report = service.refresh(TaskId::generate()).await.unwrap();
-    assert_eq!((report.requested, report.skipped), (0, 1));
-    assert_eq!(up.received_requests().await.unwrap().len(), 1);
-    assert_eq!(registry.receipts.load(Ordering::SeqCst), 0);
+    for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
+        let up = MockServer::start().await;
+        let registry = Arc::new(Registry::new(server(&up, kind), Some("42")));
+        let client = Arc::new(MediaClient::new().unwrap());
+        let held = client.admit(registry.binding.server().id()).await.unwrap();
+        let service = LibraryRefresh::new(registry.clone(), client);
+        let handle = tokio::spawn(async move { service.refresh(TaskId::generate()).await });
+        tokio::task::yield_now().await;
+        assert!(!handle.is_finished());
+        registry.current.store(false, Ordering::SeqCst);
+        drop(held);
+        let report = tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!((report.requested, report.skipped), (0, 1));
+        assert_eq!(registry.receipts.load(Ordering::SeqCst), 0);
+        assert!(up.received_requests().await.unwrap().is_empty());
+    }
 }
 #[tokio::test]
 async fn auth_header_matches_dialect_and_rejects_unsafe_tokens() {

@@ -618,7 +618,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/sync-tasks/{id}/conflicts", get(task_conflicts))
         .route(
             "/api/v1/sync-tasks/{id}/media-refresh",
-            get(media_refresh::get),
+            get(media_refresh::get).post(media_refresh::request),
         )
         .route(
             "/api/v1/sync-tasks/{id}/diagnostics",

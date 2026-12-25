@@ -36,7 +36,7 @@
 
 1. 关闭实时监控和定时全库扫描。二级子目录放入 STRM 与同名 NFO，按库刷新默认 `None` 发现路径，135 秒后仍无标题剧情。使用 `POST /Items/{id}/Refresh?metadataRefreshMode=Default&imageRefreshMode=Default&replaceAllMetadata=false&replaceAllImages=false&regenerateTrickplay=false` 后 14.1 秒读出两者，扫描任务记录不变。
 2. 新空库完成初扫后放入 2 份 STRM 和 1 份 NFO，按库刷新返回 204，60 秒后仍无视频。完整扫描导入 2 条。
-3. 因此先用同一 API Key 查 `GET /Items?ParentId=<library_id>&Recursive=true&MediaTypes=Video&Limit=1`。仅 `TotalRecordCount=0` 且 `Items=[]` 时发送 `POST /Library/Refresh`，可能扫描其他库。失败、矛盾或超过 2 MiB 均保留按库刷新。预热查询仍限定绑定库。
+3. 旧版因此先用同一 API Key 查 `GET /Items?ParentId=<library_id>&Recursive=true&MediaTypes=Video&Limit=1`。仅 `TotalRecordCount=0` 且 `Items=[]` 时发送 `POST /Library/Refresh`，可能扫描其他库。失败、矛盾或超过 2 MiB 均保留按库刷新。预热查询仍限定绑定库。第三阶段取消指定库自动扩大扫描，空库未收录时由用户在服务器侧手动操作。
 
 [双端预热对照](emby.md#双端预热对照)记录镜像、API、轨道、重复取源、HDR10 和 NFO Saver 改写风险。
 
@@ -64,3 +64,11 @@
 2026-12-23，Jellyfin 12.4.0，使用[同批次环境、授权样本及分段和解码方法](emby.md#真实-115-直放与续播)。建库期间首次经 Vane 请求 `GET /Items/{id}/PlaybackInfo` 在 30004 ms 返回 502，同一阶段的内部解析出现 302。后续同片四次协商均为 200，耗时 3730–5261 ms。观察结果与代理 30 秒等待上限相符，未单独隔离媒体探测及网络耗时，不能确定首次失败根因。
 
 开始、进度和停止均为 204，读回与上报一致的进度，`Items/Resume?Limit=10` 列出样本。`GET /Videos/{id}/stream` 首播、续播经单次 302 后分段均获 206，续播命中直链缓存。FFmpeg 在开头与保存位置均解出音视频。这次验证未覆盖真实 VidHub 客户端。
+
+## 指定库路径与刷新核对
+
+2026-12-25，macOS OrbStack，断网临时容器 10.10.7、12.4.0，用户令牌。建电影库只读挂载 `/media`，`GET /Library/VirtualFolders` 返回数组，样本的 `Locations` 为 ["/media"]，字符串 `ItemId` 与 `GET /Library/MediaFolders` 的 `Items[].Id` 一致。放入指向本机不可达地址的 STRM 后按现有方言 `POST /Items/{Id}/Refresh` 返回 204。两版在约 12 秒内均未确认收录。MediaFolders 另含没有对应路径的 Playlists。12.4 启动中公共信息可能缺 Version，须等就绪。未隔离实时监控，不能归因于单次刷新。路径缺失或 ID 不一致时保留手选，不按名称猜测。此样本不验证播放。
+
+### 既有样片用户令牌复查
+
+2026-12-25，`vane-115-lab`，Vane `0df09cb`，Jellyfin 12.4.0。以测试账号登录，通过 Vane 查询已收录的 15 个电影 STRM 中同一既有样片。携带用户令牌（Authorization: MediaBrowser）请求 PlaybackInfo、带 Range 的 Static=true 流，片头和原进度约 1944 秒处均为 302。仅跟随预期 HTTPS 网盘域名，FFmpeg 在两个位置各解码出 24 帧画面和音频，两处摘要均不同。协商返回 6 条字幕轨。Static=false 低码率 MP4 GET 返回 200，仅读前 384 KiB，ffprobe 识别 H.264 320×180、AAC。未上报进度，回读位置不变。未覆盖实体客户端字幕切换、持续播放及跨出口。
