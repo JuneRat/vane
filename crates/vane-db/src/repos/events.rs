@@ -337,13 +337,15 @@ pub async fn organizer_coverage(
                 AND season.remote_rel_path=(q.target->>'relative_path')||'/'||split_part(season.remote_rel_path,'/',-1)
             WHERE (q.target->>'directory_id'=CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id ELSE j.hint->>'parent_id' END
                 OR season.dir_id IS NOT NULL)
-              AND (NOT (done.state_json ? 'renamed_ids') OR (j.hint->>'kind'='24'
-                  AND q.scope_kind='directory' AND q.target->>'directory_id'=j.hint->>'parent_id'
-                  AND (done.state_json->'renamed_ids') ? j.file_id))
+              AND (CASE WHEN done.state_json ? 'renamed_ids' THEN
+                  (done.state_json->'renamed_ids') ? j.file_id AND (
+                    (j.hint->>'kind'='24' AND q.scope_kind='directory' AND q.target->>'directory_id'=j.hint->>'parent_id')
+                    OR (j.hint->>'kind'='20' AND q.scope_kind='subtree' AND q.target->>'directory_id'=j.file_id))
+                  ELSE j.hint->>'kind'<>'20' END)
               AND j.pending AND j.run_generation IS NULL AND NOT j.needs_review
               AND j.hint->>'file_id'=j.file_id AND j.hint->>'updated' ~ '^[0-9]{10}$'
               AND strpos(j.hint->>'name','/')=0
-              AND ((j.hint->'is_dir'='true'::jsonb AND j.hint->>'kind'='17')
+              AND ((j.hint->'is_dir'='true'::jsonb AND j.hint->>'kind' IN ('17','20'))
                 OR (j.hint->'is_dir'='false'::jsonb AND j.hint->>'kind' IN ('6','24')
                   AND j.hint->>'sha1' ~ '^[0-9A-Fa-f]{40}$' AND j.hint->>'size' ~ '^[1-9][0-9]*$'))
               AND NOT s.coverage_gap AND s.issue_code IS NULL AND s.partial_snapshot='[]'::jsonb AND s.snapshot @> jsonb_build_array(j.hint)
@@ -371,7 +373,7 @@ pub async fn organizer_coverage(
                 OR (c.hint->>'is_dir'='true' AND EXISTS (
                   SELECT FROM organizer_executions e JOIN cloud_dirs d ON d.task_id=c.task_id AND d.dir_id=c.file_id
                   WHERE e.id=h.execution_id AND e.status='COMPLETED'
-                    AND CASE WHEN c.season_path IS NULL THEN e.state_json->'steps'->h.directory_step->>'created_id'=c.file_id
+                    AND CASE WHEN c.hint->>'kind'='20' THEN c.season_path IS NULL WHEN c.season_path IS NULL THEN e.state_json->'steps'->h.directory_step->>'created_id'=c.file_id
                         ELSE e.state_json->'steps' @> jsonb_build_array(jsonb_build_object('created_id',c.file_id)) END
                     AND d.last_seen_run_seq=r.run_seq AND d.remote_rel_path=coalesce(c.season_path,c.path)
                     AND d.parent_dir_id=c.hint->>'parent_id' AND split_part(d.remote_rel_path,'/',-1)=c.hint->>'name')))

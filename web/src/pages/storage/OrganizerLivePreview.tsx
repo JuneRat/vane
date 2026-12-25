@@ -64,7 +64,7 @@ export function OrganizerLivePreview({account, source, selected, config, target,
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
-  const folders = selected ? selected.filter(e => e.is_dir).map(e => ({
+  const folders = config.rename_only ? [] : selected ? selected.filter(e => e.is_dir).map(e => ({
     id:e.file_id, path:source.path + "/" + e.name, prefix:e.name + "/",
   })) : [{...source, prefix:""}];
   const missing = folders.filter(d => !trees.has(d.id));

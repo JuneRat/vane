@@ -161,7 +161,10 @@ async fn verify_archive(
     if !chain_matches(&chain, request) {
         return Err(Recheck::review("archive_root_changed"));
     }
-    if contents {
+    if contents
+        && (!request.completion.effective_rule().config.rename_only
+            || request.completion.single_level(request.handoff.directory()))
+    {
         let changed = &request.completion.snapshot().renamed_ids;
         let single = request.completion.single_level(request.handoff.directory());
         let expected = request

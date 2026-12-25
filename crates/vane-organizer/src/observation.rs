@@ -216,9 +216,6 @@ impl<R: DirectoryReader> CompleteScan<R> {
                     occupied.push(e.name);
                     continue;
                 }
-                if e.is_dir {
-                    return Err(ObservationError::Incomplete);
-                }
                 let (file_id, f) =
                     observed_execution_fact(e).map_err(|_| ObservationError::Incomplete)?;
                 entries.push(InputEntry {

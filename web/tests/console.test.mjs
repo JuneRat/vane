@@ -4782,7 +4782,12 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   await page.getByText("执行顺序 · 电影策略 → 收藏 → LTX").waitFor();
   await page.getByLabel("启用附加策略 收藏").uncheck();
   const renameOnly = page.getByLabel("原地改名", {exact:true});
+  const beforeRename = [...reads];
   await renameOnly.check();
+  await page.getByRole("region",{name:"实时整理预览"}).getByText("原名.mkv",{exact:true}).waitFor();
+  assert.equal(calculations.at(-1).config.rename_only,true);
+  assert.equal(calculations.at(-1).config.cleanup_mode,"KEEP");
+  assert.deepEqual(reads,beforeRename);
   assert.equal(await button("更改本次归档目标").count(), 0);
   await renameOnly.uncheck();
   await button("更改本次归档目标").click();

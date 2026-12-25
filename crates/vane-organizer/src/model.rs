@@ -427,7 +427,7 @@ impl PlanSnapshot {
                         || self
                             .entries
                             .iter()
-                            .any(|e| e.parent_id != binding.source_dir_id || e.is_dir)))
+                            .any(|e| e.parent_id != binding.source_dir_id)))
                 || binding.manual_target_path.as_ref().is_some_and(|path| {
                     binding.manual_source_path.is_none()
                         || valid_path(path).ok().as_ref() != Some(path)

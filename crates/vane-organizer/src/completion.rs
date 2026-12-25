@@ -84,17 +84,39 @@ impl ExecutionCompletion {
         let mut directories = Vec::new();
         if plan.snapshot().config.rename_only {
             let p = effective.params();
-            directories.push(ArchivedDirectory {
-                step_index: 0,
-                directory_id: p.source_dir_id.clone(),
-                name: p
-                    .source_dir_path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned(),
-                absolute_path: p.source_dir_path.clone(),
-            });
+            let mut parent_added = false;
+            for (step_index, id) in snapshot.renamed_ids.iter().enumerate() {
+                let fact = journal
+                    .snapshot()
+                    .baseline
+                    .get(id)
+                    .ok_or(OrganizerError::InvalidExecution("missing rename source"))?;
+                if fact.is_dir {
+                    let ExecutionCommand::RenameFile { name, .. } = &journal.commands()[step_index]
+                    else {
+                        return Err(OrganizerError::InvalidExecution("invalid rename step"));
+                    };
+                    directories.push(ArchivedDirectory {
+                        step_index,
+                        directory_id: id.clone(),
+                        name: name.clone(),
+                        absolute_path: format!("{}/{}", p.source_dir_path, name),
+                    });
+                } else if !parent_added {
+                    parent_added = true;
+                    directories.push(ArchivedDirectory {
+                        step_index,
+                        directory_id: p.source_dir_id.clone(),
+                        name: p
+                            .source_dir_path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        absolute_path: p.source_dir_path.clone(),
+                    });
+                }
+            }
         } else if let Some(name) = &snapshot.rule.config.append_folder {
             for command in journal.commands() {
                 if let ExecutionCommand::CreateDirectory {

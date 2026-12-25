@@ -573,6 +573,30 @@ impl OrganizerEngine {
                 items.push(item);
                 continue;
             }
+            if self.config.rename_only && root.is_dir {
+                // Only the folder itself was selected. Never inspect or rewrite its contents.
+                match self
+                    .folder
+                    .run(
+                        &root.name,
+                        (&root.file_id, &root.name),
+                        PipelineTarget::Folder,
+                        NamingInput::DirectoryName,
+                        &mut traces,
+                    )
+                    .map(|name| self.config.decorate(&name, true))
+                {
+                    Ok(name) if !valid_name(&name) => item.skip(ItemStatus::SkipInvalidName),
+                    Ok(name) if name == root.name => item.skip(ItemStatus::SkipUnchanged),
+                    Ok(name) if occupied.contains(&collision_key(&name)) => {
+                        item.skip(ItemStatus::SkipTargetExists)
+                    }
+                    Ok(name) => item.folder_name = Some(name),
+                    Err(status) => item.skip(status),
+                }
+                items.push(item);
+                continue;
+            }
             if let Err(status) = self.evaluate(
                 root,
                 &members,
@@ -663,6 +687,12 @@ impl OrganizerEngine {
             .filter(|(_, item)| item.status == ItemStatus::Ready)
         {
             if self.config.rename_only {
+                if let Some(name) = item.folder_name() {
+                    append_names
+                        .entry((String::new(), String::new(), collision_key(name)))
+                        .or_default()
+                        .insert(i);
+                }
                 for f in &item.files {
                     append_names
                         .entry((String::new(), String::new(), collision_key(&f.target_name)))

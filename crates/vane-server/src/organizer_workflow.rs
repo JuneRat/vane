@@ -165,6 +165,21 @@ impl IsolationCheck {
         })
     }
 
+    fn protect_roots(
+        &self,
+        rule: &OrganizerRule,
+        entries: &[vane_organizer::InputEntry],
+    ) -> WorkflowResult<()> {
+        if rule.params().config.rename_only
+            && entries
+                .iter()
+                .any(|e| e.is_dir && self.roots.values().any(|r| r.ids.contains(&e.file_id)))
+        {
+            return Err(WorkflowError::Overlap);
+        }
+        Ok(())
+    }
+
     fn overlap(&self, a: &str, b: &str) -> WorkflowResult<bool> {
         let a_chain = self
             .roots
@@ -304,6 +319,7 @@ pub(crate) async fn check_execution_roots(
     app: &App,
     rule: &OrganizerRule,
     paths: organizer::Paths,
+    entries: &[vane_organizer::InputEntry],
 ) -> WorkflowResult<()> {
     let p = rule.params();
     let account =
@@ -321,6 +337,7 @@ pub(crate) async fn check_execution_roots(
     )
     .await?;
     check.rule(rule)?;
+    check.protect_roots(rule, entries)?;
     let mut conn = app.pool.acquire().await.map_err(DbError::from)?;
     check.verify(&mut conn).await
 }
@@ -528,6 +545,7 @@ async fn observe(
     )
     .await?;
     check.rule(rule)?;
+    check.protect_roots(rule, &entries)?;
     let engine = if automatic
         && !entries.is_empty()
         && app

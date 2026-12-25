@@ -277,6 +277,20 @@ fn in_place_commands(
             .iter()
             .find(|i| i.item_id() == id && i.status() == ItemStatus::Ready)
             .ok_or_else(|| invalid("non-ready rename"))?;
+        if item.source().is_dir {
+            let name = item
+                .folder_name()
+                .filter(|n| valid_name(n))
+                .ok_or_else(|| invalid("missing directory name"))?;
+            let old = &item.source().source_name;
+            if old == name
+                || !targets.insert(key(name))
+                || pending.insert(key(old), (item.source_id(), name)).is_some()
+            {
+                return Err(invalid("invalid directory rename"));
+            }
+            continue;
+        }
         for file in item.files() {
             let e = file.source();
             if e.parent_id != parent
@@ -295,7 +309,9 @@ fn in_place_commands(
                 continue;
             }
             if !targets.insert(key(file.target_name()))
-                || pending.insert(key(&e.name), file).is_some()
+                || pending
+                    .insert(key(&e.name), (e.file_id.as_str(), file.target_name()))
+                    .is_some()
             {
                 return Err(invalid("duplicate rename"));
             }
@@ -308,23 +324,23 @@ fn in_place_commands(
     while !pending.is_empty() {
         let Some(name) = pending
             .iter()
-            .find(|(_, f)| !occupied.contains(&key(f.target_name())))
+            .find(|(_, f)| !occupied.contains(&key(f.1)))
             .map(|(k, _)| k.clone())
         else {
             return Err(Error::UnsupportedExecution(
                 ExecutionBlockReason::RenameCycle,
             ));
         };
-        let f = pending
+        let (id, target) = pending
             .remove(&name)
             .ok_or_else(|| invalid("missing rename"))?;
         occupied.remove(&name);
-        occupied.insert(key(f.target_name()));
+        occupied.insert(key(target));
         result.push(ExecutionCommand::RenameFile {
-            file_id: f.source().file_id.clone(),
+            file_id: id.into(),
             directory_step: None,
             target_dir_id: Some(parent.into()),
-            name: f.target_name().into(),
+            name: target.into(),
         });
     }
     Ok(result)

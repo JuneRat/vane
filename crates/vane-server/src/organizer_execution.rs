@@ -133,7 +133,7 @@ async fn checked_binding(
         }
         _ => rule,
     };
-    crate::organizer_workflow::check_execution_roots(app, &rule, paths)
+    crate::organizer_workflow::check_execution_roots(app, &rule, paths, &plan.snapshot().entries)
         .await
         .map_err(|_| ExecutionError::BindingChanged)?;
     Ok((info, target_path))

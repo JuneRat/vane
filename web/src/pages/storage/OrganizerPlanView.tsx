@@ -27,15 +27,15 @@ function DirectoryTree({ paths }: { paths: string[][] }) {
   </ul>;
 }
 
-function ComparePaths({items}: {items: OrganizerItem[]}) {
-  const files = items.flatMap(item => item.files.map(file => ({
+function ComparePaths({items,rename}: {items: OrganizerItem[];rename?:boolean}) {
+  const files = items.flatMap(item => rename && item.source.is_dir && item.folder_name ? [{before:[item.source.source_name],after:[item.folder_name]}] : item.files.map(file => ({
     before: file.source.relative_path.split("/"),
     after: [item.folder_name, ...(file.directories || []), file.target_name].filter((part): part is string => !!part),
   })));
   return <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-    <div className="min-w-0"><h4 className="mb-2 text-sm">收件箱 · 整理前</h4>
+    <div className="min-w-0"><h4 className="mb-2 text-sm">{rename ? "当前目录 · 改名前" : "收件箱 · 整理前"}</h4>
       <DirectoryTree paths={files.map(f => f.before)} /></div>
-    <div className="min-w-0"><h4 className="mb-2 text-sm text-accent">归档目录 · 预计整理后</h4>
+    <div className="min-w-0"><h4 className="mb-2 text-sm text-accent">{rename ? "当前目录 · 改名后" : "归档目录 · 预计整理后"}</h4>
       <DirectoryTree paths={files.map(f => f.after)} /></div>
   </div>;
 }
@@ -70,8 +70,8 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
       {!!ready.length && <details className="space-y-3 rounded-lg border border-line p-3"
         onToggle={event => setCompare(event.currentTarget.open)}>
         <summary className="cursor-pointer text-sm font-medium">对比整理前后目录 · {chosen.length ? `已选 ${chosen.length} 项` : `全部就绪 ${ready.length} 项`}</summary>
-        <p className="text-xs text-muted">仅展示预演中的视频和字幕相对路径。跳过项与杂项不在图中，展开对比不会选择或移动文件。</p>
-        {compare && <ComparePaths items={chosen.length ? chosen : ready} />}
+        <p className="text-xs text-muted">{plan.rename_only ? "仅改名所选对象，文件夹内的名称保持不变。" : "仅展示预演中的视频和字幕相对路径。"}跳过项与杂项不在图中，展开对比不会选择或移动文件。</p>
+        {compare && <ComparePaths rename={plan.rename_only} items={chosen.length ? chosen : ready} />}
       </details>}
       {plan.items.map((item) => (
         <section key={item.item_id} className="min-w-0 space-y-2 rounded-lg border border-line p-3">
@@ -104,7 +104,7 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
                 file_stem:(file?.target_name ?? video.name).replace(/\.[^.]+$/, "")})}>修正 {video.name}</Button>;
           })}
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-            <span>{keep ? "保留杂项和原目录" : recycle ? `移入 115 回收站 · ${recycleSummary([item]).text}${item.source.is_dir && !item.remove_source_dir ? "，原目录保留" : ""}` : `拟清理杂项 ${item.cleanup.filter((e) => !e.is_dir).length} 个文件、${item.cleanup.filter((e) => e.is_dir).length} 个目录${item.remove_source_dir ? "，并清理原下载目录" : "，保留原目录残留"}`}</span>
+            <span>{plan.rename_only ? "仅改名，不清理" : keep ? "保留杂项和原目录" : recycle ? `移入 115 回收站 · ${recycleSummary([item]).text}${item.source.is_dir && !item.remove_source_dir ? "，原目录保留" : ""}` : `拟清理杂项 ${item.cleanup.filter((e) => !e.is_dir).length} 个文件、${item.cleanup.filter((e) => e.is_dir).length} 个目录${item.remove_source_dir ? "，并清理原下载目录" : "，保留原目录残留"}`}</span>
             {selection && item.status === "READY" && !supported(item.item_id) && <span className="text-warn">{organizerExecutionBlockReasons[plan.execution_block_reasons?.[item.item_id] || ""] || "当前项不满足执行条件，请检查文件类型、大小、SHA1 和名称冲突"}</span>}
             {(item.cleanup.length > 0 || (recycle && item.remove_source_dir)) && <Button type="button" size="sm" variant="ghost" onClick={() => setDetail(item)}>查看杂项</Button>}
           </div>
@@ -112,7 +112,7 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
       ))}
       {plan.traces && plan.traces.length > 0 && <OrganizerTraceView traces={plan.traces} />}
       {selection && <div className="space-y-2 rounded-lg border border-warn-line bg-warn-soft p-3">
-        <p className="text-xs text-warn">已选 {selected.length} 项，{plan.rename_only ? "拟原地改名" : "拟移动"} {chosen.reduce((n, i) => n + i.files.filter((f) => !f.subtitle).length, 0)} 个视频、{chosen.reduce((n, i) => n + i.files.filter((f) => f.subtitle).length, 0)} 个字幕。{keep ? "杂项与原目录全部保留。" : trash ? "残留源目录及杂项将移入杂项回收目录。" : recycle ? `归档核验后移入 115 回收站 · ${recycleSummary(chosen).text}。` : "云端删除模式仅支持预演，请改用保留杂项或杂项回收目录。"}</p>
+        <p className="text-xs text-warn">已选 {selected.length} 项，{plan.rename_only ? `原地改名范围含 ${chosen.filter(i=>i.source.is_dir).length} 个文件夹、` : "拟移动"} {chosen.reduce((n, i) => n + i.files.filter((f) => !f.subtitle).length, 0)} 个视频、{chosen.reduce((n, i) => n + i.files.filter((f) => f.subtitle).length, 0)} 个字幕。{keep ? "杂项与原目录全部保留。" : trash ? "残留源目录及杂项将移入杂项回收目录。" : recycle ? `归档核验后移入 115 回收站 · ${recycleSummary(chosen).text}。` : "云端删除模式仅支持预演，请改用保留杂项或杂项回收目录。"}</p>
         <Button disabled={busy || namingDirty || !!plan.execution || !!plan.superseded_by || !plan.write_enabled || !executableCleanup || !selected.length || selected.some((id) => !supported(id)) || !onExecute} loading={busy} onClick={() => onExecute?.(selected)}>执行选中整理（{selected.length}）</Button>
         {namingDirty && <p className="text-xs text-warn">请先应用或撤销命名修改。</p>}
         <p className="text-xs text-warn">{plan.execution ? "此预演已消费，请查看执行记录。" : plan.write_enabled ? "确认后会复核来源和目标，检查通过才开始整理。" : "云端整理写入开关已关闭，当前仅支持预演。"}</p>
