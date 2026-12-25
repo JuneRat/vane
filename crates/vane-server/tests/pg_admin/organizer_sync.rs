@@ -1540,3 +1540,46 @@ async fn organizer_event_routes_new_inbox_items_but_keeps_ambiguous_jobs() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn organizer_in_place_only_renames_selected_files() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx,wire)=fixture_with(&pool,|w| Box::pin(mount_instant_flow(w))).await;
+        suspend_periodic_for_test(&fx.app).await;
+        crate::organizer_cases::chains(&fx);
+        let account=create_account(&fx.app,"in-place").await;
+        let (code,rule)=admin_call(fx.app.clone(),"POST","/api/v1/organizer/rules",Some(TOKEN),Some(json!({
+            "manual":true,"name":"rename","account_id":account.to_string(),"target_dir_id":"20","target_dir_path":"/Archive","config":{"cleanup_mode":"DELETE"}
+        }))).await;
+        assert_eq!(code,201,"{rule}");
+        let p=provider(&fx,&wire,Fault::None,0,Arc::new(AtomicBool::new(false)),0).await;
+        enable_live(&fx,true).await;
+        let uri=format!("/api/v1/organizer/rules/{}/selection",rule["id"].as_str().unwrap());
+        let selection=json!({"rename_only":true,"account_id":account.to_string(),"rule_hash":rule["rule_hash"],"parent_id":"10","parent_path":"/Inbox","ids":["100"]});
+        let preview=||admin_call(fx.app.clone(),"POST",&uri,Some(TOKEN),Some(selection.clone()));
+        set_dir(&fx.storage,"10",vec![hashed("100","ABP-123-ch.mp4"),hashed("101","unselected.mp4")]);
+        let (status,plan)=preview().await;
+        assert_eq!(status,200,"{plan}");
+        assert_eq!(plan["cleanup_mode"],"KEEP");
+        assert_eq!(plan["target_path"],"/Inbox");
+        let name=plan["items"][0]["files"][0]["target_name"].as_str().unwrap();
+        set_dir(&fx.storage,"10",vec![hashed("100","ABP-123-ch.mp4"),hashed("101",&name.to_lowercase())]);
+        let (status,conflict)=preview().await;
+        assert_eq!(status,200,"{conflict}");
+        assert_eq!(conflict["items"][0]["status"],"SKIP_TARGET_EXISTS");
+        assert_eq!(p.calls.load(SeqCst),0);
+        set_dir(&fx.storage,"10",vec![hashed("100","ABP-123-ch.mp4"),hashed("101","unselected.mp4")]);
+        let id=start_live(&fx,Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap(),plan["plan_hash"].as_str().unwrap(),vec![plan["items"][0]["item_id"].as_str().unwrap().to_owned()]).await;
+        let done=wait_execution(&fx,id).await;
+        assert_eq!(done.journal.snapshot().status,Status::Completed);
+        assert_eq!(p.calls.load(SeqCst),1);
+        assert!(matches!(done.journal.commands(),[ExecutionCommand::RenameFile{..}]));
+        assert_eq!(fx.storage.dirs.lock().unwrap()["10"][0].name,name);
+        assert_eq!(fx.storage.dirs.lock().unwrap()["10"][1].name,"unselected.mp4");
+        let ids=sync_request_ids(&pool,id).await;
+        assert_eq!(ids.len(),1);
+        assert_eq!(handoffs::get(&pool,ids[0]).await.unwrap().unwrap().status,HandoffStatus::NoMatch);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}

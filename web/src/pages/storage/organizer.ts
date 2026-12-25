@@ -40,6 +40,7 @@ export type NamingAddon = {
   folder: boolean;
 };
 export type OrganizerConfig = {
+  rename_only?: boolean;
   addons?: NamingAddon[];
   addon_order?: string[];
   isolated_sources?: string[];
@@ -138,6 +139,7 @@ export function recycleSummary(items: OrganizerItem[]) {
   return { count, text: `${files.length} 个文件（${bytes.toLocaleString()} 字节）、${count - files.length} 个空目录` };
 }
 export type OrganizerPlan = {
+  rename_only?: boolean;
   addon_order?: string[];
   target_path?: string | null;
   source_path?: string | null;
@@ -203,6 +205,7 @@ export type OrganizerSyncPage = {
 export const organizerStatuses: Record<string, string> = {
   READY: "预演就绪",
   SKIP_NAMING_REQUIRED: "未满足命名方案要求",
+  SKIP_UNCHANGED: "名称未变化",
   SKIP_DOWNLOADING: "下载待确认",
   SKIP_ISOLATED: "已隔离",
   SKIP_UNMATCHED: "未命中管道规则",

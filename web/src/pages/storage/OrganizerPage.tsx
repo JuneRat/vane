@@ -101,10 +101,10 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       <div hidden={!!plan}>
         <DriveBrowser accounts={available} rules={rules.data?.rules ?? []} busy={!!busy}
           create={id => { setPreferred(id); setEditor("manual"); }}
-          preview={(rule, page, ids, addon_order, target, review) => void work(rule.id, async signal => {
+          preview={(rule, page, ids, addon_order, target, review, rename_only) => void work(rule.id, async signal => {
             const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/selection`, "POST", {
               account_id: rule.account_id, rule_hash: rule.rule_hash, parent_id: page.current.id,
-              parent_path: page.current.path, ids, addon_order,
+              parent_path: page.current.path, ids, addon_order, rename_only,
               target_dir_id: target?.id, target_dir_path: target?.path,
               review: review && {...review, rule_hash:rule.rule_hash},
             }, signal);
@@ -221,7 +221,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       const cleanupNote = plan.cleanup_mode === "MOVE_TO_TRASH_DIR"
         ? "残留源目录及杂项将移入杂项回收目录（不执行永久删除）。"
         : recycle?.count ? "归档后将清理杂项，下一步确认清单。" : "杂项和原目录全部保留。";
-      if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕至 ${plan.target_path ?? active?.target_dir_path} 并按预演改名？${cleanupNote}${active ? archiveSummary(tasks.data,active,plan.target_path ?? active.target_dir_path) : ""}`)) return;
+      if (!await confirmAction(plan.rename_only ? `在 ${plan.source_path} 原地改名 ${ids.length} 项？不移动、不清理。` : `执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕至 ${plan.target_path ?? active?.target_dir_path} 并按预演改名？${cleanupNote}${active ? archiveSummary(tasks.data,active,plan.target_path ?? active.target_dir_path) : ""}`)) return;
       if (recycle?.count && !await confirmAction(`确认将 ${plan.source_path} 下已选条目中的 ${recycle.text} 移入 115 回收站？仅在整批归档核验通过后执行，回收站仍占用空间。`, { ackLabel: "我已核对要清理的文件和目录" })) return;
       await work(plan.run_id!, async (signal) => { const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", { plan_hash: plan.plan_hash, selected_item_ids: ids, confirm_recycle_count: recycle?.count }, signal); if (!signal.aborted) { setExecutionId(result.execution_id); setPlan({ ...plan, draft: false, execution: result }); await rules.reload(); } });
     }} />

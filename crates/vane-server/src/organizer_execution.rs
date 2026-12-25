@@ -128,8 +128,10 @@ async fn checked_binding(
         return Ok((info, target_path));
     };
     let rule = match b.manual_source_path.as_deref() {
-        Some(path) => rule.with_source(&b.source_dir_id, path)?,
-        None => rule,
+        Some(path) if !plan.snapshot().config.rename_only => {
+            rule.with_source(&b.source_dir_id, path)?
+        }
+        _ => rule,
     };
     crate::organizer_workflow::check_execution_roots(app, &rule, paths)
         .await

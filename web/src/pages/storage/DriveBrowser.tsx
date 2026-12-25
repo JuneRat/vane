@@ -18,7 +18,7 @@ type Props = {
   rules: OrganizerRule[];
   busy: boolean;
   create: (account: string) => void;
-  preview: (rule: OrganizerRule, page: Listing, ids: string[], order?: string[], target?: Directory, review?: Review) => void;
+  preview: (rule: OrganizerRule, page: Listing, ids: string[], order?: string[], target?: Directory, review?: Review, renameOnly?: boolean) => void;
 };
 
 export function DriveBrowser(props: Props) {
@@ -45,6 +45,7 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
+  const [renameOnly,setRenameOnly] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [policy, setPolicy] = useState(route.query.get("policy") ?? "");
   const choices = rules.filter(r => r.manual && r.account_id === account.id && r.enabled !== false && !r.retired_at);
@@ -130,18 +131,19 @@ function DirectoryContents({account, rules, busy, create, preview}: Props & {acc
         </div>
         <AddonOrder title={rule.name} addons={rule.config.addons} order={order} disabled={busy} change={order => setOverride({key,order})} />
       </div>}
-      {rule && <p className="text-xs text-secondary wrap-anywhere">归档至 {target?.path ?? rule.target_dir_path} · {rule.auto_trigger_sync ? "整理后触发入库" : "不触发入库"}</p>}
-      {rule && <div className="flex gap-2">
+      {rule && !atRoot && <label className="flex items-center gap-2 text-sm"><Input type="checkbox" checked={renameOnly} disabled={busy} onChange={e => setRenameOnly(e.target.checked)} />原地改名</label>}
+      {rule && !renameOnly && <p className="text-xs text-secondary wrap-anywhere">归档至 {target?.path ?? rule.target_dir_path} · {rule.auto_trigger_sync ? "整理后触发入库" : "不触发入库"}</p>}
+      {rule && !renameOnly && <div className="flex gap-2">
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => setPicking(true)}>更改本次归档目标</Button>
         {target && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDestination(undefined)}>恢复默认目标</Button>}
         {picking && <DirectoryBrowser call={call} accountId={account.id} onClose={() => setPicking(false)}
           onSelect={dir => { setDestination({key, dir}); setPicking(false); }} />}
       </div>}
       {page && rule && !atRoot && !!picked.length && !error && <OrganizerLivePreview
-        revision={key} account={account.id} source={page.current} selected={listingEntries(page).filter(e => selected.has(e.file_id))}
-        config={{...rule.config, addon_order:order}} target={target?.path ?? rule.target_dir_path} busy={busy || loading}
-        check={review => preview(rule, page, picked, rule.config.addons?.length ? order : undefined, target, review)} />}
-      <p className="text-xs text-muted">{atRoot ? "请先进入独立的下载目录。根目录仅供浏览。" : "文件夹会递归整理。单选视频时请同时勾选需要的同级字幕。搜索不会取消已有勾选。"}</p>
+        revision={key + String(renameOnly)} account={account.id} source={page.current} selected={listingEntries(page).filter(e => selected.has(e.file_id))}
+        config={{...rule.config, addon_order:order,...(renameOnly ? {rename_only:true,cleanup_mode:"KEEP" as const,append_folder:undefined,merge_existing_folders:false} : {})}} target={renameOnly ? page.current.path : target?.path ?? rule.target_dir_path} busy={busy || loading}
+        check={review => preview(rule, page, picked, rule.config.addons?.length ? order : undefined, renameOnly ? undefined : target, review, renameOnly || undefined)} />}
+      <p className="text-xs text-muted">{atRoot ? "请先进入独立的下载目录。根目录仅供浏览。" : renameOnly ? "只改名已选视频与配套字幕，不移动、不清理。请勿选择文件夹。" : "文件夹会递归整理。单选视频时请同时勾选需要的同级字幕。搜索不会取消已有勾选。"}</p>
     </div>
     {error && <p role="alert" className="p-4 text-danger">{error}</p>}
     {page && !atRoot && <label className="flex items-center gap-3 border-b border-line px-4 py-2 text-xs text-secondary">

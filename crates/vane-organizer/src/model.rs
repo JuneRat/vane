@@ -61,6 +61,9 @@ impl OrganizerRule {
             ));
         }
         let manual = params.source_dir_id.is_empty() && params.source_dir_path.is_empty();
+        if params.config.rename_only {
+            return Err(OrganizerError::InvalidRule("原地改名仅限本次手动选择"));
+        }
         if manual
             && (params.config.check_minutes.is_some()
                 || params.config.auto_execute
@@ -182,6 +185,39 @@ impl OrganizerRule {
         Self::restore_lifecycle(p, self.enabled, self.retired_at)
     }
 
+    /// Only this transient binding can alias the two roots. It cannot be saved as a rule.
+    pub fn rename_selection(
+        &self,
+        id: &str,
+        path: &str,
+        order: Option<&[String]>,
+    ) -> Result<(Self, PlanBinding), OrganizerError> {
+        if !self.manual() || !canonical_id(id) || id == "0" {
+            return Err(OrganizerError::InvalidRule("请选择非根目录下的文件"));
+        }
+        let mut rule = self.clone();
+        let p = &mut rule.params;
+        p.source_dir_id = id.into();
+        p.target_dir_id = id.into();
+        p.source_dir_path = valid_path(path)?;
+        p.target_dir_path = p.source_dir_path.clone();
+        p.trash_dir_id = None;
+        p.trash_dir_path = None;
+        p.config.rename_only = true;
+        p.config.cleanup_mode = CleanupMode::Keep;
+        p.config.append_folder = None;
+        p.config.merge_existing_folders = false;
+        if let Some(order) = order {
+            p.config.addon_order = order.to_vec();
+        }
+        p.config = OrganizerEngine::new(p.config.clone())?.config().clone();
+        let mut b = rule.binding()?;
+        b.rule_hash = self.fingerprint()?;
+        b.manual_source_path = Some(rule.params.source_dir_path.clone());
+        b.manual_target_path = b.manual_source_path.clone();
+        Ok((rule, b))
+    }
+
     pub fn with_selection(
         &self,
         id: &str,
@@ -223,6 +259,17 @@ impl OrganizerRule {
             .binding
             .as_ref()
             .ok_or(OrganizerError::InvalidSnapshot("missing binding"))?;
+        if plan.snapshot().config.rename_only {
+            return self
+                .rename_selection(
+                    &b.source_dir_id,
+                    b.manual_source_path
+                        .as_deref()
+                        .ok_or(OrganizerError::InvalidSnapshot("missing source"))?,
+                    Some(&plan.snapshot().config.addon_order),
+                )
+                .map(|v| v.0);
+        }
         self.at_target(
             b.manual_target_path
                 .as_deref()
@@ -234,6 +281,17 @@ impl OrganizerRule {
         let Some(binding) = &plan.snapshot().binding else {
             return Ok(false);
         };
+        if plan.snapshot().config.rename_only {
+            let Some(path) = binding.manual_source_path.as_deref() else {
+                return Ok(false);
+            };
+            let (rule, b) = self.rename_selection(
+                &binding.source_dir_id,
+                path,
+                Some(&plan.snapshot().config.addon_order),
+            )?;
+            return Ok(&b == binding && rule.params.config == plan.snapshot().config);
+        }
         let expected = match (self.manual(), binding.manual_source_path.as_deref()) {
             (true, Some(path)) => {
                 self.with_selection(
@@ -361,7 +419,15 @@ impl PlanSnapshot {
                 || binding.source_dir_id == "0"
                 || !canonical_id(&binding.target_dir_id)
                 || binding.target_dir_id == "0"
-                || binding.source_dir_id == binding.target_dir_id
+                || (binding.source_dir_id == binding.target_dir_id) != self.config.rename_only
+                || (self.config.rename_only
+                    && (binding.manual_source_path.is_none()
+                        || binding.manual_source_path != binding.manual_target_path
+                        || binding.trash_dir_id.is_some()
+                        || self
+                            .entries
+                            .iter()
+                            .any(|e| e.parent_id != binding.source_dir_id || e.is_dir)))
                 || binding.manual_target_path.as_ref().is_some_and(|path| {
                     binding.manual_source_path.is_none()
                         || valid_path(path).ok().as_ref() != Some(path)
@@ -519,6 +585,7 @@ pub enum ItemStatus {
     SkipInvalidName,
     SkipIsolated,
     SkipDownloading,
+    SkipUnchanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

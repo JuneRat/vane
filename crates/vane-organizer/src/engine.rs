@@ -41,6 +41,17 @@ impl OrganizerEngine {
         extensions: &[String],
     ) -> Result<Self, OrganizerError> {
         config.validate_addons()?;
+        if config.rename_only
+            && (config.auto_execute
+                || config.cleanup_mode != CleanupMode::Keep
+                || config.append_folder.is_some()
+                || config.merge_existing_folders
+                || config.inbox_baseline.is_some())
+        {
+            return Err(OrganizerError::InvalidRule(
+                "原地改名不允许自动执行、归档或清理",
+            ));
+        }
         if let Some(b) = &config.inbox_baseline
             && (b.protected.len() > super::MAX_PROTECTED
                 || b.downloading.len() > super::MAX_ENTRIES
@@ -582,7 +593,23 @@ impl OrganizerEngine {
             {
                 self.protect_leftovers(&mut item);
             }
-            if let Some(folder) = &self.config.append_folder {
+            if self.config.rename_only {
+                item.folder_name = None;
+                for file in &mut item.files {
+                    file.directories.clear();
+                }
+                if item.status == ItemStatus::Ready {
+                    if item
+                        .files
+                        .iter()
+                        .any(|f| occupied.contains(&collision_key(&f.target_name)))
+                    {
+                        item.skip(ItemStatus::SkipTargetExists);
+                    } else if item.files.iter().all(|f| f.source.name == f.target_name) {
+                        item.skip(ItemStatus::SkipUnchanged);
+                    }
+                }
+            } else if let Some(folder) = &self.config.append_folder {
                 if item.status == ItemStatus::Ready
                     && !self.append_allowed(
                         &item,
@@ -635,7 +662,14 @@ impl OrganizerEngine {
             .enumerate()
             .filter(|(_, item)| item.status == ItemStatus::Ready)
         {
-            if self.config.append_folder.is_none() && !self.config.merge_existing_folders {
+            if self.config.rename_only {
+                for f in &item.files {
+                    append_names
+                        .entry((String::new(), String::new(), collision_key(&f.target_name)))
+                        .or_default()
+                        .insert(i);
+                }
+            } else if self.config.append_folder.is_none() && !self.config.merge_existing_folders {
                 if let Some(name) = &item.folder_name {
                     folders.entry(collision_key(name)).or_default().insert(i);
                 }

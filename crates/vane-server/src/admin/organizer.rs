@@ -804,7 +804,7 @@ fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value
             }
         }
     }
-    json!({"target_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_target_path.as_deref()),"addon_order":plan.snapshot().config.addon_order,"source_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_source_path.as_deref()),"run_id":id,"rule_id":rule,"rule_hash":plan.snapshot().binding.as_ref().map(|b| &b.rule_hash),"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
+    json!({"rename_only":plan.snapshot().config.rename_only,"target_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_target_path.as_deref()),"addon_order":plan.snapshot().config.addon_order,"source_path":plan.snapshot().binding.as_ref().and_then(|b| b.manual_source_path.as_deref()),"run_id":id,"rule_id":rule,"rule_hash":plan.snapshot().binding.as_ref().map(|b| &b.rule_hash),"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
         "naming_groups":plan.naming_groups(),"naming_candidates":plan.snapshot().naming_candidates,"naming_issues":plan.snapshot().naming_issues,"ai_fallback_enabled":plan.snapshot().config.ai_fallback_enabled,"superseded_by":null,"execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":enabled})
 }
 
@@ -819,6 +819,8 @@ pub(super) struct Selection {
     rule_hash: String,
     parent_id: String,
     parent_path: String,
+    #[serde(default)]
+    rename_only: bool,
     ids: Vec<String>,
 }
 
@@ -858,6 +860,7 @@ pub(super) async fn selection(
                 (Some(id), Some(path)) => Some((id, path)),
                 _ => return Err(ApiError::bad_request("请选择完整的归档目标")),
             },
+            body.rename_only,
         )
         .await?;
         let plan = review(plan, body.review)?;

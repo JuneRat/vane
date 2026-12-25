@@ -250,6 +250,86 @@ impl Destination {
     }
 }
 
+// The complete sibling listing reserves even unselected names. A dependency
+// can only be released by another rename selected in this very execution.
+fn in_place_commands(
+    plan: &OrganizerPlan,
+    selected: &[String],
+    parent: &str,
+) -> Result<Vec<ExecutionCommand>, Error> {
+    let key = |s: &str| s.nfc().collect::<String>().to_lowercase();
+    let mut occupied: BTreeSet<_> = plan
+        .snapshot()
+        .existing_target_names
+        .iter()
+        .map(|s| key(s))
+        .collect();
+    for entry in &plan.snapshot().entries {
+        if !occupied.insert(key(&entry.name)) {
+            return Err(invalid("ambiguous sibling name"));
+        }
+    }
+    let mut pending = BTreeMap::new();
+    let mut targets = BTreeSet::new();
+    for id in selected {
+        let item = plan
+            .items()
+            .iter()
+            .find(|i| i.item_id() == id && i.status() == ItemStatus::Ready)
+            .ok_or_else(|| invalid("non-ready rename"))?;
+        for file in item.files() {
+            let e = file.source();
+            if e.parent_id != parent
+                || e.is_dir
+                || !valid_name(file.target_name())
+                || extension(&e.name) != extension(file.target_name())
+            {
+                return Err(invalid("invalid rename source or extension"));
+            }
+            if e.sha1.is_none() || e.size_bytes.parse::<u64>().map_or(true, |n| n == 0) {
+                return Err(Error::UnsupportedExecution(
+                    ExecutionBlockReason::MissingFileIdentity,
+                ));
+            }
+            if e.name == file.target_name() {
+                continue;
+            }
+            if !targets.insert(key(file.target_name()))
+                || pending.insert(key(&e.name), file).is_some()
+            {
+                return Err(invalid("duplicate rename"));
+            }
+        }
+    }
+    if pending.is_empty() {
+        return Err(invalid("no rename required"));
+    }
+    let mut result = Vec::new();
+    while !pending.is_empty() {
+        let Some(name) = pending
+            .iter()
+            .find(|(_, f)| !occupied.contains(&key(f.target_name())))
+            .map(|(k, _)| k.clone())
+        else {
+            return Err(Error::UnsupportedExecution(
+                ExecutionBlockReason::RenameCycle,
+            ));
+        };
+        let f = pending
+            .remove(&name)
+            .ok_or_else(|| invalid("missing rename"))?;
+        occupied.remove(&name);
+        occupied.insert(key(f.target_name()));
+        result.push(ExecutionCommand::RenameFile {
+            file_id: f.source().file_id.clone(),
+            directory_step: None,
+            target_dir_id: Some(parent.into()),
+            name: f.target_name().into(),
+        });
+    }
+    Ok(result)
+}
+
 fn commands(
     plan: &OrganizerPlan,
     selected: &[String],
@@ -279,6 +359,9 @@ fn commands(
     let ids: BTreeSet<_> = selected.iter().collect();
     if ids.len() != selected.len() {
         return Err(invalid("duplicate selection"));
+    }
+    if plan.snapshot().config.rename_only {
+        return in_place_commands(plan, selected, &binding.source_dir_id);
     }
     let key = |name: &str| name.nfc().collect::<String>().to_lowercase();
     let existing_trash: BTreeSet<String> = plan

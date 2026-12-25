@@ -60,7 +60,20 @@ impl ExecutionCompletion {
         }
         let effective = rule.plan_target(plan)?;
         let mut directories = Vec::new();
-        if let Some(name) = &snapshot.rule.config.append_folder {
+        if plan.snapshot().config.rename_only {
+            let p = effective.params();
+            directories.push(ArchivedDirectory {
+                step_index: 0,
+                directory_id: p.source_dir_id.clone(),
+                name: p
+                    .source_dir_path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                absolute_path: p.source_dir_path.clone(),
+            });
+        } else if let Some(name) = &snapshot.rule.config.append_folder {
             for command in journal.commands() {
                 if let ExecutionCommand::CreateDirectory {
                     parent_id,

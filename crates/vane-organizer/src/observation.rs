@@ -207,6 +207,36 @@ impl<R: DirectoryReader> CompleteScan<R> {
         trash: Option<&FileId>,
         engine: &crate::OrganizerEngine,
     ) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ObservationError<R::Error>> {
+        if engine.config().rename_only {
+            let mut selected = self.selection.take().ok_or(ObservationError::Incomplete)?;
+            let mut entries = Vec::new();
+            let mut occupied = Vec::new();
+            for e in self.list(source).await? {
+                if !selected.remove(e.file_id.as_str()) {
+                    occupied.push(e.name);
+                    continue;
+                }
+                if e.is_dir {
+                    return Err(ObservationError::Incomplete);
+                }
+                let (file_id, f) =
+                    observed_execution_fact(e).map_err(|_| ObservationError::Incomplete)?;
+                entries.push(InputEntry {
+                    file_id,
+                    parent_id: f.parent_id,
+                    relative_path: f.name.clone(),
+                    name: f.name,
+                    is_dir: f.is_dir,
+                    size_bytes: f.size_bytes,
+                    sha1: f.sha1,
+                    mtime: f.mtime,
+                });
+            }
+            if !selected.is_empty() {
+                return Err(ObservationError::Incomplete);
+            }
+            return Ok((entries, occupied, vec![]));
+        }
         if let Some(b) = &engine.config().inbox_baseline {
             self.protected.clone_from(&b.protected);
         }
@@ -382,6 +412,16 @@ impl<R: DirectoryReader> CompleteScan<R> {
             j.snapshot().plan_hash != plan.hash() || j.snapshot().rule_id != b.rule_id
         }) {
             return Err(ObservationWorldError::BindingChanged);
+        }
+        if plan.snapshot().config.rename_only {
+            let parent =
+                FileId::new(&b.source_dir_id).map_err(|_| ObservationWorldError::BindingChanged)?;
+            return Ok(self
+                .list(&parent)
+                .await?
+                .into_iter()
+                .map(observed_execution_fact)
+                .collect::<Result<_, _>>()?);
         }
         let trash_root = (plan.snapshot().config.cleanup_mode
             == crate::CleanupMode::MoveToTrashDir)

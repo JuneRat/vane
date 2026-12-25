@@ -128,7 +128,7 @@ function Results({entries, config, target, source, busy, check, selected}: Omit<
     {preview.error ? <p role="alert" className="text-xs text-danger">{preview.error}</p> : !result && <p role="status">正在计算…</p>}
     {check && <Button type="button" disabled={busy || !result} onClick={() => check({entries, edits})}>核对执行计划</Button>}
     {result && <div className="max-h-[50vh] overflow-auto">
-      <OrganizerPlanView plan={{...result,source_path:selected ? source.path : undefined}}
+      <OrganizerPlanView plan={{...result,rename_only:config.rename_only,source_path:selected ? source.path : undefined}}
         onCorrect={check ? value => setActive(edits.find(e => e.file_id === value.file_id) ?? value) : undefined} busy={busy}/>
     </div>}
   </section>;

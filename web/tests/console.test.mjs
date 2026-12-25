@@ -4781,6 +4781,10 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   await button("恢复默认组合").click();
   await page.getByText("执行顺序 · 电影策略 → 收藏 → LTX").waitFor();
   await page.getByLabel("启用附加策略 收藏").uncheck();
+  const renameOnly = page.getByLabel("原地改名", {exact:true});
+  await renameOnly.check();
+  assert.equal(await button("更改本次归档目标").count(), 0);
+  await renameOnly.uncheck();
   await button("更改本次归档目标").click();
   await page.getByRole("region",{name:"网盘目录选择"}).getByRole("button",{name:/家庭电影/}).click();
   await button("选择当前目录").click();

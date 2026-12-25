@@ -220,6 +220,26 @@ impl IsolationCheck {
             }
             return Ok(());
         }
+        if p.config.rename_only {
+            if self
+                .roots
+                .get(&p.source_dir_id)
+                .is_none_or(|root| root.path != p.source_dir_path)
+            {
+                return Err(WorkflowError::PathChanged);
+            }
+            for record in &self.records {
+                if record.kind != "policy" && self.overlap(&p.source_dir_id, &record.source_id)? {
+                    return Err(WorkflowError::Overlap);
+                }
+                if let Some(trash) = &record.trash_id
+                    && self.overlap(&p.source_dir_id, trash)?
+                {
+                    return Err(WorkflowError::Overlap);
+                }
+            }
+            return Ok(());
+        }
         let mut own = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
         own.extend(p.trash_dir_id.as_deref());
         for (i, a) in own.iter().enumerate() {
@@ -362,6 +382,7 @@ pub(crate) async fn scan_plan<E: From<WorkflowError>>(
     Ok(plan)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn selected_plan(
     app: &App,
     row: &repo::RuleRow,
@@ -370,9 +391,17 @@ pub(crate) async fn selected_plan(
     ids: &[String],
     order: Option<&[String]>,
     target: Option<(&str, &str)>,
+    rename_only: bool,
 ) -> WorkflowResult<OrganizerPlan> {
     let policy = row.rule()?;
-    let (rule, binding) = policy.with_selection(parent, path, order, target)?;
+    let (rule, binding) = if rename_only {
+        if target.is_some() {
+            return Err(WorkflowError::Invalid("原地改名不能指定归档目标"));
+        }
+        policy.rename_selection(parent, path, order)?
+    } else {
+        policy.with_selection(parent, path, order, target)?
+    };
     let (plan, roots) =
         observe(app, row.account_id, &rule, binding, Some(ids), None, false).await?;
     roots.recheck(app).await?;

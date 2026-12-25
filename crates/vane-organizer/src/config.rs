@@ -109,6 +109,8 @@ pub struct OrganizerRuleConfig {
     pub check_minutes: Option<u16>,
     #[serde(skip_serializing_if = "is_false")]
     pub auto_execute: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub rename_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inbox_baseline: Option<InboxBaseline>,
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -199,6 +201,7 @@ impl Default for OrganizerRuleConfig {
             layout: None,
             check_minutes: None,
             auto_execute: false,
+            rename_only: false,
             inbox_baseline: None,
             isolated_sources: Default::default(),
             isolation_revision: None,
