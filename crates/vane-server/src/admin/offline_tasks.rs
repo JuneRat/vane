@@ -225,26 +225,71 @@ pub(super) async fn list(
     let app = &state.app;
     let (info, driver, cell) = account(app, AccountId::from_uuid(id)).await?;
     let mut cached = cell.lock().await;
-    if let Some(page) = cached.pages.get(&query.page)
+    let snapshot = load_page(app, id, &info, driver, &mut cached, query.page).await;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response())
+}
+
+// Share page one with the management UI. Other pages only contribute known
+// vetoes. Absence from a page never proves a download has completed.
+pub(crate) async fn download_holds(
+    app: &App,
+    id: Uuid,
+    inbox: &str,
+    entries: &[vane_organizer::InputEntry],
+) -> ApiResult<std::collections::BTreeSet<String>> {
+    let (info, driver, cell) = account(app, AccountId::from_uuid(id)).await?;
+    let mut cached = cell.lock().await;
+    let page = load_page(app, id, &info, driver, &mut cached, 1).await;
+    if page.error.is_some() {
+        return Err(ApiError::conflict("无法核实下载状态"));
+    }
+    let mut holds = std::collections::BTreeSet::new();
+    for task in cached.pages.values().flat_map(|p| &p.snapshot.tasks) {
+        if task.status == OfflineTaskStatus::Completed.as_str() {
+            continue;
+        }
+        if let Some(file) = &task.file_id {
+            holds.insert(file.clone());
+        }
+        if let Some(parent) = &task.wp_path_id {
+            if parent != inbox {
+                holds.insert(parent.clone());
+            } else if task.file_id.is_none() {
+                return Ok(entries.iter().map(|e| e.file_id.clone()).collect());
+            }
+        }
+    }
+    Ok(entries
+        .iter()
+        .filter(|e| holds.contains(&e.file_id))
+        .map(|e| e.file_id.clone())
+        .collect())
+}
+
+async fn load_page(
+    app: &App,
+    id: Uuid,
+    info: &crate::AccountInfo,
+    driver: &dyn CloudDownloads,
+    cached: &mut Cached,
+    number: u32,
+) -> Page {
+    if let Some(page) = cached.pages.get(&number)
         && is_fresh(page.attempted)
     {
-        return Ok((
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(page.snapshot.clone()),
-        )
-            .into_response());
+        return page.snapshot.clone();
     }
     let attempted = Instant::now();
     let result = async {
         let _slot = slot(app).await?;
         app.upstream
             .call(
-                &info,
+                info,
                 Channel::List,
                 QuotaClass::Incremental,
                 Duration::from_secs(3),
                 Duration::from_secs(30),
-                |creds| async move { driver.offline_tasks(&creds, query.page).await },
+                |creds| async move { driver.offline_tasks(&creds, number).await },
             )
             .await
             .map_err(super::upstream_call_error)
@@ -259,10 +304,10 @@ pub(super) async fn list(
             tracing::warn!(account=%id,"cloud download list unavailable");
             let mut page = cached
                 .pages
-                .get(&query.page)
+                .get(&number)
                 .map(|p| p.snapshot.clone())
                 .unwrap_or(Page {
-                    page: query.page,
+                    page: number,
                     page_count: None,
                     count: None,
                     next_page: None,
@@ -275,7 +320,7 @@ pub(super) async fn list(
         }
     };
     if cached.pages.len() >= 8
-        && !cached.pages.contains_key(&query.page)
+        && !cached.pages.contains_key(&number)
         && let Some(oldest) = cached
             .pages
             .iter()
@@ -285,13 +330,13 @@ pub(super) async fn list(
         cached.pages.remove(&oldest);
     }
     cached.pages.insert(
-        query.page,
+        number,
         CachedPage {
             attempted,
             snapshot: snapshot.clone(),
         },
     );
-    Ok(([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response())
+    snapshot
 }
 
 #[derive(Deserialize)]

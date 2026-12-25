@@ -366,6 +366,7 @@ async fn protect_stock(
                     _ => WorkflowError::Scan(e).into(),
                 })?;
                 p.config.inbox_baseline = Some(vane_organizer::InboxBaseline {
+                    downloading: Default::default(),
                     revision,
                     protected,
                 });

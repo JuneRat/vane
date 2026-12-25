@@ -518,6 +518,7 @@ pub enum ItemStatus {
     SkipPlanConflict,
     SkipInvalidName,
     SkipIsolated,
+    SkipDownloading,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -13,6 +13,7 @@ const guidance: Record<string, string> = {
   SKIP_NAMING_REQUIRED: "检查命名方案的必填信息，修正后保存为新预演。",
   SKIP_INVALID_NAME: "检查目标名称中的路径分隔符和无效字符。",
   MISSING_FILE_IDENTITY: "请等待下载完成后重新扫描，确认文件大小和 SHA1 可用。",
+  SKIP_DOWNLOADING: "请检查下载任务和未完成的临时文件，完成后再整理。",
   SKIP_ISOLATED: "解除隔离后，请重新扫描以判断能否归档。",
 };
 

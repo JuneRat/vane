@@ -86,6 +86,9 @@ pub struct RenamePipeline {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InboxBaseline {
+    /// Current observation only. Never carried forward by the saved rule.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub downloading: std::collections::BTreeSet<String>,
     pub revision: uuid::Uuid,
     pub protected: std::collections::BTreeSet<String>,
 }

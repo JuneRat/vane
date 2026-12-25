@@ -202,6 +202,7 @@ export type OrganizerSyncPage = {
 export const organizerStatuses: Record<string, string> = {
   READY: "预演就绪",
   SKIP_NAMING_REQUIRED: "未满足命名方案要求",
+  SKIP_DOWNLOADING: "下载待确认",
   SKIP_ISOLATED: "已隔离",
   SKIP_UNMATCHED: "未命中管道规则",
   SKIP_AMBIGUOUS_FOLDER: "文件夹名有歧义",

@@ -527,3 +527,57 @@ fn disposition_restore_authenticates_all_bindings_and_format() {
     unknown["extra"] = serde_json::json!(true);
     assert!(serde_json::from_value::<DispositionSnapshot>(unknown).is_err());
 }
+
+#[test]
+fn automatic_candidates_exclude_conflicts_missing_identity_and_incomplete_subtitles() {
+    let (plan, _, _) = fixture_with_auto(
+        &[
+            "Film-old.mkv",
+            "Other-old.mkv",
+            "Third-old.mkv",
+            "Last-old.mkv",
+        ],
+        true,
+    );
+    let mut snapshot = plan.snapshot().clone();
+    snapshot.existing_target_names.push("Film".into());
+    snapshot
+        .entries
+        .iter_mut()
+        .find(|e| e.file_id == "102")
+        .unwrap()
+        .sha1 = None;
+    let mut sub = snapshot
+        .entries
+        .iter()
+        .find(|e| e.file_id == "101")
+        .unwrap()
+        .clone();
+    sub.file_id = "200".into();
+    sub.name = "Other-old.zh.srt".into();
+    sub.relative_path = sub.name.clone();
+    snapshot.entries.push(sub);
+    snapshot.config.inbox_baseline = Some(crate::InboxBaseline {
+        revision: uuid::Uuid::now_v7(),
+        protected: Default::default(),
+        downloading: ["200".to_owned()].into(),
+    });
+    let plan = OrganizerEngine::new(snapshot.config.clone())
+        .unwrap()
+        .plan_from_snapshot(snapshot)
+        .unwrap();
+    assert!(
+        plan.items()
+            .iter()
+            .any(|i| i.status() == ItemStatus::SkipDownloading)
+    );
+    let last = plan
+        .items()
+        .iter()
+        .find(|i| i.source_id() == "103")
+        .unwrap();
+    assert_eq!(
+        automatic_selection(&plan),
+        Some(vec![last.item_id().to_owned()])
+    );
+}

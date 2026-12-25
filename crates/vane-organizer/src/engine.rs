@@ -43,8 +43,10 @@ impl OrganizerEngine {
         config.validate_addons()?;
         if let Some(b) = &config.inbox_baseline
             && (b.protected.len() > super::MAX_PROTECTED
+                || b.downloading.len() > super::MAX_ENTRIES
                 || b.protected
                     .iter()
+                    .chain(&b.downloading)
                     .any(|id| !super::config::canonical_id(id) || id == "0"))
         {
             return Err(OrganizerError::InvalidRule("存量保护清单无效"));
@@ -488,6 +490,20 @@ impl OrganizerEngine {
         }
         let allow_standalone_subtitles =
             self.config.append_folder.is_some() || self.config.merge_existing_folders;
+        let waiting: BTreeSet<_> = snapshot
+            .entries
+            .iter()
+            .filter(|e| {
+                self.config.inbox_baseline.as_ref().is_some_and(|b| {
+                    b.downloading.contains(&e.file_id)
+                        || matches!(
+                            extension(&e.name).to_ascii_lowercase().as_str(),
+                            "part" | "tmp" | "aria2" | "!qb" | "download" | "crdownload"
+                        )
+                })
+            })
+            .filter_map(|e| e.relative_path.split('/').next())
+            .collect();
         let mut items = Vec::new();
         for root in snapshot
             .entries
@@ -681,6 +697,17 @@ impl OrganizerEngine {
         }
         for i in conflicting {
             items[i].skip(ItemStatus::SkipPlanConflict);
+        }
+        // Reserve names and shared subtitles before withholding incomplete sources.
+        for item in &mut items {
+            if waiting.contains(item.source.source_name.as_str())
+                || item
+                    .files
+                    .iter()
+                    .any(|f| waiting.contains(f.source.relative_path.as_str()))
+            {
+                item.skip(ItemStatus::SkipDownloading);
+            }
         }
         if traces.exceeded {
             return Err(OrganizerError::WorkLimit);

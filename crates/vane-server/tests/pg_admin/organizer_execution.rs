@@ -1745,7 +1745,13 @@ async fn organizer_waiting_is_bounded_times_out_and_cancellation_releases_capaci
     }).await;
 }
 
-async fn authorize_with_stock(fx: &Fixture, rule: Uuid) {
+async fn authorize_with_stock(fx: &Fixture, rule: Uuid, wire: &MockServer) {
+    Mock::given(path("/open/offline/get_task_list"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"state":true,"code":0,"data":{"page":1,"page_count":1,"count":1,"tasks":[{"info_hash":"0123456789abcdef0123456789abcdef012","status":1,"file_id":"103","wp_path_id":"10"}]}}),
+        ))
+        .mount(wire)
+        .await;
     let items = fx.storage.dirs.lock().unwrap().remove("10").unwrap();
     set_dir(&fx.storage, "10", vec![hashed("99", "OLD-999.mp4")]);
     let (status, body) = admin_call(
@@ -1760,6 +1766,7 @@ async fn authorize_with_stock(fx: &Fixture, rule: Uuid) {
     assert_eq!(body["protected_count"], 1);
     let mut items = items;
     items.push(hashed("99", "RENAMED-999.mp4"));
+    items.push(hashed("103", "HOLD-103.mp4"));
     set_dir(&fx.storage, "10", items);
 }
 
@@ -1827,7 +1834,7 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
         sqlx::query("UPDATE organizer_checks SET event_due=now()").execute(&pool).await.unwrap();
         tick().await;
         assert!(sqlx::query_scalar::<_, bool>("SELECT stable_hash IS NULL FROM organizer_checks").fetch_one(&pool).await.unwrap());
-        authorize_with_stock(&fx,rule).await;
+        authorize_with_stock(&fx,rule,&wire).await;
         sqlx::query("UPDATE organizer_checks SET event_due=now(),rule_updated_at=(SELECT updated_at FROM organizer_rules WHERE id=organizer_checks.rule_id)")
             .execute(&pool)
             .await
@@ -1899,7 +1906,7 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
         let tick = || tick_organizer(&fx);
 
         enable_live(&fx, true).await;
-        authorize_with_stock(&fx,rule).await;
+        authorize_with_stock(&fx,rule,&wire).await;
         let cookie = fx
             .app
             .key
@@ -2006,7 +2013,7 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
         assert!(stable().await);
         // A changed inbox without a corresponding hint must invalidate the
         // confirmation before any write, even on a healthy event source.
-        fx.storage.dirs.lock().unwrap().get_mut("10").unwrap().push(hashed("103","XYZ-789.mp4"));
+        fx.storage.dirs.lock().unwrap().get_mut("10").unwrap().push(hashed("104","XYZ-789.mp4"));
         advance().await;
         tick().await;
         assert_eq!(p.calls.load(SeqCst), 0);

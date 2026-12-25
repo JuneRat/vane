@@ -681,14 +681,55 @@ fn automatic_selection(plan: &OrganizerPlan) -> Option<Vec<String>> {
     if !plan.snapshot().config.auto_execute {
         return None;
     }
-    let mut ids = Vec::new();
+    let key = |name: &str| name.nfc().collect::<String>().to_lowercase();
+    let trash: BTreeSet<_> = plan
+        .snapshot()
+        .existing_trash_names
+        .iter()
+        .map(|name| key(name))
+        .collect();
+    let mut blocked = BTreeSet::new();
+    let mut ready = Vec::new();
     for item in plan.items() {
-        match item.status() {
-            ItemStatus::Ready => ids.push(item.item_id().to_owned()),
-            ItemStatus::SkipIsolated => continue,
-            _ => return None,
+        if item.status() == ItemStatus::SkipIsolated {
+            continue;
+        }
+        let folder = plan
+            .snapshot()
+            .config
+            .append_folder
+            .as_deref()
+            .or(item.folder_name())
+            .map(&key);
+        let eligible = item.status() == ItemStatus::Ready
+            && item.files().iter().all(|f| {
+                f.source().sha1.is_some()
+                    && f.source().size_bytes.parse::<u64>().is_ok_and(|n| n > 0)
+            })
+            && !(item.remove_source_dir()
+                && (trash.contains(&key(&item.source().source_name))
+                    || item.cleanup().iter().any(|e| {
+                        !e.is_dir
+                            && (is_subtitle(&e.name)
+                                || plan
+                                    .snapshot()
+                                    .video_extensions
+                                    .iter()
+                                    .any(|ext| ext.eq_ignore_ascii_case(extension(&e.name))))
+                    })));
+        if let Some(folder) = folder {
+            if eligible {
+                ready.push((folder, item));
+            } else {
+                blocked.insert(folder);
+            }
         }
     }
+    let ids: Vec<_> = ready
+        .into_iter()
+        .filter(|(folder, _)| !blocked.contains(folder))
+        .map(|(_, item)| item.item_id().to_owned())
+        .collect();
     if ids.is_empty() {
         return None;
     }

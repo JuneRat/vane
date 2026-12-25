@@ -640,6 +640,7 @@ mod tests {
         let engine = crate::OrganizerEngine::new(crate::OrganizerRuleConfig {
             auto_execute: true,
             inbox_baseline: Some(crate::InboxBaseline {
+                downloading: Default::default(),
                 revision: uuid::Uuid::now_v7(),
                 protected: ["30".into(), "31".into()].into(),
             }),

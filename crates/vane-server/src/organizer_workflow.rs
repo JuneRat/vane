@@ -497,6 +497,26 @@ async fn observe(
     )
     .await?;
     check.rule(rule)?;
+    let engine = if automatic
+        && !entries.is_empty()
+        && app
+            .provider(info.driver_kind().as_str())
+            .downloads
+            .is_some()
+    {
+        let mut config = engine.config().clone();
+        config
+            .inbox_baseline
+            .as_mut()
+            .ok_or(WorkflowError::Inactive)?
+            .downloading =
+            crate::admin::offline_tasks::download_holds(app, account, &p.source_dir_id, &entries)
+                .await
+                .map_err(|_| WorkflowError::ScanChanged)?;
+        OrganizerEngine::with_video_extensions(config, &exts)?
+    } else {
+        engine
+    };
     let plan = engine.plan_with_trash(entries, names, trash_names, Some(binding))?;
     Ok((plan, check))
 }
