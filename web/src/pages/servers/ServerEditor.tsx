@@ -9,6 +9,7 @@ import {
 } from "../../components/ui/FormControls";
 import { useState, type ReactNode } from "react";
 import type { Server, Library } from "../../api";
+import { jellyfinFirstScanHint } from "../../lib/mediaRefresh";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { Modal } from "../../components/ui/Modal";
 import { href, navigate } from "../../lib/router";
@@ -246,6 +247,9 @@ export function ServerEditor({
               </Field>
             </FieldGrid>
 
+            {!server && v.server_kind === "JELLYFIN" && (
+              <p className="text-xs text-secondary">{jellyfinFirstScanHint}</p>
+            )}
             <p className="text-xs text-secondary">请到 Jellyfin 或 Emby 控制台的 API 密钥页面创建密钥。上游地址填写原媒体服务器地址。遇到 401 时请核对服务器和密钥，填写新密钥后可测试当前草稿。{server && "留空时，顶部测试按钮只检查已保存的配置。"}</p>
             <Button type="button" variant="secondary" disabled={busy || reading || !v.upstream_url || !key} onClick={() => void act(async () => {
               setLibraries([]);

@@ -588,6 +588,7 @@ test("single-page task form chains task creation, media bindings and prewarm", a
   assert.equal(await binding.isChecked(), false);
   await binding.click();
   assert.ok(await page.getByRole("button",{name:"创建同步目录"}).isDisabled());
+  assert.equal(await page.getByText(/建议先生成 STRM/).count(), 0);
   await page.getByLabel("绑定媒体库 nas-emby").selectOption("cinema");
   await page.getByRole("switch",{name:/创建后自检/}).click();
   await page.locator("summary").filter({hasText:"播放预热"}).click();
@@ -5459,9 +5460,10 @@ test("inline server creation preserves task draft and never binds implicitly", a
   const page = await consolePage(t,{handle(req){
     const path = new URL(req.url()).pathname;
     if (req.method()==="POST") writes.push(path);
+    if(path==="/api/v1/media-servers/added/libraries") return {json:[]};
     if(path==="/api/v1/media-servers") {
       if(req.method()==="POST") {
-        servers.push(server("added","新增服务器"));
+        servers.push(server("added","新增服务器",{server_kind:req.postDataJSON().server_kind}));
         return {json:servers[0]};
       }
       return {json:servers};
@@ -5472,12 +5474,19 @@ test("inline server creation preserves task draft and never binds implicitly", a
   await name.fill("保留目录名称");
   await page.getByRole("button",{name:"添加媒体服务器"}).click();
   const dialog = page.getByRole("dialog",{name:"添加媒体服务器"});
+  const hint = page.getByText(/建议先生成 STRM.*手动扫描一次媒体库/);
+  assert.equal(await hint.count(), 0);
+  await dialog.getByLabel("服务类型").selectOption("JELLYFIN");
+  await hint.waitFor();
   await dialog.getByLabel("服务器名称").fill("新增服务器");
   await dialog.getByLabel("上游地址").fill("http://192.168.1.20:8096");
   await dialog.getByLabel("API Key").fill("PRIVATE-SERVER-KEY");
   await dialog.getByRole("button",{name:"保存服务器"}).first().click();
   await dialog.waitFor({state:"hidden"});
   assert.equal(await page.getByRole("switch",{name:/新增服务器/}).isChecked(),false);
+  assert.equal(await hint.count(), 0);
+  await page.getByRole("switch",{name:/新增服务器/}).click();
+  await hint.waitFor();
   assert.equal(await name.inputValue(),"保留目录名称");
   assert.deepEqual(writes,["/api/v1/media-servers"]);
   assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes("PRIVATE-SERVER-KEY")),false);

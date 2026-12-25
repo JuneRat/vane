@@ -1,3 +1,4 @@
+import { jellyfinFirstScanHint } from "../../lib/mediaRefresh";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { mappedRoots } from "../../lib/mappedRoots";
 import { Select, Switch } from "../../components/ui/FormControls";
@@ -62,7 +63,6 @@ export function MediaBindings({
             if (!server?.enabled || !b.library_id || !task.enabled) return null;
             return <div key={server.id} className="space-y-2 text-xs text-muted">
               <p className="wrap-anywhere">输出目录 {task.local_root} → {server.name} · 库 ID {b.library_id}。可稍后处理，不会重扫网盘或重写 STRM。</p>
-              {server.server_kind === "JELLYFIN" && <p>空库可能需要在 Jellyfin 手动扫描。刷新受理后请到目标库确认收录。</p>}
               <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={async () => {
                 if (await confirmAction("刷新 " + server.name + " 的目标库 " + b.library_id + "？将通知该库扫描，范围可能大于输出目录 " + task.local_root + "。")) {
                   void act(async () => { await call(`${base}/sync-tasks/${task.id}/media-refresh`, "POST", bindingInput(b)); }, "已提交刷新，请在媒体刷新状态中查看结果");
@@ -171,6 +171,7 @@ function LibraryPicker({ server, binding, call, localRoot, onSelect }: {
         <RefreshCw size={12} />{query.error ? "重新读取" : "读取媒体库"}
       </Button>}
     </div>
+    {server.server_kind === "JELLYFIN" && <p className="text-xs text-secondary">{jellyfinFirstScanHint}</p>}
     {!server.enabled ? <p className="text-xs text-muted">服务器已停用，暂不读取媒体库。</p>
       : query.error ? <p role="alert" className="text-xs text-warn">读取失败，请检查服务器连接和 API Key 后重试。当前选择已保留。</p>
       : query.loading ? <p role="status" className="text-xs text-muted">正在读取媒体库…</p>

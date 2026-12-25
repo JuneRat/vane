@@ -1,6 +1,9 @@
 import type { MediaRefreshBlocker, MediaRefreshState } from "../api";
 import type { Tone } from "../components/ui/Badge";
 
+export const jellyfinFirstScanHint =
+  "建议先生成 STRM，再在 Jellyfin 中创建媒体库。首次入库后若看不到影片，请在 Jellyfin 中手动扫描一次媒体库，无需重新入库。";
+
 export const refreshStates: Record<MediaRefreshState, { label: string; tone: Tone; help: string }> = {
   idle: { label: "暂无记录", tone: "neutral", help: "尚无刷新记录，下一次入库完成后会自动交接。" },
   pending: { label: "等待刷新", tone: "info", help: "正在等待合并入库更新或可用执行名额。" },
