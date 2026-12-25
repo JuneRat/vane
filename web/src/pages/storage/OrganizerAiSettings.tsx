@@ -1,7 +1,8 @@
 import { useState } from "react";
 import type { Call } from "../../api";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
-import { useUnsavedChanges, confirmDiscard } from "../../hooks/useUnsavedChanges";
+import { confirmAction } from "../../components/ui/ConfirmDialog";
+import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { Button } from "../../components/ui/Button";
 import { Drawer } from "../../components/ui/Drawer";
 import { Field, Input, Select } from "../../components/ui/FormControls";
@@ -15,10 +16,10 @@ export function OrganizerAiSettings({ call, onClose }: { call: Call; onClose: ()
   const providers = query.data?.providers || [];
   const initial = providers.find(p => p.slot === slot) || (slot === 1 ? query.data : undefined)
     || { version: null, endpoint: "", model: "", response_mode: "json_schema" as const, api_key_configured: false };
-  return <Drawer title="AI 命名接口" onClose={() => void confirmDiscard().then((ok) => { if (ok) onClose(); })}>
-    {query.error && <p role="alert">{query.error}</p>}
-    {query.data ? <SettingsForm key={slot} slot={slot} setSlot={setSlot} providers={providers} call={call} initial={initial} onClose={onClose} /> : <p>正在读取接口配置…</p>}
+  if (!query.data) return <Drawer title="AI 命名接口" onClose={onClose}>
+    {query.error ? <p role="alert">{query.error}</p> : <p>正在读取接口配置…</p>}
   </Drawer>;
+  return <SettingsForm key={slot} slot={slot} setSlot={setSlot} providers={providers} call={call} initial={initial} onClose={onClose} />;
 }
 function SettingsForm({ call, initial, onClose, slot, setSlot, providers }: { call: Call; initial: Settings; onClose: () => void; slot: number; setSlot: (slot: number) => void; providers: Provider[] }) {
   const [endpoint, setEndpoint] = useState(initial.endpoint);
@@ -30,7 +31,10 @@ function SettingsForm({ call, initial, onClose, slot, setSlot, providers }: { ca
   const [error, setError] = useState("");
   const dirty = useUnsavedChanges(endpoint !== initial.endpoint || model !== initial.model || mode !== initial.response_mode || !!key);
   const body = () => ({ slot, expected_version: initial.version, endpoint, model, response_mode: mode, api_key: key || null });
-  return <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); if (busy) return; setBusy(true); setError(""); try { await call("/api/v1/settings/organizer-ai", "PUT", body()); setKey(""); dirty.current = false; onClose(); } catch (e) { setError(e instanceof Error ? e.message : "保存失败"); } finally { setBusy(false); } }}>
+  const confirmDiscard = async () => !dirty.current || await confirmAction("放弃尚未保存的 AI 接口设置？");
+  const cancel = async () => { if (!busy && await confirmDiscard()) onClose(); };
+  return <Drawer title="AI 命名接口" onClose={cancel}>
+    <form className="space-y-4" onSubmit={async (e) => { e.preventDefault(); if (busy) return; setBusy(true); setError(""); try { await call("/api/v1/settings/organizer-ai", "PUT", body()); setKey(""); dirty.current = false; onClose(); } catch (e) { setError(e instanceof Error ? e.message : "保存失败"); } finally { setBusy(false); } }}>
     <Field><span>服务编号</span><Select value={slot} disabled={busy} onChange={async e => {
       const next = Number(e.target.value);
       if (await confirmDiscard()) setSlot(next);
@@ -52,6 +56,7 @@ function SettingsForm({ call, initial, onClose, slot, setSlot, providers }: { ca
     }}>测试 AI 接口</Button>
     {testResult && <p role="status" className={`text-xs ${testResult.ok ? "text-ink" : "text-danger"}`}>{testResult.ok ? `接口测试通过（HTTP ${testResult.http_status}），当前输出模式返回的命名结果已通过本地校验。` : namingIssueMessage(testResult.issue || {code:"invalid_response"})}</p>}
     {error && <p role="alert" className="text-xs text-danger">{error}</p>}
-    <div className="flex flex-wrap gap-2"><Button loading={busy} type="submit">保存接口</Button><Button type="button" variant="secondary" disabled={busy} onClick={() => void confirmDiscard().then((ok) => { if (ok) onClose(); })}>取消</Button>{initial.version && <Button type="button" variant="danger" disabled={busy} onClick={async () => { setBusy(true); try { await call("/api/v1/settings/organizer-ai", "DELETE", { slot, expected_version: initial.version }); setKey(""); dirty.current = false; onClose(); } catch (e) { setError(e instanceof Error ? e.message : "移除失败"); } finally { setBusy(false); } }}>移除接口</Button>}</div>
-  </form>;
+    <div className="flex flex-wrap gap-2"><Button loading={busy} type="submit">保存接口</Button><Button type="button" variant="secondary" disabled={busy} onClick={cancel}>取消</Button>{initial.version && <Button type="button" variant="danger" disabled={busy} onClick={async () => { setBusy(true); try { await call("/api/v1/settings/organizer-ai", "DELETE", { slot, expected_version: initial.version }); setKey(""); dirty.current = false; onClose(); } catch (e) { setError(e instanceof Error ? e.message : "移除失败"); } finally { setBusy(false); } }}>移除接口</Button>}</div>
+    </form>
+  </Drawer>;
 }

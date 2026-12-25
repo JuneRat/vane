@@ -110,7 +110,7 @@ export function Open115AppIdInline({
           <code className="font-mono font-semibold text-ink">{value.app_id}</code>
         </div>
         <div className="flex items-center gap-1">
-          {mode === "auth-guard" ? (
+          {mode === "auth-guard" ? onNavigateSettings && (
             <a
               href="#/storage/drivers"
               onClick={() => onNavigateSettings?.()}

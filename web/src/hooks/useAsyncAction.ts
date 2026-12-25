@@ -2,7 +2,7 @@ import { formatError } from "../lib/format";
 import { useCallback, useRef, useState } from "react";
 import type { Action } from "../api";
 import { toast } from "../components/ui/Toast";
-export function useAsyncAction(after: () => Promise<unknown>) {
+export function useAsyncAction(after: () => Promise<unknown>, onError?: (message: string) => void) {
   const [busy, setBusy] = useState(false),
     running = useRef(false),
     afterRef = useRef(after);
@@ -17,11 +17,12 @@ export function useAsyncAction(after: () => Promise<unknown>) {
       if (notice) toast(notice);
       await afterRef.current();
     } catch (e) {
-      toast(formatError(e), true);
+      if (onError) onError(formatError(e));
+      else toast(formatError(e), true);
     } finally {
       running.current = false;
       setBusy(false);
     }
-  }, []);
+  }, [onError]);
   return { act, busy };
 }

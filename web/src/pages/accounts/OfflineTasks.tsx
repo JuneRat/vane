@@ -2,12 +2,9 @@ import { OfflineQuota } from "./OfflineQuota";
 import { downloading, useDownloadFeed } from "./useDownloadFeed";
 import { toast } from "../../components/ui/Toast";
 import { formatError } from "../../lib/format";
-import { useRef, useState } from "react";
-import { ApiError } from "../../api";
+import { useEffect, useRef, useState } from "react";
 import type {
   Account,
-  Directory,
-  OfflineAddResult,
   OfflineTask,
   DirectoryPage,
   Task,
@@ -16,36 +13,24 @@ import { driverOf } from "../../lib/drivers";
 import { useConsole } from "../../lib/console";
 import { bytes, date } from "../../lib/format";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
-import { DirectoryBrowser } from "../../components/domain/DirectoryBrowser";
 import { downloadStatuses as statuses } from "../../lib/labels";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
-import { Modal } from "../../components/ui/Modal";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
-import { Field, Input, Textarea } from "../../components/ui/FormControls";
+import { Input } from "../../components/ui/FormControls";
 import { Progress } from "../../components/ui/Progress";
-import { DownloadCloud, FolderOpen, Plus, RefreshCw, Trash2 } from "lucide-react";
-
-const lines = (text: string) =>
-  text
-    .split(/\r?\n/)
-    .map((v) => v.trim())
-    .filter(Boolean);
+import { DownloadCloud, Plus, RefreshCw, Trash2 } from "lucide-react";
 
 export function OfflineTasks({
   account,
   syncTasks = [],
-  quickAdd = false,
-  closeQuickAdd,
 }: {
   account: Account;
   syncTasks?: Task[];
-  quickAdd?: boolean;
-  closeQuickAdd?: () => void;
 }) {
-  const { call, seconds, idlePaused, overview } = useConsole();
+  const { call, seconds, idlePaused, overview, openDownload, downloadReceipt } = useConsole();
   const driver = driverOf(account);
   const path = `/api/v1/accounts/${account.id}/offline-tasks`;
   const [auto, setAuto] = useState(true);
@@ -54,28 +39,10 @@ export function OfflineTasks({
   const [paths, setPaths] = useState(new Map<string, string>());
   const [submittedPaths, setSubmittedPaths] = useState(new Map<string, string>());
   const [resolving, setResolving] = useState("");
-  const [addOpen, setAddOpen] = useState(false);
-  const closeAdd = () => {
-    setAddOpen(false);
-    if (quickAdd) closeQuickAdd?.();
-  };
-  const [draft, setDraft] = useState(""),
-    [directory, setDirectory] = useState<Directory>({
-      id: "0",
-      name: "根目录",
-      path: "/",
-    });
-  const [browser, setBrowser] = useState(false),
-    [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<string[]>([]),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
-  const [batch, setBatch] = useState<{
-    urls: string[];
-    results: OfflineAddResult[];
-  } | null>(null);
-  const [submitted, setSubmitted] = useState("");
-  const [uncertain, setUncertain] = useState(false);
   const locked = useRef(false);
 
   const active = account.status === "ACTIVE";
@@ -152,10 +119,6 @@ export function OfflineTasks({
   );
   const stale = !!(query.error || snapshot?.error),
     canManage = active && !busy && !query.loading && !stale && !!snapshot?.updated_at;
-  const urls = lines(draft),
-    fingerprint = JSON.stringify([urls, directory.id]);
-  const failed = batch?.results.filter((r) => !r.success) || [];
-
   function begin() {
     if (locked.current || !active) return false;
     locked.current = true;
@@ -168,57 +131,26 @@ export function OfflineTasks({
     locked.current = false;
     setBusy(false);
   }
-  async function add() {
-    if (!canAdd || !urls.length || urls.length > 115 || fingerprint === submitted || !begin())
-      return;
-    setSubmitted(fingerprint);
-    setBatch(null);
-    setUncertain(false);
-    try {
-      const result = await call<{ results: OfflineAddResult[] }>(path, "POST", {
-        urls,
-        wp_path_id: directory.id,
-      });
-      setBatch({ urls, results: result.results });
-      const accepted = result.results.filter((r) => r.success).length;
-      setNotice(`已添加 ${accepted} 项，失败 ${result.results.length - accepted} 项`);
-      if (accepted > 0) {
-        feed.submitted(result.results);
-        setPaths(old => new Map(old).set(directory.id, directory.path));
-        setSubmittedPaths(old => {
-          const next = new Map(old);
-          for (const row of result.results) {
-            if (row.success && row.info_hash) next.set(row.info_hash, directory.path);
-          }
-          return next;
-        });
-        setFilter("全部");
-        setSearch("");
-      }
-      if (accepted === urls.length) {
-        setDraft("");
-        closeAdd();
-      }
+  useEffect(() => {
+    downloadReceipt.current = ({ accountId, directory, results, notice }) => {
+      if (accountId !== account.id) return false;
+      setNotice(notice);
       setSelected([]);
-      await feed.reload(accepted ? 1 : undefined);
-    } catch (e) {
-      if (
-        e instanceof ApiError &&
-        ([400, 409, 429].includes(e.status) ||
-          ["offline_rejected", "offline_busy"].includes(e.code))
-      ) {
-        setSubmitted("");
-        setError(formatError(e));
-      } else {
-        setUncertain(true);
-        setError(
-          `${formatError(e)}。请刷新并核对任务列表，确认未添加后再允许重新提交。`,
-        );
-      }
-    } finally {
-      finish();
-    }
-  }
+      feed.submitted(results);
+      setPaths(old => new Map(old).set(directory.id, directory.path));
+      setSubmittedPaths(old => {
+        const next = new Map(old);
+        for (const row of results) {
+          if (row.success && row.info_hash) next.set(row.info_hash, directory.path);
+        }
+        return next;
+      });
+      void feed.reload();
+      return true;
+    };
+    return () => { downloadReceipt.current = null; };
+  }, [downloadReceipt, account.id, feed]);
+
   async function remove(hashes: string[]) {
     if (!canManage || !hashes.length || !begin()) return;
     try {
@@ -293,7 +225,7 @@ export function OfflineTasks({
               size="sm"
               disabled={!canAdd}
               onClick={() => {
-                setAddOpen(true);
+                openDownload(account.id);
                 setError("");
               }}
             >
@@ -547,156 +479,6 @@ export function OfflineTasks({
       </Card>
 
       {overview?.recovery?.held && <p className="text-sm text-warn">维护或恢复保护中，暂不可添加下载。</p>}
-      {(addOpen || (quickAdd && active)) && (
-        <Modal
-          title="添加云下载任务"
-          description={`投递到 [${driver.name}] ${account.name} · 每行一条磁力或 ed2k 链接（单次最多 115 条）`}
-          size="md"
-          onClose={() => !busy && closeAdd()}
-        >
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-subtle/40 px-3 py-2 text-xs">
-                <div className="min-w-0">
-                  <span className="text-muted">保存目录：</span>
-                  <code className="font-mono text-ink wrap-anywhere">{directory.path}</code>
-                </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setBrowser((v) => !v)}
-                >
-                  <FolderOpen size={13} />
-                  {browser ? "收起目录" : "选择目录"}
-                </Button>
-              </div>
-
-              {inboxes.error ? <p className="text-xs text-warn">收件箱读取失败，仍可手动选择目录。</p> :
-                !!destinations?.length && <div className="space-y-2 text-xs">
-                  <p>整理收件箱 · 下载完成后按对应规则处理</p>
-                  {destinations.map(rule => <Button key={rule.id} type="button" size="sm"
-                    variant={directory.id === rule.source_dir_id ? "primary" : "secondary"}
-                    disabled={busy} onClick={() => {
-                      setDirectory({id:rule.source_dir_id, name:rule.name, path:rule.source_dir_path});
-                      setBrowser(false);
-                    }}>{rule.name} · {rule.source_dir_path}</Button>)}
-                  <p className="text-muted">仅选择保存位置。已开启自动归档的规则可能在下载完成后移动文件。</p>
-                </div>}
-              {syncTasks.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="text-muted">快捷同步目录：</span>
-                  {syncTasks.map((t) => {
-                    const activeDir = directory.id === t.remote_root_id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setDirectory({
-                            id: t.remote_root_id,
-                            name: t.name,
-                            path: t.remote_root_path,
-                          });
-                          setBrowser(false);
-                        }}
-                        className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors ${
-                          activeDir
-                            ? "border-accent-line bg-accent-soft text-accent"
-                            : "border-line bg-surface text-secondary hover:border-line-strong hover:text-ink"
-                        }`}
-                      >
-                        <span>{t.name}</span>
-                        <span className="font-mono text-[10px] opacity-75">
-                          {t.remote_root_path}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {browser && (
-              <DirectoryBrowser
-                accountId={account.id}
-                call={call}
-                onClose={() => setBrowser(false)}
-                onSelect={(d) => {
-                  setDirectory(d);
-                  setBrowser(false);
-                }}
-              />
-            )}
-
-            <Field>
-              <span>下载链接（共 {urls.length} 条）</span>
-              <Textarea
-                rows={5}
-                className="font-mono text-xs"
-                value={draft}
-                disabled={busy}
-                placeholder="magnet:?xt=urn:btih:..."
-                onChange={(e) => setDraft(e.target.value)}
-              />
-            </Field>
-
-            {uncertain && fingerprint === submitted && !error && (
-              <p role="alert">上次提交结果未知，请先核对列表，确认未添加后再允许重提。</p>
-            )}
-            {error && (
-              <p role="alert" className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger wrap-anywhere">
-                {error}
-              </p>
-            )}
-
-            {failed.length > 0 && (
-              <div className="space-y-1.5 rounded-lg border border-warn-line bg-warn-soft p-3 text-xs text-warn">
-                <p className="font-medium">以下 {failed.length} 项添加失败：</p>
-                <ul className="space-y-1">
-                  {failed.map((r) => (
-                    <li key={r.index} className="wrap-anywhere">
-                      第 {r.index + 1} 行：{r.message}（{r.code}）
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              {uncertain && fingerprint === submitted && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => {
-                    setSubmitted("");
-                    setUncertain(false);
-                    setError("");
-                  }}
-                >
-                  已核对，允许重提
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={busy}
-                onClick={closeAdd}
-              >
-                关闭
-              </Button>
-              <Button
-                type="button"
-                loading={busy}
-                disabled={!canAdd || !urls.length || urls.length > 115 || fingerprint === submitted}
-                onClick={() => void add()}
-              >
-                提交添加（{urls.length}）
-              </Button>
-            </div>
-          </div>
-        </Modal>
-      )}
     </div>
   );
 }

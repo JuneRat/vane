@@ -613,14 +613,15 @@ test("mobile task form keeps binding changes when leaving is cancelled", async (
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
   await page.screenshot({ path: new URL("../../target/web-console-review/create-390.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
   await toggle.click();
-  for (const button of [
-    page.getByRole("navigation", { name: "底部导航" }).getByRole("button",{name:"添加下载"}),
-    page.getByRole("button", { name: "返回同步目录列表" }),
-  ]) {
-    await button.click();
-    await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
-    assert.equal(await toggle.isChecked(), true);
-  }
+  await page.getByRole("navigation", { name: "底部导航" }).getByRole("button",{name:"添加下载"}).click();
+  const dialog = page.getByRole("dialog", {name:"添加云下载任务"});
+  await dialog.getByRole("textbox").fill("magnet:?xt=urn:btih:abc");
+  await page.keyboard.press("Escape");
+  assert.equal(new URL(page.url()).hash, "#/tasks/new");
+  assert.equal(await toggle.isChecked(), true);
+  await page.getByRole("button", { name: "返回同步目录列表" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+  assert.equal(await toggle.isChecked(), true);
 });
 
 test("disabled sole server is not preselected for new tasks", async (t) => {
@@ -2020,6 +2021,12 @@ test("saving media bindings reloads refresh status without discarding an unfinis
   const select = page.getByLabel("绑定媒体库 nas-emby", { exact: true });
   await select.selectOption("cinema");
   await page.getByText("有未保存的绑定更改", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "添加媒体服务器", exact: true }).click();
+  const serverDialog = page.getByRole("dialog",{name:"添加媒体服务器"});
+  await serverDialog.waitFor();
+  await page.keyboard.press("Escape");
+  await serverDialog.waitFor({state:"hidden"});
+  assert.equal(await select.inputValue(), "cinema");
   await page.getByRole("button", { name: "更新媒体刷新状态", exact: true }).click();
   assert.equal(await select.inputValue(), "cinema");
   await page.getByText("有未保存的绑定更改", { exact: true }).waitFor();
@@ -2514,7 +2521,7 @@ test("mobile bottom navigation opens the existing download form, never submits, 
   await dialog.waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({state:"hidden"});
-  await page.waitForURL("**/#/storage/downloads?account_id=acct");
+  assert.equal(new URL(page.url()).hash,"#/storage/files");
   await tap("添加下载");
   await dialog.waitFor();
   await page.keyboard.press("Escape");
@@ -3467,7 +3474,7 @@ test("uncertain download still requires explicit review after refresh", async (t
   await page.getByLabel("刷新云下载列表").click();
   await open.click();
   await review.waitFor();
-  await modal.getByRole("button", { name: /电影/ }).click();
+  assert.equal(await modal.getByRole("button", { name: /电影/ }).isDisabled(), true);
   assert.equal(await submit.isDisabled(), true);
   assert.equal(writes, 1);
   await review.click();
@@ -3742,7 +3749,7 @@ test("download shortcuts only select active inboxes of the current account", asy
     if (!req.url().includes("/offline-tasks")) return;
     if (req.method()==="GET") return {json:offlinePage([],1)};
     writes.push(req.postDataJSON());
-    return {json:{results:[{success:true}]}};
+    return {json:{results:[{index:0,success:true}]}};
   }});
   await go(page,"storage/downloads");
   await page.getByRole("button",{name:"添加云下载"}).click();
@@ -4455,7 +4462,10 @@ test("organizer editor enables merge_existing_folders for library-root SEASONS r
   const existingBox = page.getByLabel("试跑时模拟已有文件（每行一个，仅用于样本）");
   await existingBox.fill("Show (2024)/Season 01/Show - S01E01.mkv");
   await page.getByText("用样本测试整理规则").click();
-  await page.getByRole("button", { name: "试跑" }).click();
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/api/v1/previews/organizer-rule") && r.ok()),
+    page.getByRole("button", { name: "试跑" }).click(),
+  ]);
   await page.getByRole("button", { name: "保存规则" }).click();
   await page.getByRole("heading", { name: "编辑收件箱规则" }).waitFor({ state: "detached" });
   assert.equal(previewPayloads[0].config.merge_existing_folders, true);
@@ -5337,4 +5347,186 @@ test("organizer previews the longest matching primary, each output and the refre
   await page.getByText("仅整理 · 归档目标不在同步范围内").waitFor();
   await page.getByRole("button",{name:"编辑",exact:true}).first().click();
   await page.getByRole("dialog").getByText(/影视入库.*刷新 nas-emby/).waitFor();
+});
+
+test("global composer keeps links through account setup without fetching download feeds", async t => {
+  let connected = false;
+  const requests = [];
+  const page = await consolePage(t, {handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/accounts") return {json:connected ? [account("acct","新增账号")] : []};
+    if (path.endsWith("/combined-auth")) return {json:{session_id:"setup",state:"pending"}};
+    if (path.endsWith("/combined-auth/setup") && req.method() === "GET") {
+      connected = true;
+      return {json:{session_id:"setup",state:"authorized",account_id:"acct"}};
+    }
+    if (path.includes("/offline-")) requests.push(path);
+  }});
+  await go(page,"settings/nas");
+  await page.getByRole("button",{name:"添加下载",exact:true}).click();
+  const dialog = page.getByRole("dialog",{name:"添加云下载任务"});
+  const text = dialog.getByRole("textbox");
+  const links = "magnet:?xt=urn:btih:private-one\nhttps://example.test/private-two";
+  await text.fill(links);
+  await dialog.getByRole("button",{name:"添加网盘账号"}).click();
+  await dialog.getByText("新增账号",{exact:true}).waitFor({state:"attached"});
+  assert.equal(await text.inputValue(),links);
+  assert.equal(await dialog.getByLabel("投递账号").inputValue(),"acct");
+  assert.deepEqual(requests,[]);
+  assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage,location.href]).includes("private-")),false);
+  await page.keyboard.press("Escape");
+  assert.equal(new URL(page.url()).hash,"#/settings/nas");
+});
+
+test("global composer remembers confirmed destination, isolates partial failures and blocks stale targets", async t => {
+  const writes = [];
+  const target = task("m","电影");
+  let valid = true;
+  const page = await consolePage(t, {extra:{"/api/v1/sync-tasks":[target]},handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname.endsWith("/directories")) {
+      assert.equal(url.searchParams.get("parent_id"),target.remote_root_id);
+      return {json:{current:{id:valid ? target.remote_root_id : "0",path:valid ? "/Movies" : "/"}}};
+    }
+    if (url.pathname.endsWith("/offline-tasks") && req.method()==="POST") {
+      writes.push(req.postDataJSON());
+      return {json:{results:writes.length===1 ? [{success:true,index:0},{success:false,index:1,code:1,message:"失败"}] : [{success:true,index:0}]}};
+    }
+  }});
+  await go(page,"settings/nas");
+  const open = page.getByRole("button",{name:"添加下载",exact:true});
+  await open.click();
+  const dialog = page.getByRole("dialog",{name:"添加云下载任务"});
+  await dialog.getByRole("button",{name:/电影/}).click();
+  await dialog.getByText(/预计入库 · 电影/).waitFor();
+  const links = ["https://example.test/private-one","https://example.test/private-two"];
+  const text = dialog.getByRole("textbox");
+  await text.fill(links.join("\n"));
+  const submit = dialog.getByRole("button",{name:/提交添加/});
+  await submit.click();
+  await dialog.getByText(/仅保留失败链接/).waitFor();
+  assert.equal(await text.inputValue(),links[1]);
+  await submit.click();
+  await dialog.waitFor({state:"hidden"});
+  assert.deepEqual(writes.map(w=>w.urls),[links,[links[1]]]);
+  assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes("private-")),false);
+  await open.click();
+  await dialog.getByText(/预计入库 · 电影/).waitFor();
+  await page.keyboard.press("Escape");
+  valid = false;
+  await open.click();
+  await dialog.getByText(/上次目录无法确认/).waitFor();
+  await text.fill(links[0]);
+  assert.equal(await submit.isDisabled(),true);
+  assert.equal(writes.length,2);
+});
+
+test("inline server creation preserves task draft and never binds implicitly", async t => {
+  const servers = [];
+  const writes = [];
+  const page = await consolePage(t,{handle(req){
+    const path = new URL(req.url()).pathname;
+    if (req.method()==="POST") writes.push(path);
+    if(path==="/api/v1/media-servers") {
+      if(req.method()==="POST") {
+        servers.push(server("added","新增服务器"));
+        return {json:servers[0]};
+      }
+      return {json:servers};
+    }
+  }});
+  await go(page,"tasks/new");
+  const name = page.getByLabel("同步目录名称");
+  await name.fill("保留目录名称");
+  await page.getByRole("button",{name:"添加媒体服务器"}).click();
+  const dialog = page.getByRole("dialog",{name:"添加媒体服务器"});
+  await dialog.getByLabel("服务器名称").fill("新增服务器");
+  await dialog.getByLabel("上游地址").fill("http://192.168.1.20:8096");
+  await dialog.getByLabel("API Key").fill("PRIVATE-SERVER-KEY");
+  await dialog.getByRole("button",{name:"保存服务器"}).first().click();
+  await dialog.waitFor({state:"hidden"});
+  assert.equal(await page.getByRole("switch",{name:/新增服务器/}).isChecked(),false);
+  assert.equal(await name.inputValue(),"保留目录名称");
+  assert.deepEqual(writes,["/api/v1/media-servers"]);
+  assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes("PRIVATE-SERVER-KEY")),false);
+});
+
+test("inline AI setup updates choices without saving the policy or authorizing an external provider", async t => {
+  const providers = [];
+  const writes = [];
+  const page = await consolePage(t,{extra:{"/api/v1/organizer/rules":{rules:[organizerRule],write_enabled:false}},handle(req){
+    const path = new URL(req.url()).pathname;
+    if(req.method()==="PUT" || req.method()==="PATCH") writes.push(path);
+    if(path==="/api/v1/settings/organizer-ai") {
+      if(req.method()==="PUT") providers.push({slot:1,version:"new",model:"New",local:false,endpoint:"https://example.test/chat"});
+      return {json:{providers,version:null,endpoint:"",model:"",response_mode:"json_schema"}};
+    }
+  }});
+  await go(page,"storage/organizer");
+  await page.getByRole("button",{name:"编辑",exact:true}).click();
+  const editor = page.getByRole("dialog",{name:"编辑收件箱规则"});
+  await editor.locator("summary").filter({hasText:"命名验收 ·"}).click();
+  await editor.getByRole("button",{name:"载入番号方案"}).click();
+  await editor.getByRole("switch",{name:/正则命名失败时调用 AI/}).check();
+  await editor.getByRole("button",{name:"配置 AI 接口"}).click();
+  const dialog = page.getByRole("dialog",{name:"AI 命名接口"});
+  await dialog.getByRole("textbox").nth(0).fill("https://example.test/chat");
+  await dialog.getByRole("textbox").nth(1).fill("New");
+  await dialog.locator('input[type=password]').fill("PRIVATE-AI-KEY");
+  await dialog.getByRole("button",{name:"保存接口"}).click();
+  await dialog.waitFor({state:"hidden"});
+  const service = editor.getByRole("combobox",{name:"AI 命名服务"});
+  assert.equal(await service.locator("option[value=new]").count(),0);
+  await editor.getByRole("switch",{name:/允许选择外部服务/}).check();
+  await service.locator("option[value=new]").waitFor({state:"attached"});
+  assert.equal(await service.inputValue(),"");
+  assert.deepEqual(writes,["/api/v1/settings/organizer-ai"]);
+});
+
+test("mobile composer explains automatic archive gates and rejects ambiguous receipts", async t => {
+  const rule = {...organizerRule, config:{...organizerRule.config,auto_execute:true},baseline_revision:"v1"};
+  const rules = {rules:[rule],write_revision:"v1",write_enabled:false};
+  const source = account("acct","网盘");
+  const output = task("movies","电影",{remote_root_path:"/Archive",summary:{
+    ...task("movies","电影").summary,
+    bound_servers:[{name:"家庭影院",library_id:"42",enabled:true}],
+  }});
+  let writes = 0;
+  const page = await consolePage(t,{viewport:{width:390,height:844},hasTouch:true,handle(req){
+    const path = new URL(req.url()).pathname;
+    if (path==="/api/v1/accounts") return {json:[source]};
+    if (path==="/api/v1/sync-tasks") return {json:[output]};
+    if (path==="/api/v1/organizer/rules") return {json:rules};
+    if (path.endsWith("/offline-tasks") && req.method()==="POST") {
+      writes++;
+      return {json:{results:[{index:0,success:true},{index:0,success:false}]}};
+    }
+  }});
+  const open = page.getByRole("navigation",{name:"底部导航"}).getByRole("button",{name:"添加下载"});
+  const dialog = page.getByRole("dialog",{name:"添加云下载任务"});
+  await open.tap();
+  await dialog.getByRole("button",{name:/下载收件箱/}).tap();
+  await dialog.getByText(/整理写入关闭/).waitFor();
+  const refresh = () => page.evaluate(()=>window.dispatchEvent(new Event("vane:refresh")));
+  rules.write_enabled = true;
+  rule.baseline_revision = "old";
+  await refresh();
+  await dialog.getByText(/请先核对存量/).waitFor();
+  rule.baseline_revision = "v1";
+  source.events.enabled = false;
+  await refresh();
+  await dialog.getByText(/事件不可用，需手动整理/).waitFor();
+  source.events.enabled = true;
+  await refresh();
+  await dialog.getByText(/自动归档至 .*Archive.*预计入库.*家庭影院.*42/).waitFor();
+  assert.equal(await dialog.evaluate(el=>el.scrollWidth>el.clientWidth),false);
+  assert.equal(writes,0);
+  await dialog.getByRole("textbox").fill("https://example.test/one\nhttps://example.test/two");
+  await dialog.getByRole("button",{name:/提交添加/}).tap();
+  await dialog.getByText(/下载回执不完整/).waitFor();
+  await page.keyboard.press("Escape");
+  await open.tap();
+  await dialog.getByText("已核对，允许重提").waitFor();
+  assert.equal(await dialog.getByRole("button",{name:/提交添加/}).isDisabled(),true);
+  assert.equal(writes,1);
 });

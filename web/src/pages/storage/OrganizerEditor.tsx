@@ -14,6 +14,7 @@ import { useRulePreview } from "../../hooks/useRulePreview";
 import { confirmDiscard, useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { archiveSummary, cleanupLabels, numberedOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
 import { AddonEditor } from "./OrganizerAddons";
+import { OrganizerAiSettings } from "./OrganizerAiSettings";
 import { OrganizerNamingProfile } from "./OrganizerNamingProfile";
 import { OrganizerLivePreview } from "./OrganizerLivePreview";
 import { OrganizerPlanView } from "./OrganizerPlanView";
@@ -37,6 +38,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
     config: rule.config, auto_trigger_sync: rule.auto_trigger_sync,
   } : { name: "", account_id: accounts[0]?.id || "", source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultConfig, auto_trigger_sync: true };
   const [draft, setDraft] = useState(initial);
+  const [editingAi, setEditingAi] = useState(false);
   const [editingAddon, setEditingAddon] = useState(false);
   const policies = rules.filter(r => r.manual && r.enabled !== false && !r.retired_at && r.account_id === draft.account_id && r.config.cleanup_mode !== "DELETE");
   const linked = manual && rule ? rules.filter(r => r.policy_id === rule.id && !r.retired_at) : [];
@@ -223,7 +225,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
         <summary className="cursor-pointer wrap-anywhere text-sm font-medium text-ink">
           命名验收 · {draft.config.naming_profile?.name || "未设置"} · AI 兜底{draft.config.ai_fallback_enabled ? "已开启" : "已关闭"}
         </summary>
-        {draft.config.layout !== "PRESERVE" && <OrganizerNamingProfile call={call} config={draft.config} onChange={changeConfig} />}
+        {draft.config.layout !== "PRESERVE" && <OrganizerNamingProfile editingAi={editingAi} editAi={() => setEditingAi(true)} call={call} config={draft.config} onChange={changeConfig} />}
       </details>
       {manual && <AddonEditor onEditing={setEditingAddon} config={draft.config} change={changeConfig}
         sources={rules.filter(r => r.manual && !r.retired_at && r.id !== rule?.id && r.account_id === draft.account_id)} />}
@@ -250,5 +252,6 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
       <p className="text-xs text-secondary wrap-anywhere">{manual ? "手动选择" : draft.source_dir_path || "未选收件箱"} → {draft.target_dir_path || (manual ? "原地改名或临时选目标" : "未选归档目录")} · {draft.config.auto_execute ? "自动归档" : "手动确认"}</p>
       <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" disabled={!!directoryIssue || editingAddon} loading={busy}>{manual ? "保存策略" : "保存规则"}</Button></div></div>
     </form>
+    {editingAi && <OrganizerAiSettings call={call} onClose={() => setEditingAi(false)} />}
   </Drawer>;
 }

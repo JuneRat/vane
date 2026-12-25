@@ -34,6 +34,7 @@ import { ArrowLeft, Check, Lock } from "lucide-react";
 type Props = {
   call: Call;
   act: Action;
+  addServer?: React.ReactNode;
   onCreated?: (task: Task, bindingFailed: boolean, check?: DiagnosticCheck) => void;
 };
 
@@ -74,6 +75,7 @@ export function TaskEditor({
   servers = [],
   call,
   act: after,
+  addServer,
   onCreated,
 }: { task?: Task; accounts: Account[]; servers?: Server[] } & Props) {
   if (!task) {
@@ -83,6 +85,7 @@ export function TaskEditor({
         servers={servers}
         call={call}
         act={after}
+        addServer={addServer}
         onCreated={onCreated}
       />
     );
@@ -97,12 +100,14 @@ function TaskCreateForm({
   servers,
   call,
   act: after,
+  addServer,
   onCreated,
 }: {
   accounts: Account[];
   servers: Server[];
   call: Call;
   act: Action;
+  addServer?: React.ReactNode;
   onCreated?: (task: Task, bindingFailed: boolean, check?: DiagnosticCheck) => void;
 }) {
   const draft = useDraftForm(taskDraft(undefined, accounts));
@@ -307,12 +312,11 @@ function TaskCreateForm({
           })} />
         </Card>
 
-        {servers.length > 0 && (
-          <Card title="媒体库绑定" description="绑定用于自动刷库和预热，可跳过。选中后自动读取列表。确认目标库后才会自动刷新。">
-            <BindingFields localRoot={v.local_root} servers={servers} bindings={bindings} call={call}
-              onChange={(bindings) => media.set({ ...media.value, bindings })} />
-          </Card>
-        )}
+        <Card title="媒体库绑定" actions={addServer}
+          description="绑定用于自动刷库和预热，可跳过。选中后自动读取列表。确认目标库后才会自动刷新。">
+          {servers.length > 0 && <BindingFields localRoot={v.local_root} servers={servers} bindings={bindings} call={call}
+            onChange={(bindings) => media.set({ ...media.value, bindings })} />}
+        </Card>
 
         <Card>
           <div className="space-y-4">

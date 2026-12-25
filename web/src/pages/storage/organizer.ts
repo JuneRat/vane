@@ -273,13 +273,17 @@ export function archiveSummary(tasks: Task[] | undefined, draft: OrganizerDraft,
   if (!path) return "选择归档目标后显示入库范围";
   if (!draft.auto_trigger_sync) return "仅整理 · 未开启入库";
   if (!tasks) return "尚未核实入库范围";
-  const roots = tasks.filter(t => t.account_id === draft.account_id && !t.source_task_id &&
+  return syncSummary(tasks, draft.account_id, path, !!draft.config.append_folder) ?? "仅整理 · 归档目标不在同步范围内";
+}
+
+export function syncSummary(tasks: Task[], accountId: string, path: string, append = false) {
+  const roots = tasks.filter(t => t.account_id === accountId && !t.source_task_id &&
     (path === t.remote_root_path || path.startsWith(t.remote_root_path === "/" ? "/" : t.remote_root_path + "/")))
     .sort((a,b) => b.remote_root_path.length - a.remote_root_path.length);
   const root = roots[0];
-  if (!root) return "仅整理 · 归档目标不在同步范围内";
+  if (!root) return null;
   if (roots[1]?.remote_root_path === root.remote_root_path) return "同步范围重复，需复核";
-  if (draft.config.append_folder && root.remote_root_path === path) return "追加目录与同步根相同，入库需复核";
+  if (append && root.remote_root_path === path) return "追加目录与同步根相同，入库需复核";
   if (!root.enabled) return `同步任务「${root.name}」已停用，入库需等待`;
   const outputs = [root, ...tasks.filter(t => t.source_task_id === root.id && t.account_id === root.account_id)];
   const destinations = outputs.map(t => {

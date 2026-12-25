@@ -10,6 +10,7 @@ import {
 import { useState, type ReactNode } from "react";
 import type { Server, Library } from "../../api";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
+import { Modal } from "../../components/ui/Modal";
 import { href, navigate } from "../../lib/router";
 import { portValue } from "../../lib/forms";
 import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
@@ -24,7 +25,7 @@ import { Button, ButtonLink } from "../../components/ui/Button";
 import { StickySaveBar } from "../../components/ui/StickySaveBar";
 import { ArrowLeft, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 
-type Props = { peers: Server[]; call: Call; act: Action; onCreated?: (server: Server) => void };
+type Props = { onCancel?: () => void; peers: Server[]; call: Call; act: Action; onCreated?: (server: Server) => void };
 
 const newServer: Server = {
   id: "",
@@ -43,6 +44,7 @@ export function ServerEditor({
   call,
   act: after,
   onCreated,
+  onCancel,
   children,
 }: { server?: Server; children?: ReactNode } & Props) {
   const fields = (s: Server) => ({
@@ -61,16 +63,17 @@ export function ServerEditor({
   const [key, setKey] = useState(""),
     [libraries, setLibraries] = useState<Library[]>([]),
     [reading, setReading] = useState(false);
-  const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
+  const [saveError, setSaveError] = useState("");
+  const { act, busy } = useAsyncAction(() => after(async () => {}, ""), onCancel ? setSaveError : undefined);
   const singleZeroConfig = peers.filter(peer => peer.enabled && peer.id !== server?.id).length === 0;
   const defaultPort = !server && singleZeroConfig && !v.route_host.trim() ? nas.data?.proxy_port : undefined;
   const dirty = draft.dirty || key.length > 0;
   const keyGuard = useUnsavedChanges(key.length > 0);
   const endpoint = base + "/media-servers" + (server ? "/" + server.id : "");
 
-  return (
+  const content = (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {!onCancel && <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <Button
             variant="ghost"
@@ -145,7 +148,7 @@ export function ServerEditor({
             </Button>
           </div>
         )}
-      </div>
+      </div>}
 
       {server?.enabled && <PlaybackEntry server={server} peers={peers} sources={nas.data?.resolver_sources} />}
       {libraries.length > 0 && (
@@ -168,6 +171,7 @@ export function ServerEditor({
         className="space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
+          setSaveError("");
           const secret = key;
           void act(async () => {
             const listenPort = portValue(v.listen_port) ?? defaultPort ?? null;
@@ -378,6 +382,7 @@ export function ServerEditor({
             </div>
 
             <div className="flex justify-end border-t border-line pt-3">
+              {saveError && <p role="alert" className="text-sm text-danger wrap-anywhere">{saveError}</p>}
               <Button loading={busy} disabled={!!server && !dirty}>
                 保存服务器
               </Button>
@@ -428,6 +433,10 @@ export function ServerEditor({
       )}
     </div>
   );
+  if (!onCancel) return content;
+  return <Modal title="添加媒体服务器" size="lg" onClose={async () => {
+    if (!busy && (!dirty || await confirmAction("放弃尚未保存的服务器设置？"))) onCancel();
+  }}>{content}</Modal>;
 }
 
 function PlaybackEntry({ server, peers, sources }: { server: Server; peers: Server[]; sources?: string[] }) {

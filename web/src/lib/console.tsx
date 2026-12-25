@@ -2,7 +2,15 @@ import { formatError } from "./format";
 import { createContext, useContext, useCallback, useState } from "react";
 import type { Call, Overview, Action, BrowserSession } from "../api";
 import { toast } from "../components/ui/Toast";
+export type DownloadReceipt = {
+  accountId: string;
+  directory: import("../api").Directory;
+  results: import("../api").OfflineAddResult[];
+  notice: string;
+};
 export const ConsoleContext = createContext<{
+  openDownload: (accountId: string) => void;
+  downloadReceipt: React.RefObject<((receipt: DownloadReceipt) => boolean) | null>;
   call: Call;
   session: BrowserSession;
   updateSession: (session: BrowserSession) => void;

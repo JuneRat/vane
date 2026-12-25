@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useRoute, navigate, href } from "../../lib/router";
@@ -32,7 +32,7 @@ async function copyText(text: string, label: string) {
 }
 
 export function DownloadsPage() {
-  const { call, seconds, overview } = useConsole();
+  const { call, seconds, overview, openDownload } = useConsole();
   const route = useRoute();
   const resolved = resolveRoute(route);
   const [apiDrawer, setApiDrawer] = useState(false);
@@ -51,6 +51,13 @@ export function DownloadsPage() {
     requestedId ? eligible.find((a) => a.id === requestedId) :
     eligible.find((a) => a.status === "ACTIVE") ||
     eligible[0];
+  const quickAdd = route.query.get("add") === "1" && !!overview && !overview.recovery?.held;
+  useEffect(() => {
+    if (quickAdd && selected?.status === "ACTIVE") {
+      openDownload(selected.id);
+      navigate("storage/downloads", { account_id: selected.id });
+    }
+  }, [quickAdd, selected?.id, selected?.status, openDownload]);
   const selectedDriver = selected ? driverOf(selected) : undefined;
   const syncTasks = (tasksQuery.data || []).filter(
     (t) => selected && t.account_id === selected.id,
@@ -185,8 +192,6 @@ export function DownloadsPage() {
             key={`tasks:${selected.id}:${selected.status}`}
             account={selected}
             syncTasks={syncTasks}
-            quickAdd={route.query.get("add") === "1" && !!overview && !overview.recovery?.held}
-            closeQuickAdd={() => navigate("storage/downloads", { account_id: selected.id })}
           />
 
           {apiDrawer && (

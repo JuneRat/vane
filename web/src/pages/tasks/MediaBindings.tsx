@@ -9,7 +9,7 @@ import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
-import { Button, ButtonLink } from "../../components/ui/Button";
+import { Button } from "../../components/ui/Button";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { PlayCircle, RefreshCw } from "lucide-react";
 
@@ -23,9 +23,10 @@ function bindingInput({ media_server_id, library_id }: Binding): Binding {
 export function MediaBindings({
   task,
   servers,
+  addServer,
   call,
   act: after,
-}: { task: Task; servers: Server[] } & Props) {
+}: { task: Task; servers: Server[]; addServer: React.ReactNode } & Props) {
   const endpoint = `${base}/sync-tasks/${task.id}/servers`;
   const query = usePollingQuery<Binding[]>(call, endpoint);
   const { error } = query;
@@ -36,6 +37,7 @@ export function MediaBindings({
   return (
     <Card
       title="媒体库绑定"
+      actions={addServer}
       description="绑定后自动刷新媒体库，并可配置预热。解除绑定不影响已有 STRM 播放。"
     >
       {error && (
@@ -48,17 +50,11 @@ export function MediaBindings({
           icon={PlayCircle}
           title="尚未配置媒体服务器"
           description="仅生成 STRM 无需配置。需要自动刷库时添加 Emby 或 Jellyfin，然后选择目标库。"
-          action={
-            <ButtonLink variant="primary" size="sm" href={href("media/servers/new", { task_id: task.id })}>
-              添加媒体服务器
-            </ButtonLink>
-          }
         />
       ) : !bindings ? (
         <p className="py-4 text-xs text-muted">正在读取绑定关系…</p>
       ) : (
         <div className="space-y-3">
-          <ButtonLink size="sm" variant="ghost" href={href("media/servers/new", {task_id:task.id})}>添加媒体服务器</ButtonLink>
           <BindingFields localRoot={task.local_root} servers={servers} bindings={bindings} onChange={draft.set} call={call} />
 
           {!draft.dirty && bindings.map(b => {

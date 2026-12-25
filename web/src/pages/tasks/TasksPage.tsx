@@ -7,6 +7,7 @@ import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { useConsole, usePageAction } from "../../lib/console";
 import { useRoute, navigate, href } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
+import { ServerEditor } from "../servers/ServerEditor";
 import { TaskEditor } from "./TaskEditor";
 import { MediaBindings } from "./MediaBindings";
 import { MediaRefreshStatus } from "./MediaRefreshStatus";
@@ -128,6 +129,10 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
         : null,
     );
   const { act, revision } = usePageAction(query.reload);
+  const { act: serverAction } = usePageAction(servers.reload);
+  const [addingServer, setAddingServer] = useState(false);
+  const addServer = <Button type="button" variant="secondary" size="sm" disabled={!servers.data || !!servers.error}
+    onClick={() => setAddingServer(true)}>添加媒体服务器</Button>;
   const task =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
   const taskList = Array.isArray(query.data) ? query.data : undefined;
@@ -146,6 +151,8 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
 
   return (
     <div className="space-y-5">
+      {addingServer && <ServerEditor peers={servers.data || []} call={call} act={serverAction}
+        onCancel={() => setAddingServer(false)} onCreated={() => setAddingServer(false)} />}
       {(query.error) && (
         <p
           role="alert"
@@ -168,7 +175,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
         ) : creating ? (
           <>
             {servers.error && <p role="alert" className="text-xs text-warn">媒体服务器读取失败，可稍后绑定。{servers.error}</p>}
-            <TaskEditor
+            <TaskEditor addServer={addServer}
               accounts={syncAccounts}
               servers={servers.data || []}
               call={call}
@@ -280,7 +287,8 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
             ) : section === "media" ? (
               <div className="space-y-5">
                 <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-                  <MediaBindings key={task.id + "-bindings"}
+                  {servers.error && <p role="alert">媒体服务器读取失败。{servers.error}</p>}
+                  <MediaBindings addServer={addServer} key={task.id + "-bindings"}
                     task={task}
                     servers={servers.data || []}
                     call={call}

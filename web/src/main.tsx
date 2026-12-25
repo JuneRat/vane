@@ -3,6 +3,7 @@ import { VaneMark } from "./components/ui/VaneMark";
 import { Button } from "./components/ui/Button";
 import { Badge, type Tone } from "./components/ui/Badge";
 import { CommandPalette, type CommandItem } from "./components/ui/CommandPalette";
+import { DownloadDialog } from "./pages/downloads/DownloadDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -288,11 +289,15 @@ function Console({
     return out;
   }, [quickAccounts.data, quickServers.data, quickTasks.data]);
 
+  const [downloadAccount, openDownload] = useState<string | null>(null);
+  const downloadReceipt = useRef<((receipt: import("./lib/console").DownloadReceipt) => boolean) | null>(null);
   const context = useMemo(
     () => ({
       call,
       session,
       updateSession,
+      openDownload,
+      downloadReceipt,
       signal: controller.signal,
       seconds,
       idle,
@@ -307,7 +312,7 @@ function Console({
   const addDownload = () => {
     const account = destination?.id === "storage/downloads"
       ? route.query.get("account_id") || resolved.itemId : "";
-    navigate("storage/downloads", {account_id: account || "", add: "1"});
+    openDownload(account || "");
     setDrawer(false);
   };
 
@@ -619,6 +624,7 @@ function Console({
           </nav>}
         </div>
       </div>
+      <DownloadDialog requested={downloadAccount} onClose={() => openDownload(null)} />
     </ConsoleContext.Provider>
   );
 }

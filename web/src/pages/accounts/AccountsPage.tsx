@@ -50,11 +50,6 @@ export function AccountsPage() {
   const destination = add === "overview" ? "overview" : add === "task" ? "tasks/new"
     : add === "downloads" || add === "organizer" ? `storage/${add}` : null;
   const [modal, setModal] = useState(false);
-  const [includeEvents, setIncludeEvents] = useState(true),
-    [authName, setAuthName] = useState<string>(),
-    [authActive, setAuthActive] = useState(false),
-    [authSaving, setAuthSaving] = useState(false);
-
   const list = Array.isArray(query.data) ? query.data : [];
   const account =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
@@ -62,22 +57,7 @@ export function AccountsPage() {
   const activeDriver = driverOf(accountId ? account : catalog.data?.find(d => d.driver_kind === open115.id));
   const canLogin = activeDriver.capabilities.deviceLogin;
 
-  let number = 1;
-  const names = new Set(list.map(a => a.name));
-  while (names.has(activeDriver.shortName + " " + number)) number++;
-  const suggested = query.data ? activeDriver.shortName + " " + number : "";
-  const canCombine = activeDriver.capabilities.combinedLogin && activeDriver.capabilities.events;
-  const combined = canCombine && includeEvents;
-  function openAuthorization() {
-    setIncludeEvents(!account || !!account.events?.enabled);
-    setAuthName(account?.name);
-    setModal(true);
-  }
-  function resetAuthorization() {
-    setIncludeEvents(true);
-    setAuthName(undefined);
-    setAuthActive(false);
-  }
+  const openAuthorization = () => setModal(true);
 
   const section =
     resolved.accountSection === "auth" || resolved.accountSection === "settings"
@@ -85,17 +65,12 @@ export function AccountsPage() {
       : "overview";
 
   const closeModal = () => {
-    if (!authSaving) {
-      setModal(false);
-      resetAuthorization();
-      if (destination) navigate(destination);
-    }
+    setModal(false);
+    if (destination) navigate(destination);
   };
 
   const completeAuthorization = (createdId?: string) => {
-    setAuthSaving(false);
     setModal(false);
-    resetAuthorization();
     if (createdId && !account && (destination === "tasks/new" || destination === "overview")) {
       navigate(destination, {account_id: createdId});
     } else if (createdId && !account && !destination) navigate("storage/sources/" + createdId);
@@ -394,59 +369,86 @@ export function AccountsPage() {
       )}
 
       {canLogin && (modal || destination) && (
-        <Modal
-          title={account ? `更新登录 · ${account.name}` : "添加网盘账号"}
-          description={
-            account
-              ? `当前驱动：${activeDriver.name}（${activeDriver.authLabel}）`
-              : "请用 115 手机客户端扫码。已添加的账号请在详情页更新登录。"
-          }
-          size="md"
-          onClose={closeModal}
-        >
-          <div className="space-y-4">
-            {canCombine && (
-              <label className="flex items-start gap-2 text-sm text-ink">
-                <input type="checkbox" className="mt-1" checked={combined}
-                  disabled={authSaving || authActive}
-                  onChange={e => setIncludeEvents(e.target.checked)} />
-                <span>{account ? "同时更新并开启事件同步" : "开启事件同步（推荐）"}
-                  <span className="block text-xs text-muted">
-                    {combined ? "自动发现网盘文件变化，一次扫码即可完成两项授权。"
-                      : account ? "仅更新基础授权，保留现有事件同步设置。"
-                      : "可正常播放和手动同步。自动发现需要单独开启事件同步。"}
-                  </span>
-                </span>
-              </label>
-            )}
-            {combined ? (
-              <CombinedAuthFlow
-                name={authName ?? suggested}
-                onNameChange={setAuthName}
-                onActiveChange={setAuthActive}
-                onBasic={() => setIncludeEvents(false)}
-                account={account}
-                call={call}
-                act={act}
-                onSaving={setAuthSaving}
-                onNavigateSettings={() => setModal(false)}
-                onCreated={completeAuthorization}
-              />
-            ) : (
-              <QrAuthFlow
-                name={authName ?? suggested}
-                onNameChange={setAuthName}
-                onActiveChange={setAuthActive}
-                account={account}
-                call={call}
-                act={act}
-                onNavigateSettings={() => setModal(false)}
-                onCreated={completeAuthorization}
-              />
-            )}
-          </div>
-        </Modal>
+        <AccountAuthorization account={account} list={Array.isArray(query.data) ? list : undefined}
+          activeDriver={activeDriver} act={act} onClose={closeModal} onCreated={completeAuthorization} allowNavigation />
       )}
     </div>
+  );
+}
+
+export function AccountAuthorization({ account, list, activeDriver, act, onClose, onCreated: completeAuthorization, allowNavigation }: {
+  account?: Account;
+  list?: Account[];
+  activeDriver: ReturnType<typeof driverOf>;
+  act: import("../../api").Action;
+  onClose: () => void;
+  onCreated: (id?: string) => void;
+  allowNavigation?: boolean;
+}) {
+  const { call } = useConsole();
+  const [includeEvents, setIncludeEvents] = useState(!account || !!account.events?.enabled),
+    [authName, setAuthName] = useState(account?.name),
+    [authActive, setAuthActive] = useState(false),
+    [authSaving, setAuthSaving] = useState(false);
+
+  let number = 1;
+  const names = new Set(list?.map(a => a.name));
+  while (names.has(activeDriver.shortName + " " + number)) number++;
+  const suggested = list ? activeDriver.shortName + " " + number : "";
+  const canCombine = activeDriver.capabilities.combinedLogin && activeDriver.capabilities.events;
+  const combined = canCombine && includeEvents;
+  return (
+    <Modal
+      title={account ? `更新登录 · ${account.name}` : "添加网盘账号"}
+      description={
+        account
+          ? `当前驱动：${activeDriver.name}（${activeDriver.authLabel}）`
+          : "请用 115 手机客户端扫码。已添加的账号请在详情页更新登录。"
+      }
+      size="md"
+      onClose={() => { if (!authSaving) onClose(); }}
+    >
+      <div className="space-y-4">
+        {canCombine && (
+          <label className="flex items-start gap-2 text-sm text-ink">
+            <input type="checkbox" className="mt-1" checked={combined}
+              disabled={authSaving || authActive}
+              onChange={e => setIncludeEvents(e.target.checked)} />
+            <span>{account ? "同时更新并开启事件同步" : "开启事件同步（推荐）"}
+              <span className="block text-xs text-muted">
+                {combined ? "自动发现网盘文件变化，一次扫码即可完成两项授权。"
+                  : account ? "仅更新基础授权，保留现有事件同步设置。"
+                  : "可正常播放和手动同步。自动发现需要单独开启事件同步。"}
+              </span>
+            </span>
+          </label>
+        )}
+        {combined ? (
+          <CombinedAuthFlow
+            name={authName ?? suggested}
+            onNameChange={setAuthName}
+            onActiveChange={setAuthActive}
+            onBasic={() => setIncludeEvents(false)}
+            account={account}
+            call={call}
+            act={act}
+            onSaving={setAuthSaving}
+            onNavigateSettings={allowNavigation ? onClose : undefined}
+            onCreated={completeAuthorization}
+          />
+        ) : (
+          <QrAuthFlow
+            name={authName ?? suggested}
+            onNameChange={setAuthName}
+            onActiveChange={setAuthActive}
+            account={account}
+            call={call}
+            act={act}
+            onNavigateSettings={allowNavigation ? onClose : undefined}
+            onCreated={completeAuthorization}
+          />
+        )}
+      </div>
+    </Modal>
   );
 }

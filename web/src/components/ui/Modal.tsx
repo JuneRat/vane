@@ -36,6 +36,7 @@ export function Modal({
       aria-describedby={description ? id + "-description" : undefined}
       onCancel={(e) => {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
       }}
       onClick={(e) => {

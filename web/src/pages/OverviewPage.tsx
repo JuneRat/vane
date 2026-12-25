@@ -4,7 +4,7 @@ import { supportsOfflineDownload, supportsOrganizer, supportsSync } from "../lib
 import { playbackAdvice, reasons, stages } from "../lib/playbackAdvice";
 import { RecoveryAdmission } from "../components/domain/RecoveryAdmission";
 import { Badge } from "../components/ui/Badge";
-import { ButtonLink } from "../components/ui/Button";
+import { Button, ButtonLink } from "../components/ui/Button";
 import {
   ArrowUpRight,
   FileVideo,
@@ -115,6 +115,7 @@ type Recent = {
 };
 
 function Shortcuts({ accounts }: { accounts: Account[] }) {
+  const { openDownload } = useConsole();
   const active = accounts.filter(a => a.status === "ACTIVE" && (supportsOrganizer(a) || supportsOfflineDownload(a) || supportsSync(a)));
   if (!accounts.length) return <Card><EmptyState icon={CloudDownload} title="连接你的网盘"
     description="连接后即可浏览文件、添加下载或同步影片。"
@@ -127,7 +128,7 @@ function Shortcuts({ accounts }: { accounts: Account[] }) {
   return <Card title="常用操作">
     <div className="flex flex-wrap gap-2">
       {active.some(supportsOrganizer) && <ButtonLink href={href("storage/files",params(supportsOrganizer))}><FolderOpen size={15}/>浏览网盘</ButtonLink>}
-      {active.some(supportsOfflineDownload) && <ButtonLink variant="secondary" href={href("storage/downloads",{...params(supportsOfflineDownload),add:"1"})}>添加下载</ButtonLink>}
+      {active.some(supportsOfflineDownload) && <Button variant="secondary" onClick={() => openDownload("")}>添加下载</Button>}
       {active.some(supportsSync) && <ButtonLink variant="secondary" href={href("tasks/new",params(supportsSync))}>新建同步目录</ButtonLink>}
     </div>
   </Card>;
