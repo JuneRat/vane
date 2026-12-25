@@ -237,6 +237,19 @@ pub async fn commit_observation(
             .collect::<std::collections::BTreeMap<_, _>>()
             .into_iter()
             .unzip();
+        // Only a complete, live deletion can supersede a verified outside position.
+        // Missing snapshot rows (including restores) still need reconciliation.
+        let outside: Vec<Uuid> = if complete && values.iter().any(|h| h["kind"] == 22) {
+            sqlx::query_scalar(include_str!("events/outside_deletions.sql"))
+                .bind(account.as_uuid())
+                .bind(&ids)
+                .bind(&values)
+                .bind(snapshot)
+                .fetch_all(&mut *tx)
+                .await?
+        } else {
+            Vec::new()
+        };
         sqlx::query("INSERT INTO task_event_jobs(task_id,file_id,hint)
         SELECT t.id,h.file_id,h.hint FROM sync_tasks t CROSS JOIN UNNEST($2::varchar[],$3::jsonb[]) AS h(file_id,hint) WHERE t.account_id=$1 AND t.source_task_id IS NULL
         AND (h.hint->>'parent_id'=ANY($4::text[]) AND h.hint->>'file_id'=h.file_id
@@ -247,10 +260,10 @@ pub async fn commit_observation(
             AND NOT EXISTS (SELECT FROM cloud_dirs WHERE task_id=t.id AND dir_id=h.file_id)
             AND NOT EXISTS (SELECT FROM task_event_jobs WHERE task_id=t.id AND file_id=h.file_id
                 AND (pending OR needs_review OR run_generation IS NOT NULL))) IS NOT TRUE
-        ON CONFLICT(task_id,file_id) DO UPDATE SET hint=EXCLUDED.hint,generation=task_event_jobs.generation+1,pending=NOT task_event_jobs.needs_review,
+        ON CONFLICT(task_id,file_id) DO UPDATE SET hint=EXCLUDED.hint,generation=task_event_jobs.generation+1,pending=NOT task_event_jobs.needs_review AND NOT (task_event_jobs.id=ANY($6::uuid[])),
         issue_code=CASE WHEN task_event_jobs.needs_review THEN task_event_jobs.issue_code END,next_attempt_at=NOW(),
         pending_since=CASE WHEN task_event_jobs.pending THEN task_event_jobs.pending_since ELSE NOW() END,observed_at=NOW(),updated_at=NOW()")
-        .bind(account.as_uuid()).bind(ids).bind(values).bind(if complete {inboxes} else {Vec::new()}).bind(snapshot).execute(&mut *tx).await?;
+        .bind(account.as_uuid()).bind(ids).bind(values).bind(if complete {inboxes} else {Vec::new()}).bind(snapshot).bind(&outside).execute(&mut *tx).await?;
     }
     sqlx::query("UPDATE account_event_sources SET
         snapshot=CASE WHEN $3 AND snapshot IS DISTINCT FROM $2 THEN $2 ELSE snapshot END,
@@ -449,13 +462,25 @@ pub fn invalid_snapshot() -> DbError {
 
 /// Operator acknowledgement after manually reviewing affected directories.
 pub async fn acknowledge_gap(pool: &PgPool, account: AccountId) -> Result<bool> {
-    let result=sqlx::query(
-        "UPDATE account_event_sources SET coverage_gap=FALSE,gap_start=NULL,gap_end=NULL,coverage_alert_after=NULL,updated_at=NOW() WHERE account_id=$1 AND enabled AND issue_code IS NULL AND gap_end IS NOT NULL",
+    let result = sqlx::query_scalar::<_, Uuid>(
+        // Acknowledging a blind interval must not revive pre-gap location evidence.
+        // Keep the original request and run available for audit.
+        "WITH acknowledged AS (
+            UPDATE account_event_sources SET coverage_gap=FALSE,gap_start=NULL,gap_end=NULL,
+                coverage_alert_after=NULL,updated_at=NOW()
+            WHERE account_id=$1 AND enabled AND issue_code IS NULL AND gap_end IS NOT NULL
+            RETURNING account_id
+         ), invalidate AS (
+            UPDATE task_event_jobs j SET generation=j.generation+1
+            FROM sync_tasks t JOIN acknowledged a ON a.account_id=t.account_id
+            WHERE j.task_id=t.id AND NOT j.pending AND NOT j.needs_review
+              AND j.run_generation IS NULL AND j.last_run_id IS NOT NULL
+         ) SELECT account_id FROM acknowledged",
     )
     .bind(account.as_uuid())
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
-    Ok(result.rows_affected() == 1)
+    Ok(result.is_some())
 }
 
 /// Generation-stamped membership persisted before a batch starts network work.

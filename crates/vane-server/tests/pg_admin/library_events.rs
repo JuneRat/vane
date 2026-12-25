@@ -668,3 +668,147 @@ async fn event_mixed_batch_reviews_only_the_unknown_members_in_a_shared_director
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn outside_deletions_require_the_same_verified_object_and_continuous_coverage() {
+    event_cases::with_event_database(check_outside_deletions).await;
+}
+
+async fn check_outside_deletions(pool: PgPool) {
+    let (fx, task, _, _) = setup(&pool).await;
+    sqlx::query("UPDATE sync_tasks SET remote_root_id='20',remote_root_path='/Other',created_at=now()-interval '1 hour' WHERE id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+    let binding = source(&fx, task).await;
+    let account = AccountId::from_uuid(binding.account_id);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let original: Vec<_> = [
+        "10", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111", "112",
+    ]
+    .into_iter()
+    .map(|id| {
+        (
+            id.to_owned(),
+            serde_json::json!({
+                "id":format!("1{id}"),"kind":if id=="10"{17}else{2},
+                "file_id":id,"parent_id":if id=="10"{"0"}else{"10"},
+                "is_dir":id=="10","name":id,"sha1":"a".repeat(40),"size":"42",
+                "updated":(now-60).to_string()
+            }),
+        )
+    })
+    .collect();
+    let snapshot = serde_json::json!(original.iter().map(|(_, h)| h).collect::<Vec<_>>());
+    queue::commit_snapshot(&pool, account, 1, &snapshot, &original)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE task_event_jobs SET observed_at=now()-interval '16 seconds' WHERE task_id=$1",
+    )
+    .bind(task.as_uuid())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let seed = selection(&pool, &binding, "10").await;
+    let members = seed
+        .members()
+        .iter()
+        .map(|m| {
+            Member::new(
+                m.job_id(),
+                m.generation(),
+                m.file_id().into(),
+                "10".into(),
+                m.file_id() == "10",
+                false,
+                false,
+            )
+            .unwrap()
+        })
+        .collect();
+    let q = PgStore(pool.clone())
+        .accept_events(&binding, &Batch::new(1, members).unwrap())
+        .await
+        .unwrap();
+    wait_state(&fx.app, q.id(), State::Succeeded).await;
+    // The deletion must postdate the completed run, at 115's second precision.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let deleted = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
+    let mut changes = original.clone();
+    for (id, h) in &mut changes {
+        h["id"] = format!("2{id}").into();
+        h["kind"] = 22.into();
+        h["parent_id"] = "0".into();
+        h["updated"] = deleted.clone().into();
+    }
+    changes[2].1["name"] = "different".into();
+    changes[3].1["sha1"] = "b".repeat(40).into();
+    changes[4].1["updated"] = (now - 90).to_string().into();
+    sqlx::query("UPDATE task_event_jobs SET generation=generation+1 WHERE file_id='105'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO library_coverage(task_id,directory_id,binding_generation,relative_path) VALUES($1,'106',1,'protected')")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,size_bytes,status) VALUES($1,$2,'OPEN115','110','VIDEO','Movie.mkv',42,'ACTIVE')")
+            .bind(task.as_uuid()).bind(binding.account_id).execute(&pool).await.unwrap();
+    let mut live: Vec<_> = changes[..8].iter().map(|(_, h)| h.clone()).collect();
+    live.push(serde_json::json!({"kind":6,"file_id":"107","is_dir":false}));
+    // 108 disappeared from the snapshot. 109 has no deletion until a gap.
+    live.extend([
+        original[9].1.clone(),
+        changes[10].1.clone(),
+        original[11].1.clone(),
+        original[12].1.clone(),
+    ]);
+    let mut first = changes[..9].to_vec();
+    first.push(changes[10].clone());
+    queue::commit_snapshot(&pool, account, 1, &serde_json::json!(live), &first)
+        .await
+        .unwrap();
+    let settled:Vec<String>=sqlx::query_scalar("SELECT file_id FROM task_event_jobs WHERE NOT pending AND NOT needs_review AND generation=2 ORDER BY file_id")
+            .fetch_all(&pool).await.unwrap();
+    assert_eq!(settled, ["10", "101"]);
+    // A parent move can change the position without a separate file event.
+    let moved = serde_json::json!({"file_id":"99","kind":6,"is_dir":true,"updated":deleted});
+    queue::commit_snapshot(
+        &pool,
+        account,
+        1,
+        &serde_json::json!([changes[12].1, moved, original[9].1, original[11].1]),
+        &changes[12..],
+    )
+    .await
+    .unwrap();
+    queue::commit_partial(&pool, account, 1, &serde_json::json!([]), &[])
+        .await
+        .unwrap();
+    queue::commit_snapshot(
+        &pool,
+        account,
+        1,
+        &serde_json::json!([changes[9].1, original[11].1]),
+        &changes[9..10],
+    )
+    .await
+    .unwrap();
+    assert!(queue::acknowledge_gap(&pool, account).await.unwrap());
+    queue::commit_snapshot(
+        &pool,
+        account,
+        1,
+        &serde_json::json!([changes[11].1]),
+        &changes[11..12],
+    )
+    .await
+    .unwrap();
+    assert_eq!(queue::jobs(&pool, task).await.unwrap().len(), 11);
+    assert_eq!(
+        sync_runs::list_for_task(&pool, task, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    fx.app.shutdown(Duration::from_secs(1)).await;
+}
