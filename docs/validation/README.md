@@ -6,7 +6,7 @@
 | --- | --- |
 | 部署 | [事件调度与输出补偿](nas-postgres.md#事件调度与输出补偿) · [安装与首次登录](nas-postgres.md#安装与首次登录) · [Beta 7 预发布](nas-postgres.md#beta-7-预发布) · [Beta 5 预发布](nas-postgres.md#beta-5-预发布) · [Beta 4 与 511237a](nas-postgres.md) · [通知与发布](release-notification-2026-12-17.md) · [ba808dd](nas-candidate-ba808dd.md) · [旧单镜像](nas-single-image.md) · [Beta 1](#nas-beta-1) |
 | 版本与迁移 | [家庭版隔离回归](#家庭版隔离回归) · [2026-12-23 UID 基线](#uid-基线与受管-strm) · [2026-12-12 新基线](current-architecture-migration-2026-12-12.md) · [本地镜像切换](local-image-switch-2026-12-11.md) · [固定候选](mainline-candidate-2026-12-11.md)（[数据](mainline-candidate-2026-12-11.json)） · [真实入库与播放](mainline-e2e-2026-12-11.md) · [早期交付](redesign-delivery.md) |
-| 真实环境 | [生活事件积压恢复](#生活事件积压恢复) · [人工反馈](manual-acceptance.md) · [客户端记录与模板](client-acceptance.md) · [媒体发现](media-discovery-prewarm-2026-12-12.md) · [节点隔离与重启](proxy-node-restart-2026-12-12.md) |
+| 真实环境 | [自动归档事件核对](#自动归档事件核对) · [生活事件积压恢复](#生活事件积压恢复) · [人工反馈](manual-acceptance.md) · [客户端记录与模板](client-acceptance.md) · [媒体发现](media-discovery-prewarm-2026-12-12.md) · [节点隔离与重启](proxy-node-restart-2026-12-12.md) |
 | 115 | [接口事实](../api/115.md) · [事件](../api/115-events.md) · [受控缺失样本](open115-missing-controlled-2026-12-10.json) · [接续证明](open115-missing-controlled-2026-12-10-proof.json) |
 | 媒体协议 | 2026-12-23 [VidHub 实机续播](../api/emby.md#vidhub-实机续播对照) · [10 部随机分组](../api/emby.md#vidhub-随机分组续播试验) · [115 分段对照](../api/115.md#缓存直链短时拒绝对照) · 真实 115 直放 [Emby](../api/emby.md#真实-115-直放与续播) · [Jellyfin](../api/jellyfin.md#真实-115-直放与续播) · 模拟片源续播对照 [Emby](../api/emby.md#41030-续播对照) · [Jellyfin](../api/jellyfin.md#1240-续播对照) · [Emby 与双端预热](../api/emby.md) · [Jellyfin](../api/jellyfin.md) |
 | 目录核对 | [轮转](library-rotation-verification-2026-12-11.md) · [子树](library-subtree-reconciliation-2026-12-10.md) · [清理门控](library-cleanup-unification-2026-12-11.md) · [子树恢复](recovery-library-subtree-candidate-2026-12-10.md) · [清理恢复](recovery-library-cleanup-candidate-2026-12-11.md) |
@@ -56,6 +56,18 @@
 2026-12-25，macOS OrbStack，`vane-115-lab` 仍为 `657d805`。既有样片从原续播点发起渐进式 MP4，直连和代理分别核对正常停止、取消、仅断开以及先取消旧编码再从 320 切到 640 宽度、更新进度并停止和取消。20 次转码 GET 均为 200，确认 H.264 和 AAC，控制请求均为 204。只取消编码后仍有播放状态，补发 `POST /Sessions/Playing/Stopped` 清除。测试账号播放次数各增加 6，最近播放时间变化，续播点、已观看状态不变，最终无活动播放及残留转码。分端结果见 [Emby](../api/emby.md#停止播放与转码回收) 和 [Jellyfin](../api/jellyfin.md#停止播放与转码回收)。
 
 [115 同片并发与副本对照](../api/115.md#同片并发与副本对照)记录了两路解码、回收与事件影响。以上均未覆盖实体客户端、HLS 或持续同播。实验任务没有预热策略，不能作为后续预热优化的线上验收。
+
+## 自动归档事件核对
+
+2026-12-25 北京时间，macOS OrbStack，`vane-115-lab` 从 `657d805` 升至 `f0f04ae`（本地离线 dev 构建）。仅停 Vane，配对保存数据库、数据卷、配置和媒体。旧版断网恢复通过，另一断网临时库执行新版迁移和 `verify-restore` 通过。实例从 2026122501 升至 2026122502，PostgreSQL、Emby、Jellyfin 容器未更换，主密钥、管理密码文件和 15 个媒体文件指纹未变。
+
+**自然采集**　升级前 15:03:08 成功，保留 15:08:08 的到期时间，升级后 15:08:09 自然采集成功，未报告采集缺口。15:08:30 复查仍为 77 条事件、6 次整理、9 份计划、132 条入库请求和 132 次同步。无新增请求、待处理或待复核事件，事件代次与请求关联未变。
+
+**现场边界**　全局整理写入原已开启，只有 3 条手动策略，无自动收件箱。保持原配置，没有提交整理、同步或事件重试。6 次历史手动整理产生 31 条独立交接，全部为 `NO_MATCH`，没有整理来源的入库请求。按建目录回执与文件父 ID 配对，23 对事件关联同一请求，8 对分属不同请求。历史关联不足以认定重复入库。4 条历史请求仍标为待复核，当前无待复核事件。
+
+**只读回放**　用新版还原 6 份已完成执行的原计划并校验摘要。仅在内存中模拟收件箱，统一采用 KEEP（原有 5 份为 DELETE），沿用历史目录条目和目标占用。用 [CompleteScan](../../crates/vane-organizer/src/observation.rs) 建立顶层基线，并对照两次相同读取的[自动选择](../../crates/vane-organizer/src/execution.rs)。31 项全部设为存量时选中 0 项，每批仅最后一项设为新增时保护 25 项、选中 6 项。空基线时选中 31 项，对应 31 条真实移动或改名事件。没有向网盘发送命令。
+
+**去重回放**　在无外网的备份恢复库中用临时表模拟完整事件快照、任务覆盖、成功交接与受管文件记录。保留真实事件、建目录回执和源文件指纹，调用 [organizer_coverage 的 SQL](../../crates/vane-db/src/repos/events.rs)。无匹配或入库不完整时结算 0 条。文件指纹错误时仅结算 31 条建目录事件。证据齐全时结算 31 条建目录和 31 条文件事件，重复运行新增 0 条。15 条删除事件始终未被该查询结算。事务回滚并销毁临时库。未验证真实新增文件触发的自动写入及成功入库后去重。
 
 ## UID 基线与受管 STRM
 
