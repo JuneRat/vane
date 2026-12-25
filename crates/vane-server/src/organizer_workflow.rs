@@ -468,6 +468,18 @@ pub(crate) async fn confirm(
     )
     .await?;
     roots.recheck(app).await?;
+    // An AI response is valid only for the exact observation it described.
+    // Admission must never send names or try another provider under its lease.
+    if !prior.snapshot().naming_candidates.is_empty() || !prior.snapshot().naming_issues.is_empty()
+    {
+        let mut raw = prior.snapshot().clone();
+        raw.naming_candidates.clear();
+        raw.naming_issues.clear();
+        if &raw != plan.snapshot() {
+            return Err(WorkflowError::Inactive);
+        }
+        return Ok((world, prior.clone()));
+    }
     Ok((world, plan))
 }
 
@@ -626,6 +638,15 @@ pub(crate) async fn scheduled_checks(app: &Arc<App>) {
     }
 }
 
+fn needs_automatic_naming(plan: &OrganizerPlan) -> bool {
+    let s = plan.snapshot();
+    s.config.auto_execute
+        && s.config.ai_fallback_enabled
+        && s.naming_issues.is_empty()
+        && s.naming_candidates.is_empty()
+        && !plan.ai_naming_groups().is_empty()
+}
+
 async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
     let permit = organizer_admission(app).await?;
     let candidate = locked::<_, WorkflowError>(app, id, async {
@@ -660,13 +681,38 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
             && let Some(hash) = check.previous.as_deref()
             && let Some(run) = repo::available_preview(&app.pool, id, hash).await?
             && let Some((_, plan)) = repo::get_plan(&app.pool, run).await?
+            && !needs_automatic_naming(&plan)
             && let AutomaticDecision::Execute(ids) = plan.automatic_decision(Some(hash), enabled)
         {
             return Ok(Some((run, hash.to_owned(), ids)));
         }
         let plan = scan_plan(app, &row, true, async |plan| Ok::<_, WorkflowError>(plan)).await?;
-        let next_hash = match plan.automatic_decision(None, enabled && write_enabled(app).await?) {
+        let writable = write_enabled(app).await?;
+        let naming = writable && needs_automatic_naming(&plan);
+        if naming
+            && check.previous.as_deref() == Some(plan.hash())
+            && repo::available_preview(&app.pool, id, plan.hash())
+                .await?
+                .is_some()
+        {
+            // Serialize one attempt per stable observation. A rejected or rotated
+            // provider leaves the names for manual handling rather than retrying.
+            let Ok(named) = crate::admin::enhance_organizer(app, &plan).await else {
+                repo::finish_check(&app.pool, &row, None).await?;
+                return Ok(None);
+            };
+            let run = repo::save_plan(&app.pool, id, &named).await?;
+            if let AutomaticDecision::Execute(ids) =
+                named.automatic_decision(Some(named.hash()), write_enabled(app).await?)
+            {
+                return Ok(Some((run, named.hash().to_owned(), ids)));
+            }
+            repo::finish_check(&app.pool, &row, None).await?;
+            return Ok(None);
+        }
+        let next_hash = match plan.automatic_decision(None, writable) {
             AutomaticDecision::Observe(hash) => Some(hash),
+            _ if naming => Some(plan.hash()),
             _ => None,
         };
         if repo::available_preview(&app.pool, id, plan.hash())

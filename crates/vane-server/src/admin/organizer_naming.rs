@@ -156,7 +156,7 @@ pub(super) async fn delete_settings(
     get_settings(State(state)).await
 }
 
-pub(super) async fn enhance(app: &App, plan: &OrganizerPlan) -> ApiResult<OrganizerPlan> {
+pub(crate) async fn enhance(app: &App, plan: &OrganizerPlan) -> ApiResult<OrganizerPlan> {
     if !plan.snapshot().config.ai_fallback_enabled {
         return Ok(plan.clone());
     }

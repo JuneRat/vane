@@ -83,7 +83,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
       config.ai_provider_version = undefined;
       config.ai_allow_external = false;
     }
-    if (config.ai_fallback_enabled || !executableCleanup) config.auto_execute = false;
+    if (!executableCleanup) config.auto_execute = false;
     return { ...d, config };
   });
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
@@ -97,7 +97,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
           throw new Error("请选择杂项回收目录");
         if (draft.config.ai_fallback_enabled && !draft.config.ai_provider_version) throw new Error("请选择 AI 命名服务或关闭 AI 兜底");
         if (draft.config.ai_fallback_enabled && draft.config.ai_allow_external && !await confirmAction("允许将命名失败的文件名和目录名发送给所选服务？请确认你信任该服务。")) return;
-        if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”自动移动和改名连续两次检查稳定的作品？目标为 ${draft.target_dir_path}。${archiveSummary(tasks,draft)}。只处理启用后新增的资源，已有文件和目录（含后续新增内容）保留原位。全局写入关闭时需在开启后核对存量。`)) return;
+        if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”自动移动和改名连续两次检查稳定的作品？目标为 ${draft.target_dir_path}。${archiveSummary(tasks,draft)}。${draft.config.ai_fallback_enabled ? "命名失败时将自动向所选 AI 服务发送必要的文件名和目录名。" : ""}只处理启用后新增的资源，已有文件和目录（含后续新增内容）保留原位。全局写入关闭时需在开启后核对存量。`)) return;
         const body = { ...draft };
         if (body.config.cleanup_mode !== "MOVE_TO_TRASH_DIR") { body.trash_dir_id = null; body.trash_dir_path = null; }
         if (linked.length && JSON.stringify(draft.config) !== JSON.stringify(initial.config) &&
@@ -235,9 +235,9 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
         sources={rules.filter(r => r.manual && !r.retired_at && r.id !== rule?.id && r.account_id === draft.account_id)} />}
       </>}
       {!manual && <>
-        {(draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && !draft.config.ai_fallback_enabled
+        {(draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR")
           ? <Switch label="自动归档" description="仅在收到网盘事件后等待 60 秒检查，再等至少 60 秒复查。无事件授权时请手动整理。仅归档连续两次稳定的新增作品。下载未完成、冲突和隔离项保留原位。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
-          : <p className="text-xs text-muted">选择保留杂项或移到杂项回收目录，并关闭 AI 兜底后可启用自动归档。</p>}
+          : <p className="text-xs text-muted">选择保留杂项或移到杂项回收目录后可启用自动归档。</p>}
       </>}
       <p className="text-xs text-secondary wrap-anywhere">{manual && !draft.target_dir_id ? "按本次操作的实际目录匹配入库任务。" : archiveSummary(tasks, draft)}</p>
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />

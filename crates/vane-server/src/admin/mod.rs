@@ -63,6 +63,7 @@ mod open115;
 mod open115_events;
 mod organizer;
 mod organizer_naming;
+pub(crate) use organizer_naming::enhance as enhance_organizer;
 mod password;
 mod push;
 pub use password::{initialize as initialize_admin_password, reset_file as reset_password_file};

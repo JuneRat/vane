@@ -3,17 +3,17 @@ use super::*;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use wiremock::{Request, Respond};
-fn profile() -> Value {
+pub(super) fn profile() -> Value {
     json!({"name":"番号","instructions":"extract only input","fields":["code"],"folder_template":"{code}","filename_template":"{code}","folder_pattern":"^[A-Z]+-[0-9]+$","filename_pattern":null})
 }
-async fn provider(fx: &Fixture, wire: &MockServer) -> Value {
+pub(super) async fn provider(fx: &Fixture, wire: &MockServer) -> Value {
     let (status,body)=admin_call(fx.app.clone(),"PUT","/api/v1/settings/organizer-ai",Some(TOKEN),Some(json!({"expected_version":null,"endpoint":format!("{}/chat",wire.uri()),"model":"fixture-model","api_key":"PRIVATE-AI-KEY"}))).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["response_mode"], "json_schema");
     assert!(!body.to_string().contains("PRIVATE-AI-KEY"));
     body
 }
-struct Suggestions;
+pub(super) struct Suggestions;
 impl Respond for Suggestions {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let req: Value = serde_json::from_slice(&request.body).unwrap();

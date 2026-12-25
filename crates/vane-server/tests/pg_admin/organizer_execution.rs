@@ -2111,3 +2111,34 @@ async fn draft_snapshot_and_journal_commit_together_and_reject_tampering() {
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn scheduled_naming_waits_for_stability_and_reuses_candidates_during_admission() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx,wire)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
+        let (_,rule,_,_,_)=setup(&fx).await;
+        let p=provider(&fx,&wire,Fault::None,0,Arc::new(AtomicBool::new(false)),0).await;
+        enable_live(&fx,true).await;
+        let ai=MockServer::start().await;
+        let settings=organizer_naming_cases::provider(&fx,&ai).await;
+        Mock::given(path("/chat")).respond_with(organizer_naming_cases::Suggestions).mount(&ai).await;
+        sqlx::query("UPDATE organizer_rules SET config_json=config_json || $2 WHERE id=$1")
+            .bind(rule).bind(json!({"auto_execute":true,"ai_fallback_enabled":true,"ai_provider_version":settings["version"],"naming_profile":organizer_naming_cases::profile()}))
+            .execute(&pool).await.unwrap();
+        set_dir(&fx.storage,"10",vec![hashed("100","site_abc123.mp4")]);
+        authorize_with_stock(&fx,rule,&wire).await;
+        sqlx::query("INSERT INTO organizer_checks(rule_id,rule_updated_at,next_check,event_due) SELECT id,updated_at,now(),now() FROM organizer_rules WHERE id=$1 ON CONFLICT(rule_id) DO UPDATE SET event_due=now(),rule_updated_at=excluded.rule_updated_at").bind(rule).execute(&pool).await.unwrap();
+        tick_organizer(&fx).await;
+        assert!(ai.received_requests().await.unwrap().is_empty());
+        assert_eq!(p.calls.load(SeqCst),0);
+        sqlx::query("UPDATE organizer_checks SET event_due=now() WHERE stable_hash IS NOT NULL").execute(&pool).await.unwrap();
+        tick_organizer(&fx).await;
+        let requests=ai.received_requests().await.unwrap();
+        assert_eq!(requests.len(),1);
+        let sent=String::from_utf8_lossy(&requests[0].body);
+        assert!(sent.contains("abc123") && !sent.contains("RENAMED") && !sent.contains("HOLD"));
+        assert!(p.calls.load(SeqCst)>0);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM organizer_executions WHERE status='COMPLETED'").fetch_one(&pool).await.unwrap(),1);
+    }).await;
+}

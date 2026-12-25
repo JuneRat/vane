@@ -63,13 +63,13 @@ impl OrganizerEngine {
             return Err(OrganizerError::InvalidRule("存量保护清单无效"));
         }
         if config.auto_execute
-            && (!matches!(
+            && !matches!(
                 config.cleanup_mode,
                 CleanupMode::Keep | CleanupMode::MoveToTrashDir
-            ) || config.ai_fallback_enabled)
+            )
         {
             return Err(OrganizerError::InvalidRule(
-                "自动归档须使用 KEEP 或 MOVE_TO_TRASH_DIR 并关闭 AI 兜底",
+                "自动归档须使用 KEEP 或 MOVE_TO_TRASH_DIR",
             ));
         }
         if config.isolated_sources.len() > 1024
@@ -115,6 +115,12 @@ impl OrganizerEngine {
         }
         if let Some(profile) = &config.naming_profile {
             profile.validate()?;
+        }
+        if config.auto_execute && config.ai_fallback_enabled && config.ai_provider_version.is_none()
+        {
+            return Err(OrganizerError::InvalidRule(
+                "自动命名需要明确选择 AI 服务版本",
+            ));
         }
         if config.ai_fallback_enabled && config.naming_profile.is_none() {
             return Err(OrganizerError::InvalidRule(
