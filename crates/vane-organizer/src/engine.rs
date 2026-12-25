@@ -41,6 +41,14 @@ impl OrganizerEngine {
         extensions: &[String],
     ) -> Result<Self, OrganizerError> {
         config.validate_addons()?;
+        if let Some(b) = &config.inbox_baseline
+            && (b.protected.len() > super::MAX_PROTECTED
+                || b.protected
+                    .iter()
+                    .any(|id| !super::config::canonical_id(id) || id == "0"))
+        {
+            return Err(OrganizerError::InvalidRule("存量保护清单无效"));
+        }
         if config.auto_execute
             && (!matches!(
                 config.cleanup_mode,

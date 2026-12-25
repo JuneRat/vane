@@ -174,6 +174,7 @@ impl OrganizerRule {
         let local = &self.params.config;
         p.config = policy.params.config.clone();
         p.config.auto_execute = local.auto_execute;
+        p.config.inbox_baseline.clone_from(&local.inbox_baseline);
         p.config
             .isolated_sources
             .clone_from(&local.isolated_sources);

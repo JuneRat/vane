@@ -50,6 +50,7 @@ pub struct CompleteScan<R> {
     entries: usize,
     ids: HashSet<String>,
     selection: Option<BTreeSet<String>>,
+    protected: BTreeSet<String>,
     baseline: Option<ExecutionWorld>,
 }
 
@@ -61,6 +62,7 @@ impl<R: DirectoryReader> CompleteScan<R> {
             entries: 0,
             ids: HashSet::new(),
             selection: None,
+            protected: BTreeSet::new(),
             baseline: None,
         }
     }
@@ -103,10 +105,29 @@ impl<R: DirectoryReader> CompleteScan<R> {
             .collect())
     }
 
+    pub async fn inventory(
+        &mut self,
+        id: &FileId,
+    ) -> Result<BTreeSet<String>, ObservationError<R::Error>> {
+        let pages = self.bounded_pages(id, super::MAX_PROTECTED).await?;
+        Ok(pages
+            .into_values()
+            .flat_map(|p| p.entries)
+            .map(|e| e.file_id.to_string())
+            .collect())
+    }
+
     /// Keep provider offsets for consumption by a checkpointed listing.
     pub async fn list_pages(
         &mut self,
         id: &FileId,
+    ) -> Result<std::collections::BTreeMap<u64, ListPage>, ObservationError<R::Error>> {
+        self.bounded_pages(id, MAX_ENTRIES).await
+    }
+    async fn bounded_pages(
+        &mut self,
+        id: &FileId,
+        limit: usize,
     ) -> Result<std::collections::BTreeMap<u64, ListPage>, ObservationError<R::Error>> {
         let mut offset = 0;
         let mut total = None;
@@ -131,7 +152,7 @@ impl<R: DirectoryReader> CompleteScan<R> {
             }
             total = Some(count);
             self.entries += page.entries.len();
-            if self.entries > MAX_ENTRIES || count > MAX_ENTRIES as u64 {
+            if self.entries > MAX_ENTRIES || count > limit as u64 {
                 return Err(ObservationError::WorkLimit);
             }
             for entry in &page.entries {
@@ -186,6 +207,9 @@ impl<R: DirectoryReader> CompleteScan<R> {
         trash: Option<&FileId>,
         engine: &crate::OrganizerEngine,
     ) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ObservationError<R::Error>> {
+        if let Some(b) = &engine.config().inbox_baseline {
+            self.protected.clone_from(&b.protected);
+        }
         if !engine.config().merge_existing_folders {
             let seasons_append = engine.config().append_folder.is_some()
                 && engine.config().layout == Some(crate::FolderLayout::Seasons);
@@ -248,6 +272,15 @@ impl<R: DirectoryReader> CompleteScan<R> {
         let mut remaining = self.selection.take();
         while let Some((id, path, depth)) = queue.pop_front() {
             for entry in self.list(&id).await? {
+                if self.protected.contains(entry.file_id.as_str()) {
+                    if depth != 0 {
+                        return Err(ObservationError::Incomplete);
+                    }
+                    if let Some(world) = &mut self.baseline {
+                        world.remove(entry.file_id.as_str());
+                    }
+                    continue;
+                }
                 if depth == 0
                     && remaining
                         .as_mut()
@@ -424,6 +457,16 @@ impl<R: DirectoryReader> CompleteScan<R> {
             let rows = self.list(&id).await?;
             for entry in rows {
                 if parent == b.source_dir_id
+                    && plan
+                        .snapshot()
+                        .config
+                        .inbox_baseline
+                        .as_ref()
+                        .is_some_and(|b| b.protected.contains(entry.file_id.as_str()))
+                {
+                    continue;
+                }
+                if parent == b.source_dir_id
                     && selected
                         .as_ref()
                         .is_some_and(|s| !s.contains(entry.file_id.as_str()))
@@ -566,6 +609,50 @@ mod tests {
                 .map(|(id, offset, p)| ((id.into(), offset), p))
                 .collect(),
         ))
+    }
+
+    #[tokio::test]
+    async fn inventory_is_bounded_and_protected_subtrees_are_not_opened() {
+        let source = FileId::new("10").unwrap();
+        let target = FileId::new("20").unwrap();
+        let mut huge = CompleteScan::new(reader(vec![("10", 0, page(vec![], 1001, Some(1)))]));
+        assert!(matches!(
+            huge.inventory(&source).await,
+            Err(ScanError::WorkLimit)
+        ));
+        let mut scan = CompleteScan::new(reader(vec![
+            (
+                "10",
+                0,
+                page(
+                    vec![
+                        entry("30", "10", "old", true),
+                        entry("31", "10", "old.mkv", false),
+                        entry("32", "10", "new.mkv", false),
+                    ],
+                    3,
+                    None,
+                ),
+            ),
+            ("20", 0, page(vec![], 0, None)),
+        ]));
+        scan.capture_baseline();
+        let engine = crate::OrganizerEngine::new(crate::OrganizerRuleConfig {
+            auto_execute: true,
+            inbox_baseline: Some(crate::InboxBaseline {
+                revision: uuid::Uuid::now_v7(),
+                protected: ["30".into(), "31".into()].into(),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+        let (entries, _, _) = scan
+            .preview_for_engine(&source, &target, None, &engine)
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].file_id, "32");
+        assert_eq!(scan.into_baseline().unwrap().len(), 1);
     }
 
     #[tokio::test]

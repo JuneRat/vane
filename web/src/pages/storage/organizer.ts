@@ -105,6 +105,8 @@ export type OrganizerRule = OrganizerDraft & {
   retired_at?: string | null;
   id: string;
   rule_hash?: string;
+  protected_count?: number;
+  baseline_revision?: string;
   latest_run: { run_id: string; status: string; stats: { ready: number; items: number } } | null;
 };
 export type OrganizerRules = { web_enabled: boolean; write_revision: string | null; next?: string | null; rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };

@@ -82,6 +82,16 @@ pub struct RenamePipeline {
     pub steps: Vec<RenameStep>,
 }
 
+/// Server-observed top-level identities protected for this write authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxBaseline {
+    pub revision: uuid::Uuid,
+    pub protected: std::collections::BTreeSet<String>,
+}
+
+pub const MAX_PROTECTED: usize = 1000;
+
 /// Untrusted configuration parameters. Construct an engine before using them.
 /// Version 2 replaces the undeployed fixed naming configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +106,8 @@ pub struct OrganizerRuleConfig {
     pub check_minutes: Option<u16>,
     #[serde(skip_serializing_if = "is_false")]
     pub auto_execute: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbox_baseline: Option<InboxBaseline>,
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub isolated_sources: std::collections::BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -184,6 +196,7 @@ impl Default for OrganizerRuleConfig {
             layout: None,
             check_minutes: None,
             auto_execute: false,
+            inbox_baseline: None,
             isolated_sources: Default::default(),
             isolation_revision: None,
             append_folder: None,

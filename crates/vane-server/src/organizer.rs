@@ -152,6 +152,12 @@ impl<'a> CompleteScan<'a> {
             .preview_for_engine(source, target, trash, engine)
             .await
     }
+    pub(crate) async fn inventory(
+        &mut self,
+        id: &FileId,
+    ) -> Result<std::collections::BTreeSet<String>, ScanError> {
+        self.0.inventory(id).await
+    }
     pub(crate) async fn list_pages(
         &mut self,
         id: &FileId,

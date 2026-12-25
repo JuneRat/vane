@@ -95,7 +95,7 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
           throw new Error("请选择杂项回收目录");
         if (draft.config.ai_fallback_enabled && !draft.config.ai_provider_version) throw new Error("请选择 AI 命名服务或关闭 AI 兜底");
         if (draft.config.ai_fallback_enabled && draft.config.ai_allow_external && !await confirmAction("允许将命名失败的文件名和目录名发送给所选服务？请确认你信任该服务。")) return;
-        if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”在两次检查一致后自动移动和改名？目标为 ${draft.target_dir_path}。开启全局写入后生效。`)) return;
+        if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”在两次检查一致后自动移动和改名？目标为 ${draft.target_dir_path}。只处理启用后新增的资源，已有文件和目录（含后续新增内容）保留原位。全局写入关闭时需在开启后核对存量。`)) return;
         const body = { ...draft };
         if (body.config.cleanup_mode !== "MOVE_TO_TRASH_DIR") { body.trash_dir_id = null; body.trash_dir_path = null; }
         if (linked.length && JSON.stringify(draft.config) !== JSON.stringify(initial.config) &&

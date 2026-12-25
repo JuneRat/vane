@@ -219,6 +219,18 @@ pub async fn insert_for_admission(
     sqlx::query("SELECT revision FROM route_config_state WHERE singleton=TRUE FOR UPDATE")
         .execute(&mut *tx)
         .await?;
+    if source == AdmissionSource::Automatic {
+        let active: Option<Uuid> = sqlx::query_scalar("SELECT id FROM application_settings WHERE key='organizer_write' AND value='true' FOR SHARE").fetch_optional(&mut *tx).await?;
+        if plan
+            .snapshot()
+            .config
+            .inbox_baseline
+            .as_ref()
+            .is_none_or(|b| Some(b.revision) != active)
+        {
+            return Err(DbError::invariant("automatic write authorization changed"));
+        }
+    }
     // Serialize automatic admission with events arriving during remote preflight.
     if source == AdmissionSource::Automatic
         && sqlx::query(

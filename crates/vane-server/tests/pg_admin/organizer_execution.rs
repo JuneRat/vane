@@ -1745,6 +1745,24 @@ async fn organizer_waiting_is_bounded_times_out_and_cancellation_releases_capaci
     }).await;
 }
 
+async fn authorize_with_stock(fx: &Fixture, rule: Uuid) {
+    let items = fx.storage.dirs.lock().unwrap().remove("10").unwrap();
+    set_dir(&fx.storage, "10", vec![hashed("99", "OLD-999.mp4")]);
+    let (status, body) = admin_call(
+        fx.app.clone(),
+        "PATCH",
+        &format!("/api/v1/organizer/rules/{rule}"),
+        Some(TOKEN),
+        Some(json!({"enabled":true})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["protected_count"], 1);
+    let mut items = items;
+    items.push(hashed("99", "RENAMED-999.mp4"));
+    set_dir(&fx.storage, "10", items);
+}
+
 async fn tick_organizer(fx: &Fixture) {
     vane_server::Scheduler::new(fx.app.clone(), Default::default())
         .tick()
@@ -1806,7 +1824,11 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
                 .unwrap()
         );
         enable_live(&fx, true).await;
-        sqlx::query("UPDATE organizer_checks SET event_due=now()")
+        sqlx::query("UPDATE organizer_checks SET event_due=now()").execute(&pool).await.unwrap();
+        tick().await;
+        assert!(sqlx::query_scalar::<_, bool>("SELECT stable_hash IS NULL FROM organizer_checks").fetch_one(&pool).await.unwrap());
+        authorize_with_stock(&fx,rule).await;
+        sqlx::query("UPDATE organizer_checks SET event_due=now(),rule_updated_at=(SELECT updated_at FROM organizer_rules WHERE id=organizer_checks.rule_id)")
             .execute(&pool)
             .await
             .unwrap();
@@ -1877,6 +1899,7 @@ async fn organizer_coalesces_events_without_disabled_source_fallback() {
         let tick = || tick_organizer(&fx);
 
         enable_live(&fx, true).await;
+        authorize_with_stock(&fx,rule).await;
         let cookie = fx
             .app
             .key

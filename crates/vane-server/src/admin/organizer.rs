@@ -223,6 +223,13 @@ fn view(row: &repo::RuleRow, recent: Option<&repo::RunSummary>) -> ApiResult<Val
         rule.fingerprint()
             .map_err(|_| ApiError::internal("规则摘要无法生成"))?
     );
+    if let Some(b) = &rule.params().config.inbox_baseline {
+        v["protected_count"] = json!(b.protected.len());
+        v["baseline_revision"] = json!(b.revision);
+        if let Some(config) = v["config"].as_object_mut() {
+            config.remove("inbox_baseline");
+        }
+    }
     v["latest_run"] = json!(recent);
     Ok(v)
 }
@@ -312,6 +319,63 @@ async fn save_bindings(
     Ok(())
 }
 
+// Baselines are server-owned. Never accept protected IDs from an editor.
+async fn protect_stock(
+    app: &App,
+    rule: OrganizerRule,
+    policy: Option<Uuid>,
+    account: Uuid,
+) -> ApiResult<OrganizerRule> {
+    use crate::{AccountDirectory, PgAccountDirectory};
+    let mut p = rule.params().clone();
+    p.config.inbox_baseline = None;
+    if rule.runnable() && p.config.auto_execute {
+        let id = Uuid::parse_str(&p.id).map_err(|_| ApiError::internal("规则 ID 无效"))?;
+        let (revision, enabled) = settings::organizer_write(&app.pool).await?;
+        if let Some(revision) = revision.filter(|_| enabled) {
+            if let Some(old) = repo::get(&app.pool, id).await?
+                && old.enabled
+                && old.policy_id == policy
+            {
+                let mut prior = old.rule()?.params().clone();
+                let baseline = prior.config.inbox_baseline.take();
+                prior.name.clone_from(&p.name);
+                prior.auto_trigger_sync = p.auto_trigger_sync;
+                prior
+                    .config
+                    .isolated_sources
+                    .clone_from(&p.config.isolated_sources);
+                prior.config.isolation_revision = p.config.isolation_revision;
+                if prior == p {
+                    p.config.inbox_baseline = baseline.filter(|b| b.revision == revision);
+                }
+            }
+            if p.config.inbox_baseline.is_none() {
+                let info = PgAccountDirectory::new(app.pool.clone())
+                    .info(AccountId::from_uuid(account))
+                    .await
+                    .map_err(WorkflowError::from)?;
+                let source = vane_core::ids::FileId::new(&p.source_dir_id)
+                    .map_err(|_| ApiError::bad_request("收件箱 ID 无效"))?;
+                let mut scan = crate::organizer::CompleteScan::with_reads(app, &info, None)
+                    .map_err(WorkflowError::Scan)?;
+                let protected = scan.inventory(&source).await.map_err(|e| match e {
+                    crate::organizer::ScanError::WorkLimit => {
+                        ApiError::conflict("存量超过 1000 项或分页过多，请选择空收件箱或手动整理")
+                    }
+                    _ => WorkflowError::Scan(e).into(),
+                })?;
+                p.config.inbox_baseline = Some(vane_organizer::InboxBaseline {
+                    revision,
+                    protected,
+                });
+            }
+        }
+    }
+    OrganizerRule::restore_lifecycle(p, rule.runnable(), None)
+        .map_err(|e| ApiError::bad_request(e.to_string()))
+}
+
 async fn save(
     app: &App,
     rule: OrganizerRule,
@@ -332,6 +396,8 @@ async fn save(
     extra.extend(p.trash_dir_id.as_deref());
     let check = IsolationCheck::resolve(app, account, &extra, false).await?;
     check.rule(&rule)?;
+    let rule = protect_stock(app, rule, policy_id, account).await?;
+    let p = rule.params();
     let mut tx = app.pool.begin().await.map_err(DbError::from)?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(lock_key(LockDomain::SyncRoots, Uuid::nil()))
@@ -503,7 +569,14 @@ pub(super) async fn patch(
             && body.config.is_none()
             && body.auto_trigger_sync.is_none()
         {
-            row.rule()?;
+            let current = row.rule()?;
+            if enabled && current.params().config.auto_execute {
+                let active = OrganizerRule::restore_lifecycle(current.params().clone(), true, None)
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+                return save(&state.app, active, false, row.policy_id)
+                    .await
+                    .map(Json);
+            }
             if !repo::set_enabled(&state.app.pool, id, enabled).await? {
                 return Err(ApiError::conflict("请先解除收件箱对该策略的引用"));
             }
@@ -803,7 +876,7 @@ pub(super) async fn plan(
         let row = repo::get(&state.app.pool, id)
             .await?
             .ok_or_else(|| ApiError::not_found("rule"))?;
-        let plan = workflow::scan_plan(&state.app, &row, async |plan| {
+        let plan = workflow::scan_plan(&state.app, &row, false, async |plan| {
             let plan = review(plan, draft.map(|Json(d)| d))?;
             super::organizer_naming::enhance(&state.app, &plan).await
         })

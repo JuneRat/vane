@@ -128,10 +128,10 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         {rules.data.write_enabled
           ? <p>执行前请核对视频、字幕和杂项去向。整理会移动或改名，若选择回收目录会把残留源目录移入回收目录。</p>
           : <p>当前仅支持试跑规则和预演文件去向。开启全局写入后即可执行整理移动或改名。</p>}
-        {!rules.data.web_enabled && <p className="text-warn">开启后，已授权的自动归档规则可以自行移动和改名。只想手动整理时，请先关闭规则中的自动归档。</p>}
+        {!rules.data.web_enabled && <p className="text-warn">重新开放写入后，自动归档需逐个收件箱核对存量。</p>}
         <Button size="sm" variant="secondary" disabled={!!busy} onClick={async () => {
           const current = rules.data;
-          if (!current || (!current.web_enabled && !await confirmAction("开启全局整理写入？已授权自动归档的规则将可自行移动和改名。"))) return;
+          if (!current || (!current.web_enabled && !await confirmAction("开启全局整理写入？自动归档需逐个收件箱核对存量后再启用。"))) return;
           void work("write", async signal => {
             await call("/api/v1/organizer/write", "PUT", { enabled: !current.web_enabled, revision: current.write_revision }, signal);
             setPlan(null);
@@ -153,7 +153,13 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : !rule.manual && rule.config.cleanup_mode === "DELETE" ? "云端删除（仅预演）" : cleanupLabels[rule.config.cleanup_mode]}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.manual ? "手动选择" : rule.source_dir_path}</code> → <code>{rule.target_dir_path}</code></p>
         {rule.policy_id && <p className="text-xs text-secondary">整理策略 · {rules.data?.rules.find(r => r.id === rule.policy_id)?.name ?? "已关联"}</p>}
-        {rule.config.auto_execute && <p className="mt-2 text-xs text-secondary">自动归档 · 仅由网盘事件触发{!rules.data?.write_enabled && "（写入关闭）"}</p>}
+        {rule.config.auto_execute && <p className="mt-2 text-xs text-secondary">自动归档 · {!rules.data?.write_enabled ? "写入关闭" :
+            rule.baseline_revision && rule.baseline_revision === rules.data.write_revision ? `已保护 ${rule.protected_count} 项存量，仅处理新增资源` :
+            <>已暂停，请先核对存量。<Button size="sm" disabled={!!busy || !rule.enabled || !!rule.retired_at} onClick={async () => {
+              if (await confirmAction("只读核对当前顶层文件和目录，全部保留。以后新增的资源将自动归档，旧目录内新增的文件需手动处理。")) {
+                await work(rule.id,async signal => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled:true},signal); await rules.reload(); });
+              }
+            }}>核对存量并启用</Button></>}</p>}
         {rule.latest_run && <p className="mt-2 text-xs text-muted">最近预演就绪 {rule.latest_run.stats.ready} / {rule.latest_run.stats.items} 项</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           {available.some(a => a.id === rule.account_id) && <>

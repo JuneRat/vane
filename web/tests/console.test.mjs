@@ -5001,3 +5001,23 @@ test("suggested output creates one child only on save and refuses an existing en
   assert.equal((await response).status(),409);
   assert.deepEqual(writes,[["/api/v1/output-directories",{parent:"",name:"Movies"}]]);
 });
+
+test("organizer requires a new inventory after reopening writes", async t => {
+  const rule = {...organizerRule, enabled:true, config:{...organizerRule.config, auto_execute:true}, baseline_revision:"old"};
+  const writes = [];
+  const page = await consolePage(t, {handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/organizer/rules") return {json:{rules:[rule],web_enabled:true,write_enabled:true,write_revision:"new"}};
+    if (path === "/api/v1/organizer/rules/org1" && req.method() === "PATCH") {
+      writes.push(req.postDataJSON());
+      Object.assign(rule,{baseline_revision:"new",protected_count:3});
+      return {json:rule};
+    }
+  }});
+  await go(page,"storage/organizer");
+  await page.getByRole("button",{name:"核对存量并启用"}).click();
+  assert.deepEqual(writes,[]);
+  await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByText(/已保护 3 项存量/).waitFor();
+  assert.deepEqual(writes,[{enabled:true}]);
+});

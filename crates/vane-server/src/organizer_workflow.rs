@@ -340,6 +340,7 @@ pub(crate) async fn locked<T, E: From<WorkflowError>>(
 pub(crate) async fn scan_plan<E: From<WorkflowError>>(
     app: &App,
     row: &repo::RuleRow,
+    automatic: bool,
     enhance: impl AsyncFnOnce(OrganizerPlan) -> Result<OrganizerPlan, E>,
 ) -> Result<OrganizerPlan, E> {
     let rule = row.rule().map_err(WorkflowError::from)?;
@@ -353,6 +354,7 @@ pub(crate) async fn scan_plan<E: From<WorkflowError>>(
         rule.binding().map_err(WorkflowError::from)?,
         None,
         None,
+        automatic,
     )
     .await?;
     let plan = enhance(plan).await?;
@@ -371,7 +373,8 @@ pub(crate) async fn selected_plan(
 ) -> WorkflowResult<OrganizerPlan> {
     let policy = row.rule()?;
     let (rule, binding) = policy.with_selection(parent, path, order, target)?;
-    let (plan, roots) = observe(app, row.account_id, &rule, binding, Some(ids), None).await?;
+    let (plan, roots) =
+        observe(app, row.account_id, &rule, binding, Some(ids), None, false).await?;
     roots.recheck(app).await?;
     Ok(plan)
 }
@@ -392,7 +395,11 @@ pub(crate) async fn confirm(
         .await?
         .ok_or(WorkflowError::Inactive)?;
     let rule = row.rule()?;
-    if rule.manual() || !rule.matches_plan(prior)? || !rule.params().config.auto_execute {
+    if rule.manual()
+        || !rule.matches_plan(prior)?
+        || !rule.params().config.auto_execute
+        || prior.snapshot().config.inbox_baseline.is_none()
+    {
         return Err(WorkflowError::Inactive);
     }
     let mut world = vane_organizer::ExecutionWorld::new();
@@ -403,6 +410,7 @@ pub(crate) async fn confirm(
         rule.binding()?,
         None,
         Some(&mut world),
+        true,
     )
     .await?;
     roots.recheck(app).await?;
@@ -419,6 +427,7 @@ async fn observe(
     binding: vane_organizer::PlanBinding,
     selected: Option<&[String]>,
     baseline: Option<&mut vane_organizer::ExecutionWorld>,
+    automatic: bool,
 ) -> WorkflowResult<(OrganizerPlan, IsolationCheck)> {
     if !rule.runnable() {
         return Err(WorkflowError::Inactive);
@@ -458,7 +467,11 @@ async fn observe(
         .iter()
         .map(|e| e.as_str().to_owned())
         .collect::<Vec<_>>();
-    let engine = OrganizerEngine::with_video_extensions(p.config.clone(), &exts)?;
+    let mut config = p.config.clone();
+    if !automatic {
+        config.inbox_baseline = None;
+    }
+    let engine = OrganizerEngine::with_video_extensions(config, &exts)?;
     let reads = organizer::Reads::new(&binding);
     let mut scan = organizer::CompleteScan::with_reads(app, &info, Some(&reads))
         .map_err(WorkflowError::Scan)?;
@@ -559,7 +572,16 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
             repo::finish_check(&app.pool, &row, None).await?;
             return Ok(None);
         }
-        let enabled = write_enabled(app).await?;
+        let (revision, enabled) = vane_db::repos::settings::organizer_write(&app.pool).await?;
+        if !enabled
+            || config
+                .inbox_baseline
+                .as_ref()
+                .is_none_or(|b| Some(b.revision) != revision)
+        {
+            repo::finish_check(&app.pool, &row, None).await?;
+            return Ok(None);
+        }
         // Selection is provisional. Admission repeats the complete preview
         // under all locks and compares its hash before journaling any write.
         if enabled
@@ -570,7 +592,7 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
         {
             return Ok(Some((run, hash.to_owned(), ids)));
         }
-        let plan = scan_plan(app, &row, async |plan| Ok::<_, WorkflowError>(plan)).await?;
+        let plan = scan_plan(app, &row, true, async |plan| Ok::<_, WorkflowError>(plan)).await?;
         let next_hash = match plan.automatic_decision(None, enabled && write_enabled(app).await?) {
             AutomaticDecision::Observe(hash) => Some(hash),
             _ => None,
