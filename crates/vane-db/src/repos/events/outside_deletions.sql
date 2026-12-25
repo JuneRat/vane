@@ -32,7 +32,11 @@ WHERE d.hint->>'kind'='22' AND d.hint->>'file_id'=j.file_id
                   WHERE h->>'kind' IN ('6','20') AND h->'is_dir'='true'
                     AND (coalesce(h->>'updated','') !~ '^[0-9]{10}$'
                          OR h->>'updated'>=j.hint->>'updated'))
-  AND q.source='event_batch' AND q.status='succeeded' AND NOT q.cancel_requested AND q.issue IS NULL
+  -- As in library_events::settle_in_tx, incomplete may refer to a sibling. The job above
+  -- must already be settled and the exact member below independently verified.
+  AND q.source='event_batch' AND NOT q.cancel_requested
+  AND ((q.status='succeeded' AND q.issue IS NULL)
+       OR (q.status='needs_review' AND q.issue='incomplete'))
   AND q.id=r.id AND r.mode='EVENT' AND r.status='COMPLETED' AND r.failed_dirs=0
   AND r.stats->>'truncated_dirs'='0' AND r.stats->>'materialization_incomplete'='false'
   AND r.scope_kind=q.scope_kind AND r.requested_target_id=q.target->>'directory_id'

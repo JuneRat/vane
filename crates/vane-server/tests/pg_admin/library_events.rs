@@ -672,10 +672,16 @@ async fn event_mixed_batch_reviews_only_the_unknown_members_in_a_shared_director
 #[tokio::test]
 #[ignore]
 async fn outside_deletions_require_the_same_verified_object_and_continuous_coverage() {
-    event_cases::with_event_database(check_outside_deletions).await;
+    event_cases::with_event_database(|pool| check_outside_deletions(pool, false)).await;
 }
 
-async fn check_outside_deletions(pool: PgPool) {
+#[tokio::test]
+#[ignore]
+async fn outside_deletions_reuse_only_verified_members_of_an_incomplete_batch() {
+    event_cases::with_event_database(|pool| check_outside_deletions(pool, true)).await;
+}
+
+async fn check_outside_deletions(pool: PgPool, mixed: bool) {
     let (fx, task, _, _) = setup(&pool).await;
     sqlx::query("UPDATE sync_tasks SET remote_root_id='20',remote_root_path='/Other',created_at=now()-interval '1 hour' WHERE id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
@@ -720,8 +726,8 @@ async fn check_outside_deletions(pool: PgPool) {
                 m.file_id().into(),
                 "10".into(),
                 m.file_id() == "10",
-                false,
-                false,
+                mixed && m.file_id() == "102", // unresolved position
+                mixed && m.file_id() == "103", // previously managed
             )
             .unwrap()
         })
@@ -730,7 +736,12 @@ async fn check_outside_deletions(pool: PgPool) {
         .accept_events(&binding, &Batch::new(1, members).unwrap())
         .await
         .unwrap();
-    wait_state(&fx.app, q.id(), State::Succeeded).await;
+    let expected = if mixed {
+        State::NeedsReview
+    } else {
+        State::Succeeded
+    };
+    wait_state(&fx.app, q.id(), expected).await;
     // The deletion must postdate the completed run, at 115's second precision.
     tokio::time::sleep(Duration::from_secs(1)).await;
     let deleted = time::OffsetDateTime::now_utc().unix_timestamp().to_string();
@@ -740,6 +751,43 @@ async fn check_outside_deletions(pool: PgPool) {
         h["kind"] = 22.into();
         h["parent_id"] = "0".into();
         h["updated"] = deleted.clone().into();
+    }
+    if mixed {
+        // All members share an outside directory. Only the first two have
+        // independently verified positions and no prior ownership.
+        let live = serde_json::json!(changes.iter().take(4).map(|(_, h)| h).collect::<Vec<_>>());
+        queue::commit_snapshot(&pool, account, 1, &live, &changes[..4])
+            .await
+            .unwrap();
+        let states: Vec<(String, bool, bool)> = sqlx::query_as(
+            "SELECT file_id, pending, needs_review FROM task_event_jobs
+             WHERE task_id=$1 AND generation=2 ORDER BY file_id",
+        )
+        .bind(task.as_uuid())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            states,
+            [
+                ("10".into(), false, false),
+                ("101".into(), false, false),
+                ("102".into(), false, true),
+                ("103".into(), false, true),
+            ]
+        );
+        let stored = PgStore(pool.clone()).get(q.id()).await.unwrap().unwrap();
+        assert_eq!(stored.state(), State::NeedsReview);
+        assert_eq!(stored.issue(), Some(Issue::Incomplete));
+        assert_eq!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+        return;
     }
     changes[2].1["name"] = "different".into();
     changes[3].1["sha1"] = "b".repeat(40).into();
