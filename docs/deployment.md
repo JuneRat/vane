@@ -12,6 +12,10 @@
 
 <!-- /repository-install -->
 
+**新安装与升级**　新项目在 NAS 面板选定独立项目目录，粘贴[标准模板](../deploy/nas/compose.yaml)。三个相对路径分别保存应用数据与密钥（`./data`）、PostgreSQL 18 数据（`./postgres`）和媒体输出（`./media`）。可改用独立绝对路径，只修改挂载左侧。数据库须使用允许容器修改属主与权限的本地目录，容器内挂载点保持 `/var/lib/postgresql`。不支持修改属主时，使用命名卷，在数据库挂载左侧填 `pgdata` 并在文件末尾添加顶层 `volumes: {pgdata: {}}`。不要放宽整个共享目录权限。面板修改端口时保留容器端口，按实际入口更新访问地址。
+
+已有开发实例升级前配对备份数据库和密钥，运行中复制数据库目录不能替代一致性备份。保留原项目名、数据库凭据、卷声明及挂载，只升级兼容镜像。直接用新模板替换旧 `pgdata` 会连到空库。重建后核对原登录、账号和同步目录，异常时先停写并核对挂载。首次安装可通过面板设置独立随机 `VANE_PG_PASSWORD`，不对外发布数据库端口。
+
 1. 在 NAS 的新项目目录选择一份模板作为 `compose.yaml`。[默认模板](../deploy/nas/compose.yaml)自动启动独立的 PostgreSQL 18（数据库仅接入项目内部网络，不暴露宿主机端口），**零必填环境变量**。复用现有实例请按[外部库配置](#使用已有-postgresql)操作。`vane` 每次启动自动执行 `vane migrate` 检查并应用迁移，失败时不会开放业务端口。
 2. 按需设置以下常用环境变量（全部可选）：
    - `PUID` / `PGID` / `UMASK`：默认 `1000` / `1000` / `022`，与 NAS 媒体目录属主对齐即可读写 `./media`。
@@ -85,7 +89,7 @@
 
 容器启动入口按 `PUID`/`PGID`/`UMASK` 自动调整 `./data` 目录属主后降权运行应用。仅当 `./media` 挂载为**完全空目录**时会自动初始化 `Movies` 与 `TV` 子目录；对于非空 `./media` 目录，启动入口**不会**强行修改其权限或改动既有内容。请在控制台创建同步目录时使用「输出目录自检」核对挂载写权限。
 
-请妥善保留 `./data`（含 `master.key` 主密钥与 `admin.phc` 管理密码哈希）、`./media` 与数据库卷 `pgdata`，不要执行 `docker compose down -v`。默认部署的 `postgres` 仅挂接 `internal: true` 的 `backend` 内部网络，不对外暴露 5432 端口；如需自定义库密码可在 `.env` 中设置 `VANE_PG_PASSWORD`。
+请妥善保留 `./data`（含 `master.key` 主密钥与 `admin.phc` 管理密码哈希）、`./media` 与 `./postgres`（旧项目可能是命名卷 `pgdata`），不要执行 `docker compose down -v`。默认部署的 `postgres` 仅挂接 `internal: true` 的 `backend` 内部网络，不对外暴露 5432 端口；如需自定义库密码可在 `.env` 中设置 `VANE_PG_PASSWORD`。
 
 ### NAS 地址设置
 

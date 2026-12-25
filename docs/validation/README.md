@@ -13,6 +13,14 @@
 | 整理 | [真实 KEEP](organizer-live-handoff-2026-12-12.md) · [多视频与字幕](organizer-multi-video-handoff-2026-12-12.md) · [双媒体刷新](organizer-library-media-handoff-2026-12-12.md) · [AI 命名](organizer-ai-naming-2026-12-12.md) · [兼容修复](organizer-ai-compatibility-2026-12-12.md) |
 | 容量 | [基线与失败样本](capacity-baseline.md) · [当前架构](capacity-current-2026-12-12.md) · [物化准备](materialization-performance-2026-12-12.md) · [吞吐](materialization-throughput-2026-12-12.md) · [查询与短窗](backend-queries-2026-12-14.md) · [调度复测](scheduled-playback-2026-12-14.md) · [原始 JSON](evidence) |
 
+## 第六阶段隔离验证
+
+2026-12-25，本机 OrbStack、Linux arm64、PostgreSQL 18。独立临时项目，未接入现有网盘、AI 服务或媒体服务器。使用缓存依赖离线构建开发镜像，控制台产物与仓库构建一致。验证范围不含发布镜像、真实 NAS 面板或共享目录 ACL。
+
+- 模拟网盘与一次性 PostgreSQL 验证了受限推送的目标限制和幂等重放、整理交接与恢复。回环 AI 服务在第一次观察没有收到请求，稳定后收到一次请求，未收到存量或下载中的名称。执行前复用候选。浏览器模拟两份同名输出，选定结果打开对应文件详情。
+- 标准模板 30 行有效 YAML，配置渲染核对端口、三处路径和数据库隔离。6 项安装测试通过，覆盖新项目首次设密、密码重置与移除变量、强制重建、数据库延迟启动与重连、自定义服务名、外部专用库、空库和带模拟媒体服务器的备份恢复。运行演练使用隔离网络，不发布宿主端口。另有 42 项模板、打包及备份回归通过（镜像相关用例单独运行）。
+- 旧卷升级用 `vane:lab-fe9dfd8-local` 在新项目里创建独立 `pgdata`，写入探针并登录。只更换应用镜像后，迁移版本从 `2026122504` 变为 `2026122506`，登录仍可用，探针值仍为 42。没有迁移或复制任何既有实例的数据。
+
 ## 生活事件积压恢复
 
 2026-12-24（北京时间），本地 `vane-115-lab`，OrbStack、PostgreSQL 18、真实 115 事件源。只更新 Vane 测试应用，旧镜像 `vane:lab-8370840`，新镜像 `vane:lab-0c2c2c857fb0`（`47dc804-dirty` 工作区，镜像 ID 前缀 `6b2c82583dec`）。停服导出数据库，配对保存数据卷、媒体副本和旧版备份工具。旧镜像恢复演练通过；在另一无外网的临时库中还原同一份备份，新镜像迁移和 `verify-restore` 均通过。实例从 2026122304 升至 [2026122402](../database.md#迁移与版本边界)。

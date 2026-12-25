@@ -49,10 +49,19 @@ class NasInstall(unittest.TestCase):
         vane = services["vane"]
         self.assertEqual(set(services), {"vane", "postgres"})
         self.assertNotIn("ports", services["postgres"])
-        probe = services["postgres"]["healthcheck"]
-        self.assertEqual(probe["interval"], "30s")
-        self.assertIn(probe["start_period"], ("60s", "1m0s", "1m"))
-        self.assertEqual(probe["retries"], 3)
+        effective = [line for line in self.spec.read_text().splitlines()
+                     if line.strip() and not line.lstrip().startswith("#")]
+        self.assertLessEqual(len(effective), 30)
+        db = services["postgres"]
+        self.assertEqual(set(db["networks"]), {"backend"})
+        self.assertTrue(json.loads(self.compose("config", "--format", "json"))["networks"]["backend"]["internal"])
+        self.assertEqual(db["environment"]["POSTGRES_PASSWORD"], vane["environment"]["PGPASSWORD"])
+        self.assertTrue(vane["environment"]["PGPASSWORD"])
+        for name, host, target in (("postgres", "postgres", "/var/lib/postgresql"),
+                                   ("vane", "data", "/data"), ("vane", "media", "/media")):
+            mounts = {v["target"]: v for v in services[name]["volumes"]}
+            self.assertEqual(mounts[target]["type"], "bind")
+            self.assertEqual(Path(mounts[target]["source"]).resolve(), (self.root / host).resolve())
         self.assertNotIn("depends_on", vane)
         self.assertEqual({p["published"]: p["target"] for p in vane["ports"]},
                          {"10032": 10032, "10033": 10033})
@@ -63,6 +72,23 @@ class NasInstall(unittest.TestCase):
         self.assertEqual({p["host_ip"] for p in bound["ports"]}, {"192.168.1.10"})
         self.assertNotIn("build", vane)
         self.assertNotIn("VANE_ORGANIZER_WRITE_ENABLED", vane["environment"])
+
+    def test_panel_edits_keep_container_paths_and_private_database(self):
+        source = self.spec.read_text().replace("10032:10032", "21032:10032").replace("10033:10033", "21033:10033")
+        for name in ("data", "postgres", "media"):
+            source = source.replace(f"./{name}:", f"./custom/{name}:")
+        self.spec.write_text(source)
+        self.env["VANE_PG_PASSWORD"] = uuid.uuid4().hex
+        services = json.loads(self.compose("config", "--format", "json"))["services"]
+        self.assertEqual({p["published"]: p["target"] for p in services["vane"]["ports"]},
+                         {"21032": 10032, "21033": 10033})
+        self.assertNotIn("ports", services["postgres"])
+        for name, host, target in (("postgres", "postgres", "/var/lib/postgresql"),
+                                   ("vane", "data", "/data"), ("vane", "media", "/media")):
+            mounts = {v["target"]: v for v in services[name]["volumes"]}
+            self.assertEqual(Path(mounts[target]["source"]).resolve(), (self.root / "custom" / host).resolve())
+        self.assertEqual(services["postgres"]["environment"]["POSTGRES_PASSWORD"], self.env["VANE_PG_PASSWORD"])
+        self.assertEqual(services["vane"]["environment"]["PGPASSWORD"], self.env["VANE_PG_PASSWORD"])
 
     def external_env(self):
         self.env.update(
@@ -119,10 +145,10 @@ class NasInstall(unittest.TestCase):
     def cleanup_bind_mounts(self):
         # On Linux runners (e.g. UID 1001), container-chowned PUID 1000 bind mounts
         # cannot be unlinked directly by the unprivileged host user during tearDown.
-        if IMAGE and ((self.root / "data").exists() or (self.root / "media").exists()):
+        if IMAGE and any((self.root / name).exists() for name in ("data", "media", "postgres")):
             subprocess.run(
                 ["docker", "run", "--rm", "-u", "0:0", "-v", f"{self.root}:/cleanup",
-                 "--entrypoint", "rm", IMAGE, "-rf", "/cleanup/data", "/cleanup/media"],
+                 "--entrypoint", "rm", IMAGE, "-rf", "/cleanup/data", "/cleanup/media", "/cleanup/postgres"],
                 check=False, capture_output=True, timeout=30)
 
     def sql(self, query, db=None):
@@ -208,8 +234,6 @@ class NasInstall(unittest.TestCase):
         self.isolate(False)
         self.service = "db-custom"
         source = self.spec.read_text().replace("  postgres:\n", "  db-custom:\n").replace("@postgres:", "@db-custom:")
-        # A hand-written Compose file need not supply a PostgreSQL health check.
-        source = source[:source.index("    healthcheck:")] + source[source.index("    volumes:"):]
         self.spec.write_text(source)
         self.compose("up", "-d", "--no-deps", "vane")
         container = self.compose("ps", "-q", "vane").strip()
