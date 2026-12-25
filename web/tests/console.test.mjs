@@ -1971,8 +1971,8 @@ test("saving media bindings reloads refresh status without discarding an unfinis
   const page = await consolePage(t, { handle(req) {
     const path = new URL(req.url()).pathname;
     if (path === "/api/v1/sync-tasks/a/media-refresh") return { json: { items: [refreshStatus("srv-1", "配置中的媒体库", "pending", { library_id: configured ? "cinema" : "42" })], next: null } };
-    if (path === "/api/v1/sync-tasks/a/servers" && req.method() === "PUT") { configured = true; return { json: req.postDataJSON() }; }
-  }, extra: { "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: "42" }] } });
+    if (path === "/api/v1/sync-tasks/a/servers" && req.method() === "PUT") { assert.deepEqual(req.postDataJSON(),[{media_server_id:"srv-1",library_id:"cinema"}]); configured = true; return { json: req.postDataJSON() }; }
+  }, extra: { "/api/v1/sync-tasks/a/servers": [{ task_id:"a", media_server_id: "srv-1", library_id: "42" }] } });
   await go(page, "tasks/a/media");
   const select = page.getByLabel("绑定媒体库 nas-emby", { exact: true });
   await select.selectOption("cinema");
@@ -4895,7 +4895,7 @@ test("multiple matching libraries retain the binding and only confirmed refresh 
   const writes=[];
   const binding={media_server_id:"srv-1",library_id:"42"};
   const page=await consolePage(t,{extra:{
-    "/api/v1/sync-tasks/a/servers":[binding],
+    "/api/v1/sync-tasks/a/servers":[{...binding,task_id:"a"}],
     "/api/v1/media-servers/srv-1/libraries":[
       {id:"42",name:"电影",locations:["/media"]},
       {id:"43",name:"新片",locations:["/media/a"]},

@@ -15,6 +15,11 @@ import { PlayCircle, RefreshCw } from "lucide-react";
 
 type Props = { call: Call; act: Action; onCreated?: () => void };
 
+// GET also returns task_id. Writes take the task only from the URL.
+function bindingInput({ media_server_id, library_id }: Binding): Binding {
+  return { media_server_id, library_id };
+}
+
 export function MediaBindings({
   task,
   servers,
@@ -64,7 +69,7 @@ export function MediaBindings({
               {server.server_kind === "JELLYFIN" && <p>空库可能需要在 Jellyfin 手动扫描。刷新受理后请到目标库确认收录。</p>}
               <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={async () => {
                 if (await confirmAction("刷新 " + server.name + " 的目标库 " + b.library_id + "？将通知该库扫描，范围可能大于输出目录 " + task.local_root + "。")) {
-                  void act(async () => { await call(`${base}/sync-tasks/${task.id}/media-refresh`, "POST", b); }, "已提交刷新，请在媒体刷新状态中查看结果");
+                  void act(async () => { await call(`${base}/sync-tasks/${task.id}/media-refresh`, "POST", bindingInput(b)); }, "已提交刷新，请在媒体刷新状态中查看结果");
                 }
               }}>刷新目标媒体库 · {server.name}</Button>
             </div>;
@@ -78,7 +83,7 @@ export function MediaBindings({
               disabled={!draft.dirty || bindings.some(b => b.library_id === "")}
               onClick={() =>
                 void act(async () => {
-                  const saved = await call<Binding[]>(endpoint, "PUT", bindings);
+                  const saved = await call<Binding[]>(endpoint, "PUT", bindings.map(bindingInput));
                   draft.reset(saved);
                   await query.reload();
                 }, "媒体库绑定已保存")
