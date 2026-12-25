@@ -208,6 +208,7 @@ async fn inspect(state: &AdminState, file: MediaFile) -> ApiResult<Json<serde_js
     };
     Ok(Json(serde_json::json!({
         "file": output,
+        "same_path": media_files::same_path_videos(&app.pool,file.id()).await?.iter().map(file_out).collect::<Vec<_>>(),
         "observation": vane_db::repos::console::file_observation(&app.pool,id,i64::try_from(version).map_err(|_| ApiError::internal("invalid file version"))?).await?,
         "task": {"id": task.id().as_uuid(), "name": task.name(), "local_root": task.local_root().as_str(), "remote_root_path": task.remote_root_path().as_str()},
         "local": {"state": local, "checked_at": rfc3339(OffsetDateTime::now_utc())}})))

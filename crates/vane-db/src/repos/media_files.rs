@@ -442,7 +442,7 @@ pub async fn baseline_counts_in_scope(
          AND ($4::text IS NULL OR $4 = '' OR starts_with(remote_rel_path, $4 || '/'))",
     )
     .bind(task_id.as_uuid())
-    .bind(vane_library::enums::FileCategory::Video.as_str())
+    .bind(FileCategory::Video.as_str())
     .bind(vec![
         FileStatus::Active.as_str(),
         FileStatus::ConflictMove.as_str(),
@@ -498,8 +498,25 @@ pub async fn list_live(pool: &PgPool, task_id: TaskId) -> Result<Vec<MediaFile>>
     restore_live_rows(rows).await
 }
 
-/// Only existing identities observed by a partial run. Partial materialization
-/// never re-identifies vanished objects or converges unrelated orphan intents.
+/// Same-path records are navigation hints only. Use the parent index and
+/// never infer availability from catalog entries.
+pub async fn same_path_videos(pool: &PgPool, id: MediaFileId) -> Result<Vec<MediaFile>> {
+    let rows = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files m
+        WHERE m.status<>'DELETED' AND m.file_category='VIDEO' AND m.id<>$1
+        AND (m.task_id,regexp_replace(m.remote_rel_path,'(^|/)[^/]+$',''),m.remote_rel_path)=
+            (SELECT task_id,regexp_replace(remote_rel_path,'(^|/)[^/]+$',''),remote_rel_path
+             FROM media_files WHERE id=$1 AND file_category='VIDEO')
+        ORDER BY last_seen_at DESC,id LIMIT 10"
+    ))
+    .bind(id.as_uuid())
+    .fetch_all(pool)
+    .await?;
+    restore_live_rows(rows).await
+}
+
+/// Include exact video path collisions for independent verification. Absence
+/// from staging never proves removal, even for a matching path.
 pub async fn list_staged_live(
     pool: &PgPool,
     task_id: TaskId,
@@ -507,12 +524,15 @@ pub async fn list_staged_live(
 ) -> Result<Vec<MediaFile>> {
     let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM media_files m WHERE task_id = $1 AND status <> $2
-         AND EXISTS (SELECT 1 FROM sync_run_items s WHERE s.sync_run_id=$3 AND s.file_id=m.file_id)
+         AND (m.file_id IN (SELECT file_id FROM sync_run_items WHERE sync_run_id=$3)
+              OR m.remote_rel_path IN (SELECT remote_rel_path FROM sync_run_items
+                                       WHERE sync_run_id=$3 AND file_category=$4))
          ORDER BY remote_rel_path, file_id"
     ))
     .bind(task_id.as_uuid())
     .bind(FileStatus::Deleted.as_str())
     .bind(run_id.as_uuid())
+    .bind(FileCategory::Video.as_str())
     .fetch_all(pool)
     .await?;
     restore_live_rows(rows).await

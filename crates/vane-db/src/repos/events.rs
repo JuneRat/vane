@@ -597,3 +597,27 @@ pub async fn metrics(
     .await?;
     Ok((queue, runs))
 }
+
+/// An old queue entry alone cannot prove removal. Require the exact hint in
+/// the current complete account snapshot and reject newer or tied evidence.
+pub async fn current_file_deletion(
+    pool: &PgPool,
+    task: TaskId,
+    file_id: &str,
+    seen: OffsetDateTime,
+) -> Result<Option<(i64, i64, Value)>> {
+    Ok(sqlx::query_as("SELECT s.generation,j.generation,j.hint
+        FROM sync_tasks t JOIN task_event_jobs j ON j.task_id=coalesce(t.source_task_id,t.id)
+        JOIN account_event_sources s ON s.account_id=t.account_id
+        WHERE t.id=$1 AND j.file_id=$2 AND s.enabled AND NOT s.coverage_gap
+        AND s.issue_code IS NULL AND s.partial_snapshot='[]'::jsonb
+        AND j.hint->>'file_id'=j.file_id AND j.hint->>'kind'='22'
+        AND j.hint->'is_dir'='false'::jsonb AND s.snapshot @> jsonb_build_array(j.hint)
+        AND s.last_success_at >= j.observed_at AND j.observed_at>=now()-interval '1 day'
+        AND CASE WHEN j.hint->>'updated' ~ '^[0-9]{10}$' THEN to_timestamp((j.hint->>'updated')::bigint) END
+            BETWEEN greatest($3::timestamptz,now()-interval '1 day') AND j.observed_at
+        AND NOT EXISTS(SELECT FROM jsonb_array_elements(s.snapshot) h
+            WHERE h->>'file_id'=j.file_id AND h<>j.hint AND
+            (coalesce(h->>'updated','') !~ '^[0-9]{10}$' OR h->>'updated'>=j.hint->>'updated'))")
+        .bind(task.as_uuid()).bind(file_id).bind(seen).fetch_optional(pool).await?)
+}

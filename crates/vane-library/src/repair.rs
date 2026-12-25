@@ -15,6 +15,8 @@ pub enum RepairAction {
     Retry,
     /// Only recreate missing ACTIVE video STRMs at their registered paths.
     RebuildStrm,
+    /// Explicitly retire one managed STRM absent from its recorded parent.
+    CleanStrm,
 }
 
 /// Snapshot selected by the operator; versions are validated under the task lock.
@@ -49,6 +51,9 @@ impl RepairRequest {
 
     pub fn validate(&self) -> Result<(), RepairError> {
         let mut ids = HashSet::new();
+        if self.action == RepairAction::CleanStrm && self.files.len() != 1 {
+            return Err(RepairError("confirm exactly one STRM".into()));
+        }
         if self.files.is_empty()
             || self.files.len() > 100
             || self.files.iter().any(|f| {
@@ -77,6 +82,14 @@ fn eligible(row: &MediaFile, action: RepairAction) -> bool {
     match action {
         RepairAction::Retry => {
             !matches!(row.status(), FileStatus::Deleted | FileStatus::DeleteFrozen)
+        }
+        RepairAction::CleanStrm => {
+            row.status() == FileStatus::Active
+                && row.category() == FileCategory::Video
+                && !row.delete_protected()
+                && row.pending_target_path().is_none()
+                && row.local_rel_path().is_some()
+                && row.play_key().is_some()
         }
         RepairAction::RebuildStrm => {
             row.status() == FileStatus::Active && row.category() == FileCategory::Video
@@ -108,6 +121,19 @@ mod tests {
             id: Uuid::now_v7(),
             row_version: 1,
         };
+        assert!(
+            RepairRequest::new(
+                RepairAction::CleanStrm,
+                vec![
+                    file.clone(),
+                    RepairFile {
+                        id: Uuid::now_v7(),
+                        row_version: 1
+                    }
+                ]
+            )
+            .is_err()
+        );
         assert!(RepairRequest::new(RepairAction::Retry, vec![]).is_err());
         assert!(RepairRequest::new(RepairAction::Retry, vec![file.clone(), file.clone()]).is_err());
         assert!(

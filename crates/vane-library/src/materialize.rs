@@ -272,6 +272,12 @@ pub trait MaterializationStore: Port {
         &self,
         task: TaskId,
     ) -> std::result::Result<Vec<DomainFile>, Self::Error>;
+    /// Require fresh, independent evidence for a same-path identity change.
+    async fn verify_replacement(
+        &self,
+        old: &DomainFile,
+        new: &StagedFile,
+    ) -> std::result::Result<bool, Self::Error>;
     async fn list_staged_live(
         &self,
         task: TaskId,
@@ -623,7 +629,8 @@ fn hex_sha1(bytes: &[u8]) -> String {
 /// `sync_item` (a live row that "vanished" this run re-identified by
 /// `play_key` / `(sha1, size)`) are both skipped — they would otherwise
 /// converge a `WRITING` row in an unlisted directory to `DELETED`, or hand a
-/// copied file the identity of its still-existing original.
+/// copied file the identity of its still-existing original. The single-path
+/// replacement check requires independent live evidence in either mode.
 async fn run<P: Ports>(
     ctx: &MaterializationService<'_, P>,
 ) -> Result<MaterializationOutcome, P::Error> {
@@ -710,6 +717,14 @@ async fn run<P: Ports>(
         ctx.preparation_checkpoint(processed).await?;
         ctx.validate_row(row)?;
         index.insert(row, &staged_ids, !ctx.partial);
+    }
+    for item in &staged {
+        if let Some(slot) = index.by_path.get_mut(item.remote_rel_path()) {
+            if slot.1 {
+                slot.0 = None;
+            }
+            slot.1 = true;
+        }
     }
     preparation("live_index", started, live.len());
     let started = std::time::Instant::now();
@@ -1097,7 +1112,8 @@ async fn sync_item<P: Ports>(
     {
         return Ok(());
     }
-    // Move matching: `file_id`, then the `play_key` / unique `(sha1, size)`
+    // Exact path collisions require separate verification, even on full runs.
+    // Other moves can still use the play key / unique (SHA1, size)
     // fallback for an object that lives on under a new id (architecture.md
     // §6.4). An adoption needs the new id to be free — `UNIQUE (task_id,
     // file_id)` — and the candidate not yet re-identified by an earlier
@@ -1105,26 +1121,52 @@ async fn sync_item<P: Ports>(
     // run", which only a full scan is entitled to say.
     let (existing, adopted) = match index.by_id.get(item.file_id.as_str()).copied() {
         Some(r) => (r, false),
-        None if ctx.partial => return create_new(ctx, item, category, taken).await,
-        None => match index.move_candidate(item).filter(|r| {
-            ctx.covers(r.remote_rel_path())
-                && ctx.task.sync_options().includes_file(
+        None => {
+            let exact = index
+                .by_path
+                .get(item.remote_rel_path())
+                .filter(|_| category == FileCategory::Video);
+            let candidate = match exact {
+                Some((row, _)) => *row,
+                None if !ctx.partial => index.move_candidate(item).filter(|r| {
+                    ctx.covers(r.remote_rel_path())
+                        && !index
+                            .by_path
+                            .get(r.remote_rel_path())
+                            .is_some_and(|(_, arriving)| *arriving)
+                }),
+                None => None,
+            };
+            let Some(c) = candidate.filter(|r| {
+                ctx.task.sync_options().includes_file(
                     r.remote_rel_path(),
                     r.category(),
                     r.size_bytes(),
                 )
-        }) {
-            Some(c)
-                if pool
-                    .get_by_file_id(ctx.task.id(), &item.file_id)
-                    .await
-                    .map_err(MaterializationError::Port)?
-                    .is_none() =>
+            }) else {
+                return create_new(ctx, item, category, taken).await;
+            };
+            if pool
+                .get_by_file_id(ctx.task.id(), &item.file_id)
+                .await
+                .map_err(MaterializationError::Port)?
+                .is_some()
+                || (exact.is_some()
+                    && (ctx.repair.is_some()
+                        || item.play_key().is_none()
+                        || item.sha1().is_none()
+                        || c.sha1().is_none()
+                        || (c.play_key() == item.play_key()
+                            && (c.sha1() != item.sha1() || c.size_bytes() != item.size_bytes()))
+                        || !pool
+                            .verify_replacement(c, item)
+                            .await
+                            .map_err(MaterializationError::Port)?))
             {
-                (c, true)
+                return create_new(ctx, item, category, taken).await;
             }
-            _ => return create_new(ctx, item, category, taken).await,
-        },
+            (c, true)
+        }
     };
     let mut row = pool
         .get(existing.id())
@@ -1132,9 +1174,31 @@ async fn sync_item<P: Ports>(
         .map_err(MaterializationError::Port)?
         .ok_or_else(|| MaterializationError::Inconsistent("row vanished".into()))?;
     ctx.validate_row(&row)?;
-    if adopted && row.file_id() != existing.file_id() {
+    if adopted
+        && (row.file_id() != existing.file_id() || row.row_version() != existing.row_version())
+    {
         // Re-identified by an earlier arrival of this run: a fresh row after all.
         return create_new(ctx, item, category, taken).await;
+    }
+    if adopted
+        && row.remote_rel_path() == item.remote_rel_path()
+        && category == FileCategory::Video
+        && let Some(path) = row.local_rel_path()
+    {
+        // Accept a replay after a completed exchange and a failed DB commit.
+        // Reserve a separate name for the arrival if the occupant is foreign.
+        let fp = row_fingerprint(ctx, &row)?;
+        match pool
+            .read_target(path, fp.max_bytes())
+            .await
+            .map_err(MaterializationError::Port)?
+        {
+            LocalContent::Absent => {}
+            LocalContent::Content(bytes)
+                if fp.matches(&ctx.policy.internal_base_aliases, &bytes)
+                    || bytes == strm_content(ctx, item)?.as_bytes() => {}
+            _ => return create_new(ctx, item, category, taken).await,
+        }
     }
     if !ctx.category_matches(&row, item) {
         return Ok(());
@@ -1433,6 +1497,8 @@ async fn refresh_held_content<P: Ports>(
 /// even after an earlier arrival adopts one row. Live DB checks still prevent
 /// adopting the same row twice. Partial scans never build fallback indexes.
 struct LiveIndex<'a> {
+    // A unique old row and at most one arrival at the exact path.
+    by_path: HashMap<&'a str, (Option<&'a DomainFile>, bool)>,
     by_id: HashMap<&'a str, &'a DomainFile>,
     by_play_key: HashMap<&'a str, Option<&'a DomainFile>>,
     by_fingerprint: HashMap<(&'a str, u64), Option<&'a DomainFile>>,
@@ -1441,6 +1507,7 @@ struct LiveIndex<'a> {
 impl<'a> LiveIndex<'a> {
     fn with_capacity(capacity: usize) -> Self {
         Self {
+            by_path: HashMap::new(),
             by_id: HashMap::with_capacity(capacity),
             by_play_key: HashMap::new(),
             by_fingerprint: HashMap::new(),
@@ -1448,7 +1515,23 @@ impl<'a> LiveIndex<'a> {
     }
     fn insert(&mut self, row: &'a DomainFile, staged_ids: &HashSet<&str>, full: bool) {
         self.by_id.insert(row.file_id().as_str(), row);
-        if !full || staged_ids.contains(row.file_id().as_str()) {
+        if row.category() == FileCategory::Video {
+            let eligible = !staged_ids.contains(row.file_id().as_str())
+                && row.status() == FileStatus::Active
+                && !row.delete_protected()
+                && row.local_rel_path().is_some()
+                && row.pending_target_path().is_none()
+                && row.play_key().is_some();
+            self.by_path
+                .entry(row.remote_rel_path())
+                .and_modify(|v| v.0 = None)
+                .or_insert((eligible.then_some(row), false));
+        }
+        if !full
+            || staged_ids.contains(row.file_id().as_str())
+            || row.delete_protected()
+            || row.status() == FileStatus::DeleteFrozen
+        {
             return;
         }
         if let Some(pk) = row.play_key() {

@@ -148,6 +148,13 @@ impl Port for Fake {
 }
 #[async_trait::async_trait]
 impl MaterializationStore for Fake {
+    async fn verify_replacement(
+        &self,
+        _: &DomainFile,
+        _: &StagedFile,
+    ) -> std::result::Result<bool, Fault> {
+        Ok(self.replace_candidate || self.stale_commit)
+    }
     async fn staged_items(&self, _: SyncRunId) -> std::result::Result<Vec<StagedFile>, Fault> {
         Ok(self.staged.clone())
     }
@@ -523,12 +530,12 @@ async fn partial_observations_preserve_orphan_intents_and_copied_identity() {
 #[tokio::test]
 async fn changed_candidate_is_reread_and_cannot_be_adopted_twice() {
     let task = task();
-    let old = row(&task, "1", "same", FileStatus::Active);
-    let mut fake = Fake::new(
-        vec![old.clone()],
-        vec![item("2", "same")],
-        ContentOutcome::Aligned,
-    );
+    let mut p = params(&row(&task, "1", "same", FileStatus::Active));
+    p.sha1 = Some(Sha1Hex::new(&hex_sha1(b"same")).unwrap());
+    let old = DomainFile::rehydrate(p).unwrap();
+    let mut next = item("2", "same");
+    next.sha1 = old.sha1().cloned();
+    let mut fake = Fake::new(vec![old.clone()], vec![next], ContentOutcome::Aligned);
     fake.replace_candidate = true;
     MaterializationService::new(&run(&task, false), &fake)
         .run()
@@ -709,7 +716,11 @@ async fn failed_fact_cas_prevents_completion_even_after_content_lands() {
     for adopted in [false, true] {
         let task = task();
         let old = row(&task, "1", "old", FileStatus::Active);
-        let mut next = item(if adopted { "2" } else { "1" }, "old");
+        let mut p = params(&old);
+        p.sha1 = Some(Sha1Hex::new(&hex_sha1(b"old")).unwrap());
+        let old = DomainFile::rehydrate(p).unwrap();
+        let mut next = item(if adopted { "2" } else { "1" }, "new");
+        next.sha1 = Some(Sha1Hex::new(&hex_sha1(b"new")).unwrap());
         next.size_bytes += 1;
         let mut fake = Fake::new(
             vec![old.clone()],

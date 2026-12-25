@@ -312,18 +312,27 @@ async fn cleanup(
             continue;
         }
         ctx.check_cancelled().await?;
-        unlink_registered(ctx, &fresh).await?;
-        let t = media_files::Transition {
+        retire(ctx, &fresh).await?;
+    }
+    Ok(false)
+}
+
+pub(crate) async fn retire(ctx: &RunCtx<'_>, fresh: &MediaFile) -> Result<()> {
+    unlink_registered(ctx, fresh).await?;
+    media_files::transition(
+        ctx.db(),
+        fresh.id(),
+        fresh.row_version(),
+        &media_files::Transition {
             status: FileStatus::Deleted,
             local_rel_path: fresh.local_rel_path().map(str::to_owned),
             pending_target_path: None,
-        };
-        media_files::transition(ctx.db(), fresh.id(), version, &t)
-            .await?
-            .ok_or(AdapterError::FileChanged(fresh.id()))?;
-        ctx.stat(|s| s.deleted += 1);
-    }
-    Ok(false)
+        },
+    )
+    .await?
+    .ok_or(AdapterError::FileChanged(fresh.id()))?;
+    ctx.stat(|s| s.deleted += 1);
+    Ok(())
 }
 
 /// Unlink a registered file relative to the verified root and prune the

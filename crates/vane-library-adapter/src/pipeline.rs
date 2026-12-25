@@ -605,11 +605,6 @@ impl RunCtx<'_> {
         dir_id: &vane_core::ids::FileId,
         offset: u64,
     ) -> PageResult {
-        let _activity = self
-            .progress
-            .activity(ActivityKind::Listing, None, Some(dir_id.as_str()));
-        let driver = Arc::clone(&self.driver);
-        let dir = dir_id.clone();
         if self.path_requested_id.as_ref() == Some(dir_id)
             && let Some(root) = &self.verified_root
             && !root.pages.is_empty()
@@ -622,6 +617,20 @@ impl RunCtx<'_> {
                 None => PageResult::Failed,
             };
         }
+        self.live_page(dir_id, offset).await
+    }
+
+    /// Destructive checks must bypass the initial path verification cache.
+    pub(crate) async fn live_page(
+        &self,
+        dir_id: &vane_core::ids::FileId,
+        offset: u64,
+    ) -> PageResult {
+        let _activity = self
+            .progress
+            .activity(ActivityKind::Listing, None, Some(dir_id.as_str()));
+        let driver = Arc::clone(&self.driver);
+        let dir = dir_id.clone();
         let size = self.policy.config.page_size;
         self.call_driver(&format!("listing dir {dir_id}"), move |c| {
             let driver = Arc::clone(&driver);

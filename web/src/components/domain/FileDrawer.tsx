@@ -50,12 +50,16 @@ export function useFileRepair() {
   const { act, busy } = useAsyncAction(refresh);
   const [uncertain, setUncertain] = useState(false);
   const blocked = busy || !overview || overview.recovery?.held || uncertain;
-  function repair(files: ManagedFile[], action: "RETRY" | "REBUILD_STRM") {
+  function repair(files: ManagedFile[], action: "RETRY" | "REBUILD_STRM" | "CLEAN_STRM") {
     if (blocked || !files.length || files.some(f => f.task_id !== files[0].task_id ||
       !(action === "RETRY" ? f.can_retry : f.can_rebuild_strm))) return;
     const task_id = files[0].task_id;
     const source = location.hash;
     void act(async () => {
+      if (action === "CLEAN_STRM" && (!await confirmAction(
+        `确认清理本地「${files[0].local_rel_path}」？网盘文件 ID ${files[0].file_id}。将重新检查原目录。如果原目录已无该 ID 且未查到它仍存在，即使无法确认全盘删除，也会移除这条受管 STRM。不会删除网盘文件或其他输出。`,
+        {ackLabel:"我已核对文件 ID 和本地路径，确认清理。"}
+      ) || location.hash !== source)) return "";
       try {
         const {run_id} = await call<{run_id:string}>(base + "/sync-tasks/" + task_id + "/repair", "POST", {
           action, files: files.map(({ id, row_version }) => ({id,row_version})),
@@ -65,7 +69,7 @@ export function useFileRepair() {
         setUncertain(true);
         throw error;
       }
-    }, `已提交 ${files.length} 个文件${action === "RETRY" ? "重试" : "补建"}，请查看运行结果`);
+    }, `已提交 ${files.length} 个文件${action === "RETRY" ? "重试" : action === "CLEAN_STRM" ? "清理" : "补建"}，请查看运行结果`);
   }
   function scan(task: Task, path: string) {
     if (blocked || !task.enabled || task.summary?.active_run) return;
@@ -167,6 +171,17 @@ function FileDetail({target,tasks,onOutput}: {
             )}
           </div>
 
+          {!!detail.same_path?.length && (
+            <div className="space-y-1 text-sm wrap-anywhere">
+              <p>同一网盘路径还有其他记录。同名文件可以共存，请先核对文件 ID。</p>
+              {detail.same_path.map(other => (
+                <button type="button" className="block text-left underline" key={other.id}
+                  onClick={() => onOutput({id:other.id,taskId:file.task_id})}>
+                  {other.local_rel_path ?? other.remote_rel_path} · {bytes(other.size_bytes)} · ID {other.file_id}
+                </button>
+              ))}
+            </div>
+          )}
           {current && !current.enabled && <p className="text-sm text-warn">同步目录已停用，暂不可修复。</p>}
           {overview?.recovery?.held && <p className="text-sm text-warn">维护或恢复保护中，暂不可修复。</p>}
           {current?.summary?.active_run && <a href={href("activity/runs",{run_id:current.summary.active_run.id})}>同步正在进行，查看进度</a>}
@@ -174,6 +189,11 @@ function FileDetail({target,tasks,onOutput}: {
           {file.status.startsWith("CONFLICT_") && <p className="text-sm text-warn">请核对目标路径，移开占位文件后重新检查并重试。</p>}
           {uncertain && <p role="alert">未确认修复结果，请先<a href={href("activity/runs",{task_id:file.task_id})}>核对运行记录</a>，再重新打开详情。</p>}
           <div className="flex flex-wrap items-center gap-2">
+            {file.can_rebuild_strm && !file.delete_protected && file.local_rel_path &&
+              ["MATCHES","MISSING"].includes(detail.local.state) && (
+              <Button size="sm" variant="secondary" disabled={!editable || loading || !!error}
+                onClick={() => repair([file], "CLEAN_STRM")}>核对并清理失效 STRM</Button>
+            )}
             {rebuild ? (
               <Button size="sm" disabled={!editable || loading || !!error}
                 onClick={() => repair([file], "REBUILD_STRM")}>补建此 STRM</Button>

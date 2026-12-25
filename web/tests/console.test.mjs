@@ -3283,6 +3283,37 @@ test("log drawer preserves the original activity, scopes repairs and does not re
   assert.equal(await page.getByText("同名影片",{exact:true}).count(),2);
 });
 
+test("file drawer requires acknowledgement for one versioned STRM cleanup", async t => {
+  const writes=[];
+  const page=await consolePage(t,{extra:{
+    "/api/v1/media-files/f2":{file:managedFile("f2",{file_id:"998",remote_rel_path:"f1.mkv",delete_protected:true}),task:{id:"a",name:"电影",remote_root_path:"/Movies",local_root:"/out"},local:{state:"MATCHES",checked_at:null}},
+    "/api/v1/media-files/f1":{file:managedFile("f1"),same_path:[managedFile("f2",{file_id:"998",remote_rel_path:"f1.mkv"})],task:{id:"a",name:"电影",remote_root_path:"/Movies",local_root:"/out"},local:{state:"MATCHES",checked_at:null}},
+  },handle(req){
+    if(req.method()==="POST" && req.url().endsWith("/repair")){
+      writes.push(req.postDataJSON());
+      return {status:202,json:{run_id:"clean-1"}};
+    }
+  }});
+  await go(page,"activity/files?task_id=a&file=f1");
+  const clean=page.getByRole("button",{name:"核对并清理失效 STRM"});
+  await page.getByRole("button",{name:/f2\.strm.*998/}).click();
+  await page.getByText("已开启（曾驳回）").waitFor();
+  assert.equal(await clean.count(),0);
+  await page.getByRole("button",{name:"返回原文件"}).click();
+  await clean.click();
+  const dialog=page.getByRole("dialog",{name:"确认操作"});
+  await dialog.getByText(/f1\.strm.*9223372036854775800/).waitFor();
+  await dialog.getByRole("button",{name:"取消"}).click();
+  await clean.click();
+  const confirm=dialog.getByRole("button",{name:"确认",exact:true});
+  assert.equal(await confirm.isDisabled(),true);
+  assert.deepEqual(writes,[]);
+  await dialog.getByRole("checkbox").check();
+  await confirm.click();
+  await page.waitForURL("**/#/activity/runs?task_id=a&run_id=clean-1");
+  assert.deepEqual(writes,[{action:"CLEAN_STRM",files:[{id:"f1",row_version:"9007199254740993"}]}]);
+});
+
 test("file drawer confirms the parent directory and posts only a scoped idempotent scan", async t => {
   const writes=[];
   const page=await consolePage(t,{extra:{

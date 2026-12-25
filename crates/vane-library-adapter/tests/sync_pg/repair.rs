@@ -373,3 +373,198 @@ async fn admitted_repair_can_be_stopped_before_any_remote_or_local_work() {
             .is_empty()
     );
 }
+
+async fn scan_root(engine: &Arc<LibraryRuntime>, t: &SyncTask) {
+    let out = engine
+        .reserve_single_event(
+            t.id(),
+            vane_library::events::EventRequest {
+                directory_id: "0".into(),
+                recursive: false,
+            },
+        )
+        .await
+        .unwrap()
+        .run()
+        .await
+        .unwrap();
+    assert_eq!(out.report().status, SyncRunStatus::Completed);
+}
+
+#[tokio::test]
+#[ignore]
+async fn replacement_reuses_only_unique_paths_in_each_output() {
+    let Some((_, account, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let engine = Arc::new(engine);
+    let second = tempfile::tempdir().unwrap();
+    let output = task(&account, second.path().to_str().unwrap());
+    insert_registered(&engine.pool, &output, Some(t.id().as_uuid())).await;
+    let sha = "A".repeat(40);
+    driver.root(vec![file("101", "Film.mkv", 700 * MB, "pc1", Some(&sha))]);
+    scan_root(&engine, &t).await;
+    let old = row_by_file_id(&engine.pool, t.id(), "101").await.unwrap();
+    driver.root(vec![file("102", "Film.mkv", 700 * MB, "pc2", Some(&sha))]);
+    scan_root(&engine, &t).await;
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "102")
+            .await
+            .unwrap()
+            .id(),
+        old.id()
+    );
+    for path in [dir.path(), second.path()] {
+        assert_eq!(fs::read_dir(path).unwrap().count(), 1);
+        assert!(
+            fs::read_to_string(path.join("Film.strm"))
+                .unwrap()
+                .contains("pc2")
+        );
+    }
+    driver.root(vec![
+        file("102", "Film.mkv", 700 * MB, "pc2", Some(&sha)),
+        file("103", "Film.mkv", 800 * MB, "pc3", Some(&"B".repeat(40))),
+    ]);
+    scan_root(&engine, &t).await;
+    scan_root(&engine, &t).await;
+    for path in [dir.path(), second.path()] {
+        assert_eq!(fs::read_dir(path).unwrap().count(), 2);
+        assert!(
+            fs::read_to_string(path.join("Film.strm"))
+                .unwrap()
+                .contains("pc2")
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn replacement_unknown_requires_current_delete_hint_and_exact_parent() {
+    let Some((_, account, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let engine = Arc::new(engine);
+    let sha = "A".repeat(40);
+    driver.root(vec![
+        file("101", "Film.mkv", 700 * MB, "pc1", Some(&sha)),
+        file("201", "Other.mkv", 700 * MB, "other1", Some(&sha)),
+    ]);
+    scan_root(&engine, &t).await;
+    *driver.presence.lock().unwrap() = Presence::Unknown;
+    sqlx::query("UPDATE media_files SET last_seen_at=now()-interval '1 hour' WHERE task_id=$1")
+        .bind(t.id().as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    let hint = serde_json::json!({"id":"100","kind":22,"is_dir":false,"parent_id":"0","file_id":"101","name":"Film.mkv","updated":(OffsetDateTime::now_utc().unix_timestamp()-5).to_string(),"sha1":sha,"size":(700*MB).to_string()});
+    sqlx::query("INSERT INTO task_event_jobs(task_id,file_id,hint) VALUES($1,'101',$2)")
+        .bind(t.id().as_uuid())
+        .bind(&hint)
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO account_event_sources(account_id,cookie_enc,snapshot,last_success_at) VALUES($1,$2,$3,now())").bind(account.id().as_uuid()).bind(vec![1u8;64]).bind(serde_json::json!([hint])).execute(&engine.pool).await.unwrap();
+    driver.root(vec![
+        file("102", "Film.mkv", 800 * MB, "pc2", Some(&"B".repeat(40))),
+        file("202", "Other.mkv", 700 * MB, "other2", Some(&sha)),
+    ]);
+    scan_root(&engine, &t).await;
+    assert!(
+        fs::read_to_string(dir.path().join("Film.strm"))
+            .unwrap()
+            .contains("pc2")
+    );
+    assert!(
+        fs::read_to_string(dir.path().join("Other.strm"))
+            .unwrap()
+            .contains("other1")
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    sqlx::query("UPDATE account_event_sources SET partial_snapshot=snapshot WHERE account_id=$1")
+        .bind(account.id().as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    assert!(
+        vane_db::repos::events::current_file_deletion(
+            &engine.pool,
+            t.id(),
+            "101",
+            OffsetDateTime::UNIX_EPOCH
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn cleanup_checks_parent_presence_and_local_ownership_then_retires_one() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let engine = Arc::new(engine);
+    driver.root(vec![
+        file("101", "Film.mkv", 700 * MB, "pc1", None),
+        file("102", "Film.mkv", 800 * MB, "pc2", None),
+    ]);
+    scan_root(&engine, &t).await;
+    let old = row_by_file_id(&engine.pool, t.id(), "101").await.unwrap();
+    let path = dir.path().join(old.local_rel_path().unwrap());
+    let bytes = fs::read(&path).unwrap();
+    let siblings = media_files::same_path_videos(&engine.pool, old.id())
+        .await
+        .unwrap();
+    assert_eq!(siblings.len(), 1);
+    assert_eq!(siblings[0].file_id().as_str(), "102");
+    let clean = || repair(&engine, &t, RepairAction::CleanStrm, &["101"]);
+    assert_eq!(clean().await.stats.repair_skipped, 1);
+    driver.root(vec![file("102", "Film.mkv", 800 * MB, "pc2", None)]);
+    *driver.presence.lock().unwrap() = Presence::Present(vec!["101"]);
+    assert_eq!(clean().await.stats.repair_skipped, 1);
+    *driver.presence.lock().unwrap() = Presence::Unknown;
+    fs::write(&path, b"external").unwrap();
+    assert_eq!(clean().await.stats.repair_skipped, 1);
+    assert_eq!(fs::read(&path).unwrap(), b"external");
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(clean().await.stats.deleted, 1);
+    assert!(!path.exists());
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "101")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::Deleted
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+#[ignore]
+async fn replacement_preserves_foreign_bytes_and_ambiguous_old_paths() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let engine = Arc::new(engine);
+    let sha = "A".repeat(40);
+    driver.root(vec![
+        file("101", "Film.mkv", 700 * MB, "pc1", Some(&sha)),
+        file("201", "Pair.mkv", 700 * MB, "pa1", Some(&sha)),
+        file("202", "Pair.mkv", 700 * MB, "pa2", Some(&sha)),
+    ]);
+    scan_root(&engine, &t).await;
+    let path = dir.path().join("Film.strm");
+    fs::write(&path, b"external").unwrap();
+    driver.root(vec![
+        file("102", "Film.mkv", 700 * MB, "pc2", Some(&sha)),
+        file("203", "Pair.mkv", 700 * MB, "pa3", Some(&sha)),
+    ]);
+    scan_root(&engine, &t).await;
+    assert_eq!(fs::read(path).unwrap(), b"external");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 5);
+    for id in ["101", "102", "201", "202", "203"] {
+        assert!(row_by_file_id(&engine.pool, t.id(), id).await.is_some());
+    }
+}

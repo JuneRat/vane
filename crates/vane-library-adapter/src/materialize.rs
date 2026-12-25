@@ -121,7 +121,9 @@ impl Port for Adapter<'_, '_> {
     fn fatal(&self, e: &AdapterError) -> bool {
         matches!(
             e,
-            AdapterError::Db(_)
+            AdapterError::Cancelled
+                | AdapterError::RecheckAborted(_)
+                | AdapterError::Db(_)
                 | AdapterError::Core(_)
                 | AdapterError::AccountInvariant(_)
                 | AdapterError::LibraryInvariant(_)
@@ -151,6 +153,9 @@ impl MaterializationStore for Adapter<'_, '_> {
     }
     async fn list_pending_intents(&self, task: TaskId) -> Result<Vec<DomainFile>> {
         Ok(media_files::list_pending_intents(self.0.db(), task).await?)
+    }
+    async fn verify_replacement(&self, old: &DomainFile, new: &StagedFile) -> Result<bool> {
+        crate::repair::replacement(self.0, old, new).await
     }
     async fn list_staged_live(&self, task: TaskId, run: SyncRunId) -> Result<Vec<DomainFile>> {
         Ok(media_files::list_staged_live(self.0.db(), task, run).await?)
