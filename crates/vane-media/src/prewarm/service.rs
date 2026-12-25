@@ -163,19 +163,7 @@ impl<'a> PrewarmService<'a> {
         }
         match self.store.mode(&run).await? {
             Some(WorkMode::Scheduled) => self.scheduled(task).await,
-            Some(WorkMode::Automatic) => {
-                if let Some(task) = self.store.task(task).await?
-                    && task.enabled()
-                    && matches!(
-                        self.environment.resources(task.account_id(), None).await?,
-                        ResourceState::Ready
-                    )
-                    && self.store.defer_refresh(&run).await?
-                {
-                    self.environment.schedule_refresh(task.id());
-                }
-                self.automatic(task).await
-            }
+            Some(WorkMode::Automatic) => self.automatic_run(run, true).await,
             None => Ok(()),
         }
     }
@@ -261,20 +249,36 @@ impl<'a> PrewarmService<'a> {
         if run.task() != task_id {
             return Err(PrewarmError::Protocol);
         }
+        self.automatic_run(run, false).await
+    }
+
+    async fn automatic_run(
+        &self,
+        run: RunSnapshot,
+        check_refresh: bool,
+    ) -> Result<(), PrewarmError> {
+        let task_id = run.task();
         if !run.due(WorkMode::Automatic, OffsetDateTime::now_utc()) {
             return Ok(());
-        }
-        let Some(target) = self.store.next_target(task_id).await? else {
-            return Ok(());
-        };
-        if target.task() != task_id {
-            return Err(PrewarmError::Protocol);
         }
         let Some(task) = self.store.task(task_id).await? else {
             return Ok(());
         };
         if !task.enabled() {
             return Ok(());
+        }
+        let resources = self.environment.resources(task.account_id(), None).await?;
+        if check_refresh
+            && matches!(resources, ResourceState::Ready)
+            && self.store.defer_refresh(&run).await?
+        {
+            self.environment.schedule_refresh(task_id);
+        }
+        let Some(target) = self.store.next_target(task_id).await? else {
+            return Ok(());
+        };
+        if target.task() != task_id {
+            return Err(PrewarmError::Protocol);
         }
         let Some(binding) = self.store.binding(task_id, target.server()).await? else {
             self.store
@@ -288,7 +292,7 @@ impl<'a> PrewarmService<'a> {
         let mut inspection = Inspection {
             file: Some(target.file()),
         };
-        match self.environment.resources(task.account_id(), None).await? {
+        match resources {
             ResourceState::Inactive => return Ok(()),
             ResourceState::Wait(delay) => {
                 let next = OffsetDateTime::now_utc()
@@ -386,7 +390,7 @@ impl<'a> PrewarmService<'a> {
                 }
                 continue;
             };
-            if item.sources().iter().all(|s| s.complete()) {
+            if queued.source_version().is_none() && item.sources().iter().all(|s| s.complete()) {
                 complete.push(video);
             } else if probe.is_none() {
                 probe = Some((queued, video, item));
@@ -418,12 +422,14 @@ impl<'a> PrewarmService<'a> {
                 &mut progress,
                 item,
                 WorkMode::Automatic,
-                Some(&expected_video),
+                Some((&expected_video, target.source_version().is_some())),
                 &mut inspection,
             )
             .await;
         let disposition = match &result {
             Ok(Outcome::Warmed { more: false }) => TargetDisposition::Warmed,
+            // A stale server path is not evidence that the replacement is ready.
+            Ok(Outcome::Skipped) if target.source_version().is_some() => target.failed_at(0),
             Ok(Outcome::Skipped | Outcome::End) => TargetDisposition::Finish,
             Ok(Outcome::Wait | Outcome::Warmed { more: true }) => TargetDisposition::Defer {
                 offset: target.offset(),
@@ -576,7 +582,7 @@ impl<'a> PrewarmService<'a> {
         progress: &mut Progress,
         item: &Item,
         mode: WorkMode,
-        expected: Option<&ManagedVideo>,
+        expected: Option<(&ManagedVideo, bool)>,
         inspection: &mut Inspection,
     ) -> Result<Outcome, PrewarmError> {
         if !crate::control::valid_library_id(item.id()) {
@@ -599,7 +605,8 @@ impl<'a> PrewarmService<'a> {
         if vane_core::path::validate_relative_path(rel).is_err() {
             return Ok(Outcome::Skipped);
         }
-        if item.sources().iter().all(|source| source.complete()) {
+        let replacement = expected.is_some_and(|(_, changed)| changed);
+        if !replacement && item.sources().iter().all(|source| source.complete()) {
             return Ok(Outcome::Skipped);
         }
         let references: Option<Vec<_>> = item
@@ -614,7 +621,7 @@ impl<'a> PrewarmService<'a> {
             return Ok(Outcome::Skipped);
         };
         let ownership = match expected {
-            Some(expected) => {
+            Some((expected, _)) => {
                 let Some(ownership) = ownership.require_item(expected) else {
                     return Ok(Outcome::Skipped);
                 };
@@ -625,7 +632,13 @@ impl<'a> PrewarmService<'a> {
         inspection.file = ownership.unique_item();
         let mut candidates = Vec::new();
         for (source, reference) in item.sources().iter().zip(&references) {
-            if source.complete() {
+            if replacement {
+                // Only probe the exact new source. Old complete streams may
+                // still be attached to the same media-server item.
+                if !expected.is_some_and(|(video, _)| video.matches_ref(reference)) {
+                    continue;
+                }
+            } else if source.complete() {
                 continue;
             }
             if let Some(id) = source
@@ -634,6 +647,9 @@ impl<'a> PrewarmService<'a> {
             {
                 candidates.push((id, reference.clone()));
             }
+        }
+        if replacement && candidates.len() != 1 {
+            return Ok(Outcome::Skipped);
         }
         let Some((source_id, reference)) = candidates.first() else {
             return Ok(Outcome::Skipped);

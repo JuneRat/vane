@@ -606,33 +606,9 @@ pub async fn update_remote_meta(
     expected_row_version: u64,
     meta: &RemoteMeta,
 ) -> Result<Option<u64>> {
-    let new_version: Option<i64> = sqlx::query_scalar(
-        "UPDATE media_files
-         SET play_key = $2, remote_rel_path = $3, size_bytes = $4, sha1 = $5, remote_mtime = $6,
-             row_version = row_version + 1, updated_at = NOW()
-         WHERE id = $1 AND row_version = $7
-         RETURNING row_version",
-    )
-    .bind(id.as_uuid())
-    .bind(&meta.play_key)
-    .bind(&meta.remote_rel_path)
-    .bind(i64_from_u64("size_bytes", meta.size_bytes)?)
-    .bind(&meta.sha1)
-    .bind(meta.remote_mtime)
-    .bind(i64_from_u64("row_version", expected_row_version)?)
-    .fetch_optional(pool)
-    .await?;
-    new_version
-        .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
-        .transpose()
+    commit_metadata(pool, id, expected_row_version, None, meta).await
 }
 
-/// Move matching beyond `file_id` (architecture.md §6.4): the remote object
-/// lives on under a new id (copied, then the original deleted), so the row of
-/// the vanished copy is re-identified instead of being deleted and re-created.
-/// Rewrites `file_id` together with the remote facts under a `row_version`
-/// guard; `None` when the row changed underneath. `UNIQUE (task_id, file_id)`
-/// still guards the identity: callers only adopt when no row carries `file_id`.
 pub async fn adopt_remote_identity(
     pool: &PgPool,
     id: MediaFileId,
@@ -640,24 +616,43 @@ pub async fn adopt_remote_identity(
     file_id: &str,
     meta: &RemoteMeta,
 ) -> Result<Option<u64>> {
-    let new_version: Option<i64> = sqlx::query_scalar(
-        "UPDATE media_files
-         SET file_id = $2, play_key = $3, remote_rel_path = $4, size_bytes = $5, sha1 = $6, remote_mtime = $7,
-             row_version = row_version + 1, updated_at = NOW()
-         WHERE id = $1 AND row_version = $8
-         RETURNING row_version",
-    )
-    .bind(id.as_uuid())
-    .bind(file_id)
-    .bind(&meta.play_key)
-    .bind(&meta.remote_rel_path)
-    .bind(i64_from_u64("size_bytes", meta.size_bytes)?)
-    .bind(&meta.sha1)
-    .bind(meta.remote_mtime)
-    .bind(i64_from_u64("row_version", expected_row_version)?)
-    .fetch_optional(pool)
-    .await?;
-    new_version
+    commit_metadata(pool, id, expected_row_version, Some(file_id), meta).await
+}
+
+/// Publish a changed source in the same statement as its versioned facts.
+/// A failed CAS or an unchanged source must not disturb a queued probe.
+async fn commit_metadata(
+    pool: &PgPool,
+    id: MediaFileId,
+    version: u64,
+    file_id: Option<&str>,
+    meta: &RemoteMeta,
+) -> Result<Option<u64>> {
+    let saved:Option<i64>=sqlx::query_scalar(
+        "WITH saved AS (
+           UPDATE media_files f SET file_id=COALESCE($2, f.file_id),play_key=$3,
+             remote_rel_path=$4,size_bytes=$5,sha1=$6,remote_mtime=$7,
+             row_version=f.row_version+1,updated_at=NOW()
+           FROM media_files old WHERE f.id=$1 AND f.row_version=$8 AND old.id=f.id AND old.row_version=$8
+           RETURNING f.id,f.task_id,f.row_version,f.status,f.file_category,
+             (f.play_key IS DISTINCT FROM old.play_key OR
+              lower(split_part(f.remote_rel_path,'.',-1))<>lower(split_part(old.remote_rel_path,'.',-1))) AS changed
+         ), queued AS (
+           INSERT INTO prewarm_targets(task_id,media_file_id,media_server_id,source_version)
+           SELECT f.task_id,f.id,b.media_server_id,f.row_version FROM saved f
+           JOIN task_prewarm p ON p.task_id=f.task_id AND p.auto_new
+           JOIN task_media_servers b ON b.task_id=f.task_id
+           JOIN media_servers s ON s.id=b.media_server_id AND s.enabled
+           WHERE f.changed AND f.status=$9 AND f.file_category=$10
+           ON CONFLICT(media_file_id,media_server_id) DO UPDATE SET
+             source_version=EXCLUDED.source_version,created_at=EXCLUDED.created_at,
+             ready_at=NULL,discovery_offset=0,attempts=0,next_attempt_at=NOW()
+         ) SELECT row_version FROM saved")
+        .bind(id.as_uuid()).bind(file_id).bind(&meta.play_key).bind(&meta.remote_rel_path)
+        .bind(i64_from_u64("size_bytes",meta.size_bytes)?).bind(&meta.sha1).bind(meta.remote_mtime)
+        .bind(i64_from_u64("row_version",version)?).bind(FileStatus::Active.as_str()).bind(FileCategory::Video.as_str())
+        .fetch_optional(pool).await?;
+    saved
         .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
         .transpose()
 }

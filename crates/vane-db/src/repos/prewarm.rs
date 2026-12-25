@@ -167,7 +167,8 @@ pub async fn refreshed(
     before: OffsetDateTime,
 ) -> Result<()> {
     sqlx::query(
-        "UPDATE prewarm_targets SET ready_at=NOW()+INTERVAL '30 seconds'
+        "UPDATE prewarm_targets SET ready_at=NOW()+INTERVAL '30 seconds',
+        next_attempt_at=CASE WHEN attempts=0 AND isfinite(next_attempt_at) THEN NOW() ELSE next_attempt_at END
         WHERE task_id=$1 AND media_server_id=$2 AND ready_at IS NULL AND created_at <= $3",
     )
     .bind(task.as_uuid())
@@ -185,6 +186,7 @@ pub struct Target {
     pub media_server_id: Uuid,
     pub discovery_offset: i32,
     pub attempts: i32,
+    pub source_version: Option<i64>,
 }
 pub async fn target_tasks(pool: &PgPool) -> Result<Vec<TaskId>> {
     let ids: Vec<Uuid> = sqlx::query_scalar("SELECT q.task_id FROM prewarm_targets q
@@ -199,7 +201,7 @@ pub async fn target_tasks(pool: &PgPool) -> Result<Vec<TaskId>> {
 }
 pub async fn next_target(pool: &PgPool, task: TaskId) -> Result<Option<Target>> {
     Ok(sqlx::query_as(
-        "SELECT q.task_id,q.media_file_id,q.media_server_id,q.discovery_offset,q.attempts
+        "SELECT q.task_id,q.media_file_id,q.media_server_id,q.discovery_offset,q.attempts,q.source_version
         FROM prewarm_targets q JOIN media_servers s ON s.id=q.media_server_id AND s.enabled
         WHERE q.task_id=$1 AND q.ready_at<=NOW() AND q.next_attempt_at<=NOW()
         ORDER BY q.created_at,q.media_file_id,q.media_server_id LIMIT 1",
@@ -252,14 +254,14 @@ pub(crate) async fn finish_target_fenced(
           SELECT task_id FROM task_prewarm WHERE task_id=$3 AND generation=$4 AND auto_new FOR UPDATE
         ), done AS (
           DELETE FROM prewarm_targets q USING policy p WHERE q.media_file_id=$1 AND q.media_server_id=$2
-          AND q.task_id=p.task_id AND q.task_id=$5 AND isfinite(q.next_attempt_at) RETURNING q.task_id
+          AND q.task_id=p.task_id AND q.task_id=$5 AND q.source_version IS NOT DISTINCT FROM $7 AND isfinite(q.next_attempt_at) RETURNING q.task_id
         )
         UPDATE task_prewarm p SET state=jsonb_set(state,'{automatic}',
           COALESCE(state->'automatic','{}'::jsonb) || jsonb_build_object($6::text,
           COALESCE((state->'automatic'->>($6::text))::bigint,0)+1))
         FROM done WHERE p.task_id=done.task_id AND p.generation=$4")
         .bind(target.media_file_id).bind(target.media_server_id).bind(task).bind(generation)
-        .bind(target.task_id).bind(if warmed {"warmed"}else{"skipped"})
+        .bind(target.task_id).bind(if warmed {"warmed"}else{"skipped"}).bind(target.source_version)
         .execute(pool).await?.rows_affected()==1)
 }
 
@@ -273,7 +275,7 @@ pub(crate) async fn fail_target_fenced(
     Ok(sqlx::query(
         "UPDATE prewarm_targets q SET next_attempt_at='infinity'
         WHERE media_file_id=$1 AND media_server_id=$2 AND q.task_id=$3 AND q.task_id=$5
-        AND isfinite(q.next_attempt_at) AND EXISTS(SELECT 1 FROM task_prewarm p
+        AND q.source_version IS NOT DISTINCT FROM $6 AND isfinite(q.next_attempt_at) AND EXISTS(SELECT 1 FROM task_prewarm p
         WHERE p.task_id=q.task_id AND p.generation=$4 AND p.auto_new)",
     )
     .bind(target.media_file_id)
@@ -281,6 +283,7 @@ pub(crate) async fn fail_target_fenced(
     .bind(task)
     .bind(generation)
     .bind(target.task_id)
+    .bind(target.source_version)
     .execute(pool)
     .await?
     .rows_affected()
@@ -331,7 +334,7 @@ pub(crate) async fn defer_target_fenced(
     Ok(sqlx::query(
         "UPDATE prewarm_targets q SET discovery_offset=$3,attempts=CASE WHEN attempts=2147483647 THEN attempts ELSE attempts+$4 END,
         next_attempt_at=NOW()+INTERVAL '5 minutes' WHERE media_file_id=$1 AND media_server_id=$2
-        AND q.task_id=$5 AND q.task_id=$7 AND EXISTS (SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$6 AND p.auto_new)",
+        AND q.task_id=$5 AND q.task_id=$7 AND q.source_version IS NOT DISTINCT FROM $8 AND EXISTS (SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$6 AND p.auto_new)",
     )
     .bind(target.media_file_id)
     .bind(target.media_server_id)
@@ -340,6 +343,7 @@ pub(crate) async fn defer_target_fenced(
     .bind(task)
     .bind(generation)
     .bind(target.task_id)
+    .bind(target.source_version)
     .execute(pool)
     .await?.rows_affected() == 1)
 }

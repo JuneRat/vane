@@ -2656,3 +2656,28 @@ async fn organizer_target_upgrade_from_2503_requires_intact_history() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_upgrade_from_2504_requires_intact_history() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Borrowed(&vane_db::MIGRATOR.migrations[..9]),
+            ..sqlx::migrate::Migrator::DEFAULT
+        }
+        .run(&pool)
+        .await
+        .unwrap();
+        migrate(&pool).await.unwrap();
+        vane_db::verify_schema(&pool).await.unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=2026122505")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(migrate(&pool).await, Err(DbError::NotDedicated)));
+    })
+    .await;
+}

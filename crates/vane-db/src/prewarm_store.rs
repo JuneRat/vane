@@ -133,9 +133,10 @@ impl PrewarmWorkStore for PgPrewarmStore {
             #[sqlx(flatten)]
             file: crate::rows::MediaFileRow,
             attempts: i32,
+            source_version: Option<i64>,
         }
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT f.*,q.attempts FROM prewarm_targets q
+            "SELECT f.*,q.attempts,q.source_version FROM prewarm_targets q
             JOIN media_files f ON f.id=q.media_file_id AND f.task_id=q.task_id
             WHERE q.task_id=$1 AND q.media_server_id=$2 AND q.discovery_offset=$3
             AND q.ready_at<=NOW() AND q.next_attempt_at<=NOW()
@@ -157,7 +158,8 @@ impl PrewarmWorkStore for PgPrewarmStore {
                     first.server(),
                     first.offset(),
                     u32::try_from(row.attempts).map_err(|_| WorkStoreError)?,
-                )?;
+                )?
+                .with_source_version(row.source_version)?;
                 Ok((target, file))
             })
             .collect()
@@ -179,7 +181,7 @@ impl PrewarmWorkStore for PgPrewarmStore {
             DELETE FROM prewarm_targets q USING policy p,media_files f,unnest($4::uuid[],$5::bigint[]) v(id,version)
             WHERE q.task_id=p.task_id AND q.media_server_id=$3 AND q.media_file_id=v.id
               AND f.id=v.id AND f.task_id=q.task_id AND f.row_version=v.version
-              AND q.discovery_offset=$6 AND q.ready_at<=NOW() AND q.next_attempt_at<=NOW()
+              AND q.source_version IS NULL AND q.discovery_offset=$6 AND q.ready_at<=NOW() AND q.next_attempt_at<=NOW()
             RETURNING q.task_id
         ) UPDATE task_prewarm SET state=jsonb_set(state,'{automatic}',
             COALESCE(state->'automatic','{}'::jsonb) || jsonb_build_object('skipped',
@@ -220,7 +222,8 @@ impl PrewarmWorkStore for PgPrewarmStore {
                     vane_core::ids::MediaServerId::from_uuid(row.media_server_id),
                     u32::try_from(row.discovery_offset).map_err(|_| WorkStoreError)?,
                     u32::try_from(row.attempts).map_err(|_| WorkStoreError)?,
-                )
+                )?
+                .with_source_version(row.source_version)
             })
             .transpose()
     }
@@ -267,6 +270,7 @@ impl PrewarmWorkStore for PgPrewarmStore {
             media_file_id: target.file().as_uuid(),
             media_server_id: target.server().as_uuid(),
             discovery_offset: i32::try_from(target.offset()).map_err(|_| WorkStoreError)?,
+            source_version: target.source_version(),
             attempts: i32::try_from(target.attempts()).map_err(|_| WorkStoreError)?,
         };
         match disposition {
@@ -304,11 +308,19 @@ impl PrewarmWorkStore for PgPrewarmStore {
         .map_err(|_| WorkStoreError)
     }
     async fn defer_refresh(&self, run: &RunSnapshot) -> Result<bool, WorkStoreError> {
-        Ok(sqlx::query("UPDATE prewarm_targets q SET next_attempt_at=NOW()+interval '5 minutes'
+        // Park waiting rows until a receipt releases them. Only schedule a
+        // fallback when neither a pending nor an already covered POST exists.
+        sqlx::query_scalar("WITH waiting AS (
+            UPDATE prewarm_targets q SET next_attempt_at=NOW()+interval '5 minutes'
             WHERE q.task_id=$1 AND q.ready_at IS NULL AND q.next_attempt_at<=NOW()
             AND EXISTS(SELECT 1 FROM media_servers s WHERE s.id=q.media_server_id AND s.enabled)
-            AND EXISTS(SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$2 AND p.auto_new)")
-            .bind(run.task().as_uuid()).bind(run.generation()).execute(&self.pool).await.map_err(|_|WorkStoreError)?.rows_affected()>0)
+            AND EXISTS(SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$2 AND p.auto_new)
+            RETURNING q.task_id,q.media_server_id,q.created_at)
+            SELECT EXISTS(SELECT FROM waiting w LEFT JOIN media_refresh_intents r
+              ON r.task_id=w.task_id AND r.media_server_id=w.media_server_id
+              WHERE r.id IS NULL OR (r.generation=r.settled_generation AND r.sending_generation IS NULL
+              AND (r.covered_before IS NULL OR w.created_at>r.covered_before)))")
+            .bind(run.task().as_uuid()).bind(run.generation()).fetch_one(&self.pool).await.map_err(|_|WorkStoreError)
     }
 }
 

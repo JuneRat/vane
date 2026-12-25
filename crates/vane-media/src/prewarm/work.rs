@@ -76,6 +76,7 @@ pub struct Target {
     server: MediaServerId,
     offset: u32,
     attempts: u32,
+    source_version: Option<i64>,
 }
 impl Target {
     pub fn new(
@@ -99,10 +100,21 @@ impl Target {
             server,
             offset,
             attempts,
+            source_version: None,
         })
     }
     pub fn task(&self) -> TaskId {
         self.task
+    }
+    pub fn with_source_version(mut self, version: Option<i64>) -> Result<Self, WorkStoreError> {
+        if version.is_some_and(|v| v <= 0) {
+            return Err(WorkStoreError);
+        }
+        self.source_version = version;
+        Ok(self)
+    }
+    pub fn source_version(&self) -> Option<i64> {
+        self.source_version
     }
     pub fn file(&self) -> MediaFileId {
         self.file

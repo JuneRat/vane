@@ -17,6 +17,10 @@ const MIGRATION: &str = include_str!("../migrations/2026122302_current.sql");
 const MIGRATIONS: &[(&str, &str)] = &[
     ("current", MIGRATION),
     (
+        "prewarm_source",
+        include_str!("../migrations/2026122505_prewarm_source.sql"),
+    ),
+    (
         "optional_archive",
         include_str!("../migrations/2026122504_optional_archive.sql"),
     ),
