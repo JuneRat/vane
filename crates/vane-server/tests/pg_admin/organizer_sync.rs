@@ -1583,3 +1583,100 @@ async fn organizer_in_place_only_renames_selected_files() {
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn organizer_in_place_updates_owned_root_files_once() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx,wire)=fixture_with(&pool,|w| Box::pin(mount_instant_flow(w))).await;
+        suspend_periodic_for_test(&fx.app).await;
+        crate::organizer_cases::chains(&fx);
+        let account=create_account(&fx.app,"in-place").await;
+        let (code,rule)=admin_call(fx.app.clone(),"POST","/api/v1/organizer/rules",Some(TOKEN),Some(json!({
+            "manual":true,"name":"rename","account_id":account.to_string(),"target_dir_id":"20","target_dir_path":"/Archive","config":{"cleanup_mode":"DELETE"}
+        }))).await;
+        assert_eq!(code,201,"{rule}");
+        let p=provider(&fx,&wire,Fault::None,0,Arc::new(AtomicBool::new(false)),0).await;
+        enable_live(&fx,true).await;
+        let uri=format!("/api/v1/organizer/rules/{}/selection",rule["id"].as_str().unwrap());
+        let selection=json!({"rename_only":true,"account_id":account.to_string(),"rule_hash":rule["rule_hash"],"parent_id":"20","parent_path":"/Archive","ids":["100","101"]});
+        let preview=||admin_call(fx.app.clone(),"POST",&uri,Some(TOKEN),Some(selection.clone()));
+        let task=archive_task(&fx,account).await;
+        let mut sub=hashed("101","ABP-123-ch.srt");
+        sub.size=3;
+        sub.sha1=Some("a9993e364706816aba3e25717850c26c9cd0d89d".into());
+        let download=wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET")).respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(b"abc")).mount(&download).await;
+        fx.storage.default_download(Box::leak(format!("{}/subtitle",download.uri()).into_boxed_str()),Some(7200));
+        set_dir(&fx.storage,"20",vec![hashed("100","ABP-123-ch.mp4"),sub]);
+        let (code,result)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/sync-tasks/{}/run",task.id()),Some(TOKEN),Some(json!({"mode":"FULL","directory":"/"}))).await;
+        assert_eq!(code,202,"{result}");
+        let initial:Uuid=sqlx::query_scalar("SELECT id FROM library_requests WHERE source='manual'").fetch_one(&pool).await.unwrap();
+        dispatch_for_test(&fx.app,initial).await.unwrap();
+        wait_runs(&pool,task.id(),1).await;
+        settle(&fx).await;
+        let root=std::path::PathBuf::from(fx.root()).join("archive-sync");
+        let old=root.join("ABP-123-ch.strm");
+        let content=std::fs::read(&old).unwrap();
+        assert_eq!(std::fs::read(root.join("ABP-123-ch.srt")).unwrap(),b"abc");
+        let (status,plan)=preview().await;
+        assert_eq!(status,200,"{plan}");
+        assert_eq!(plan["items"][0]["files"].as_array().unwrap().len(),2,"{plan}");
+        let id=start_live(&fx,Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap(),plan["plan_hash"].as_str().unwrap(),vec![plan["items"][0]["item_id"].as_str().unwrap().to_owned()]).await;
+        let done=wait_execution(&fx,id).await;
+        assert_eq!(done.journal.snapshot().status,Status::Completed);
+        assert_eq!(p.calls.load(SeqCst),2);
+        let ids=sync_request_ids(&pool,id).await;
+        assert_eq!(ids.len(),1);
+        dispatch_for_test(&fx.app,ids[0]).await.unwrap();
+        settle(&fx).await;
+        let result:(String,String,Option<String>)=sqlx::query_as("SELECT scope_kind,status,issue FROM library_requests WHERE id=$1").bind(ids[0]).fetch_one(&pool).await.unwrap();
+        assert_eq!(result,("directory".into(),"succeeded".into(),None));
+        for file in plan["items"][0]["files"].as_array().unwrap(){
+            let mut path=root.join(file["target_name"].as_str().unwrap());
+            if file["subtitle"]==true {assert_eq!(std::fs::read(path).unwrap(),b"abc");} else {
+                path.set_extension("strm"); assert_eq!(std::fs::read(path).unwrap(),content);
+            }
+        }
+        assert!(!old.exists() && !root.join("ABP-123-ch.srt").exists());
+        let file="100".to_string();
+        let fact=done.journal.expected(false).unwrap().remove(&file).unwrap();
+        let hint=json!({"id":"123","file_id":file,"is_dir":false,"parent_id":"20","kind":24,
+            "name":fact.name,"size":fact.size_bytes,"sha1":fact.sha1,
+            "updated":(time::OffsetDateTime::now_utc().unix_timestamp()-10).to_string()});
+        use vane_db::repos::events;
+        let revision=vane_server::library::revision_for_test(&fx.app);
+        let encrypted = fx
+            .app
+            .key
+            .seal(
+                b"UID=42_A1; CID=fixture; SEID=fixture; KID=fixture",
+                &vane_core::crypto::RowAad::EventCookie(account),
+            )
+            .unwrap();
+        events::save_cookie(&pool, account, &encrypted)
+            .await
+            .unwrap();
+        let task_id = task.id();
+        let submit = |value: serde_json::Value| {
+            let file = file.clone();
+            let pool = pool.clone();
+            async move {
+                assert!(
+                    events::commit_snapshot(&pool, account, 1, &json!([value]), &[(file, value)])
+                        .await
+                        .unwrap()
+                );
+                events::jobs(&pool, task_id).await.unwrap()
+            }
+        };
+        let jobs=submit(hint.clone()).await;
+        assert_eq!(events::organizer_coverage(&pool,account,&revision,&jobs).await.unwrap().len(),1);
+        let mut later=hint;
+        later["name"]=json!("later.mp4");
+        let jobs=submit(later).await;
+        assert!(events::organizer_coverage(&pool,account,&revision,&jobs).await.unwrap().is_empty());
+        assert!(events::jobs(&pool,task.id()).await.unwrap()[0].pending);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}

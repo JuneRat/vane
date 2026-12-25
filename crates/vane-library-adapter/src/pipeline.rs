@@ -1207,7 +1207,7 @@ impl LibraryRuntime {
                 ));
             }
             if let Some(root) = &setup.verified_root
-                && (strategy != Strategy::Subtree
+                && (!matches!(strategy, Strategy::Subtree | Strategy::Directory)
                     || root
                         .chain
                         .last()

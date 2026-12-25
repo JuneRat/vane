@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub struct CompletionSnapshot {
     pub execution_id: String,
     pub rule: OrganizerRuleParams,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renamed_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -26,7 +28,25 @@ pub struct ExecutionCompletion {
     snapshot: CompletionSnapshot,
     directories: Vec<ArchivedDirectory>,
 }
+fn renamed_ids(plan: &OrganizerPlan, journal: &ExecutionJournal) -> Vec<String> {
+    if !plan.snapshot().config.rename_only {
+        return Vec::new();
+    }
+    journal
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            ExecutionCommand::RenameFile { file_id, .. } => Some(file_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 impl ExecutionCompletion {
+    pub fn single_level(&self, directory: &ArchivedDirectory) -> bool {
+        let rule = self.effective_rule();
+        rule.config.rename_only && directory.directory_id == rule.source_dir_id
+    }
     pub fn new(
         plan: &OrganizerPlan,
         journal: &ExecutionJournal,
@@ -38,6 +58,7 @@ impl ExecutionCompletion {
             CompletionSnapshot {
                 execution_id: journal.snapshot().execution_id.clone(),
                 rule: rule.params().clone(),
+                renamed_ids: renamed_ids(plan, journal),
             },
         )
     }
@@ -50,6 +71,7 @@ impl ExecutionCompletion {
         ExecutionJournal::restore(plan, journal.snapshot().clone())?;
         let rule = OrganizerRule::new(snapshot.rule.clone())?;
         if journal.snapshot().status != OrganizerExecutionStatus::Completed
+            || snapshot.renamed_ids != renamed_ids(plan, journal)
             || rule.params() != &snapshot.rule
             || snapshot.execution_id != journal.snapshot().execution_id
             || !rule.matches_plan(plan)?
@@ -299,13 +321,19 @@ impl SyncHandoff {
                 || task.root_path.len() > 4096
                 || task.relative_path.len() > 4096
                 || task.relative_path.contains('\\')
-                || vane_core::path::validate_relative_path(&task.relative_path).is_err()
-                || format!(
-                    "{}/{}",
-                    task.root_path.trim_end_matches('/'),
-                    task.relative_path
-                ) != directory.absolute_path
-                || task.root_id == directory.directory_id
+                || if task.relative_path.is_empty() {
+                    !completion.single_level(&directory)
+                        || task.root_id != directory.directory_id
+                        || task.root_path != directory.absolute_path
+                } else {
+                    vane_core::path::validate_relative_path(&task.relative_path).is_err()
+                        || format!(
+                            "{}/{}",
+                            task.root_path.trim_end_matches('/'),
+                            task.relative_path
+                        ) != directory.absolute_path
+                        || task.root_id == directory.directory_id
+                }
             {
                 return Err(OrganizerError::InvalidExecution(
                     "sync task binding mismatch",

@@ -229,6 +229,11 @@ impl IsolationCheck {
                 return Err(WorkflowError::PathChanged);
             }
             for record in &self.records {
+                if record.kind == "task"
+                    && self.roots[&p.source_dir_id].ids.contains(&record.source_id)
+                {
+                    continue;
+                }
                 if record.kind != "policy" && self.overlap(&p.source_dir_id, &record.source_id)? {
                     return Err(WorkflowError::Overlap);
                 }
@@ -312,7 +317,7 @@ pub(crate) async fn check_execution_roots(
         false,
         Duration::from_secs(30),
         paths,
-        Some(&p.id),
+        (!p.config.rename_only).then_some(p.id.as_str()),
     )
     .await?;
     check.rule(rule)?;
@@ -519,7 +524,7 @@ async fn observe(
         false,
         organizer::READ_ADMISSION_TIMEOUT,
         paths,
-        Some(&p.id),
+        (!p.config.rename_only).then_some(p.id.as_str()),
     )
     .await?;
     check.rule(rule)?;

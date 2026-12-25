@@ -368,7 +368,9 @@ impl Request {
             target.validate_scope(scope)?;
         }
         if matches!(origin, Origin::Webhook(_) | Origin::Organizer)
-            && (scope != Scope::Subtree || actions != Actions::Upsert)
+            && (actions != Actions::Upsert
+                || !(scope == Scope::Subtree
+                    || origin == Origin::Organizer && scope == Scope::Directory))
         {
             return Err(Error::Invalid);
         }

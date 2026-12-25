@@ -329,12 +329,17 @@ pub async fn organizer_coverage(
             JOIN sync_tasks t ON t.id=j.task_id AND t.enabled AND t.account_id=$3
             JOIN account_event_sources s ON s.account_id=t.account_id AND s.enabled
             JOIN library_requests q ON q.task_id=t.id AND q.source='organizer'
+            JOIN organizer_sync_requests delivery ON delivery.id=q.id
+            JOIN organizer_sync_completions done ON done.execution_id=delivery.execution_id
             LEFT JOIN cloud_dirs season ON season.task_id=t.id AND season.parent_dir_id=q.target->>'directory_id'
                 AND season.dir_id=CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id ELSE j.hint->>'parent_id' END
                 AND split_part(season.remote_rel_path,'/',-1) ~ '^Season [0-9]{2}$'
                 AND season.remote_rel_path=(q.target->>'relative_path')||'/'||split_part(season.remote_rel_path,'/',-1)
             WHERE (q.target->>'directory_id'=CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id ELSE j.hint->>'parent_id' END
                 OR season.dir_id IS NOT NULL)
+              AND (NOT (done.state_json ? 'renamed_ids') OR (j.hint->>'kind'='24'
+                  AND q.scope_kind='directory' AND q.target->>'directory_id'=j.hint->>'parent_id'
+                  AND (done.state_json->'renamed_ids') ? j.file_id))
               AND j.pending AND j.run_generation IS NULL AND NOT j.needs_review
               AND j.hint->>'file_id'=j.file_id AND j.hint->>'updated' ~ '^[0-9]{10}$'
               AND strpos(j.hint->>'name','/')=0
@@ -360,7 +365,7 @@ pub async fn organizer_coverage(
               AND ((c.hint->>'is_dir'='false' AND EXISTS (
                   SELECT FROM media_files m WHERE m.task_id=c.task_id AND m.file_id=c.file_id AND m.account_id=$3
                     AND m.last_seen_run_seq=r.run_seq AND m.status='ACTIVE' AND m.local_rel_path IS NOT NULL
-                    AND m.remote_rel_path=coalesce(c.season_path,c.path)||'/'||(c.hint->>'name')
+                    AND m.remote_rel_path=concat_ws('/',nullif(coalesce(c.season_path,c.path),''),c.hint->>'name')
                     AND m.size_bytes>0 AND m.size_bytes::text=c.hint->>'size'
                     AND lower(m.sha1)=lower(c.hint->>'sha1')))
                 OR (c.hint->>'is_dir'='true' AND EXISTS (

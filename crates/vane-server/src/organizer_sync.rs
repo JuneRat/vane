@@ -60,7 +60,8 @@ fn chain_matches(nodes: &[PathNode], request: &repo::StoredSyncRequest) -> bool 
         || nodes
             .last()
             .is_none_or(|n| n.cid != directory.directory_id || n.name != directory.name)
-        || rule.config.append_folder.is_none()
+        || !request.completion.single_level(directory)
+            && rule.config.append_folder.is_none()
             && nodes
                 .get(nodes.len() - 2)
                 .is_none_or(|n| n.cid != rule.target_dir_id)
@@ -161,13 +162,17 @@ async fn verify_archive(
         return Err(Recheck::review("archive_root_changed"));
     }
     if contents {
+        let changed = &request.completion.snapshot().renamed_ids;
+        let single = request.completion.single_level(request.handoff.directory());
         let expected = request
             .execution
             .journal
             .expected(false)
             .map_err(|_| Recheck::review("archive_facts_changed"))?
             .into_iter()
-            .filter(|(_, f)| f.parent_id == directory.as_str())
+            .filter(|(id, f)| {
+                f.parent_id == directory.as_str() && (!single || changed.contains(id))
+            })
             .collect::<BTreeMap<_, _>>();
         // The journal deliberately ignores directory mtimes (including
         // newly created folders). Files still require the verified mtime.
@@ -175,6 +180,9 @@ async fn verify_archive(
         for entry in pages.values().flat_map(|page| &page.entries) {
             let (id, mut fact) = vane_organizer::observed_execution_fact(entry.clone())
                 .map_err(|_| Recheck::review("archive_facts_changed"))?;
+            if single && !changed.contains(&id) {
+                continue;
+            }
             let Some(saved) = remaining.remove(&id) else {
                 return Err(Recheck::review("archive_facts_changed"));
             };

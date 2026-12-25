@@ -203,12 +203,15 @@ impl Store for PgStore {
                     .map_err(unavailable)?
                     .ok_or(Error::Invalid)?;
                 let target = request.target();
-                Ok(saved.handoff.snapshot().task.as_ref().is_some_and(|t| {
-                    t.task_id == target.binding.task_id.to_string()
-                        && t.root_id == target.binding.root_id
-                        && t.root_path == target.binding.root_path
-                        && t.relative_path == target.relative_path
-                }) && saved.handoff.directory().directory_id == target.directory_id
+                Ok((request.scope() == vane_library::Scope::Directory)
+                    == saved.completion.single_level(saved.handoff.directory())
+                    && saved.handoff.snapshot().task.as_ref().is_some_and(|t| {
+                        t.task_id == target.binding.task_id.to_string()
+                            && t.root_id == target.binding.root_id
+                            && t.root_path == target.binding.root_path
+                            && t.relative_path == target.relative_path
+                    })
+                    && saved.handoff.directory().directory_id == target.directory_id
                     && saved.completion.snapshot().rule.account_id
                         == target.binding.account_id.to_string())
             }

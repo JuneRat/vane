@@ -57,6 +57,7 @@ struct TaskRoot {
 fn matching_task(
     roots: &[TaskRoot],
     path: &str,
+    allow_root: bool,
 ) -> (Status, Option<SyncTaskBinding>, Option<&'static str>) {
     let mut longest: Option<(&TaskRoot, &str)> = None;
     let mut tied = false;
@@ -94,7 +95,12 @@ fn matching_task(
     let Some((root, relative)) = longest else {
         return (Status::NoMatch, None, None);
     };
-    if relative.is_empty() || vane_core::path::validate_relative_path(relative).is_err() {
+    let invalid = if relative.is_empty() {
+        !allow_root
+    } else {
+        vane_core::path::validate_relative_path(relative).is_err()
+    };
+    if invalid {
         return (Status::NeedsReview, None, Some("task_scope_invalid"));
     }
     (
@@ -142,8 +148,9 @@ pub(super) async fn capture(
         Vec::new()
     };
     for directory in completion.directories() {
+        let single = completion.single_level(directory);
         let (mut status, mut task, mut issue) = if enabled {
-            matching_task(&roots, &directory.absolute_path)
+            matching_task(&roots, &directory.absolute_path, single)
         } else {
             (
                 Status::Skipped,
@@ -157,7 +164,7 @@ pub(super) async fn capture(
         };
         if task
             .as_ref()
-            .is_some_and(|t| t.root_id == directory.directory_id)
+            .is_some_and(|t| (t.root_id == directory.directory_id) != t.relative_path.is_empty())
         {
             status = Status::NeedsReview;
             task = None;
@@ -194,12 +201,17 @@ pub(super) async fn capture(
                 relative_path: task.relative_path.clone(),
                 directory_id: directory.directory_id.clone(),
             };
+            let scope = if single {
+                vane_library::Scope::Directory
+            } else {
+                vane_library::Scope::Subtree
+            };
             target
-                .validate()
+                .validate_scope(scope)
                 .map_err(|_| DbError::invariant("invalid library handoff target"))?;
-            sqlx::query("INSERT INTO library_requests(id,organizer_request_id,task_id,idempotency_key,target,source) VALUES($1,$1,$2,$3,$4,'organizer')")
+            sqlx::query("INSERT INTO library_requests(id,organizer_request_id,task_id,idempotency_key,target,source,scope_kind) VALUES($1,$1,$2,$3,$4,'organizer',$5)")
                 .bind(request_id).bind(root.id).bind(format!("organizer:{id}:{}",directory.step_index))
-                .bind(serde_json::to_value(target)?).execute(&mut *conn).await?;
+                .bind(serde_json::to_value(target)?).bind(if single {"directory"} else {"subtree"}).execute(&mut *conn).await?;
         }
     }
     Ok(())
@@ -479,23 +491,28 @@ mod tests {
     #[test]
     fn root_selection_uses_component_boundaries_and_unique_longest_root() {
         let roots = vec![root("/"), root("/Archive"), root("/Archive/Movies")];
-        let (status, task, _) = matching_task(&roots, "/Archive/Movies/ABP-123");
+        let (status, task, _) = matching_task(&roots, "/Archive/Movies/ABP-123", false);
         assert_eq!(status, Status::Pending);
         assert_eq!(task.unwrap().task_id, roots[2].id.to_string());
         assert_eq!(
-            matching_task(&[root("/Archive")], "/Archive2/ABP-123").0,
+            matching_task(&[root("/Archive")], "/Archive2/ABP-123", false).0,
             Status::NoMatch
         );
         assert_eq!(
-            matching_task(&[root("/Archive"), root("/Archive")], "/Archive/ABP-123").0,
+            matching_task(
+                &[root("/Archive"), root("/Archive")],
+                "/Archive/ABP-123",
+                false
+            )
+            .0,
             Status::NeedsReview
         );
         assert_eq!(
-            matching_task(&[root("/Archive/ABP-123")], "/Archive/ABP-123").0,
+            matching_task(&[root("/Archive/ABP-123")], "/Archive/ABP-123", false).0,
             Status::NeedsReview
         );
         assert_eq!(
-            matching_task(&[root("/Archive//bad")], "/Archive/ABP-123").0,
+            matching_task(&[root("/Archive//bad")], "/Archive/ABP-123", false).0,
             Status::NeedsReview
         );
     }

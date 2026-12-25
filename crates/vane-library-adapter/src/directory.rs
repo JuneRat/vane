@@ -134,7 +134,7 @@ pub(crate) async fn list(ctx: &RunCtx<'_>) -> Result<ListingResult> {
     {
         return stop(ctx, request, "directory observation expired").await;
     }
-    if verify(ctx, request).await.is_err() {
+    if ctx.verified_root.is_none() && verify(ctx, request).await.is_err() {
         return stop(ctx, request, "directory identity changed or unavailable").await;
     }
     let mut progress = saved.progress()?;
@@ -160,8 +160,15 @@ pub(crate) async fn list(ctx: &RunCtx<'_>) -> Result<ListingResult> {
         let driver = Arc::clone(&ctx.driver);
         let id = FileId::new(&entry.dir_id)?;
         let offset = progress.offset();
-        let page: PageResult = ctx
-            .call_driver("directory observation", move |creds| {
+        let page: PageResult = if let Some(root) = &ctx.verified_root
+            && !root.pages.is_empty()
+        {
+            root.pages
+                .get(&offset)
+                .cloned()
+                .map_or(PageResult::Failed, PageResult::Page)
+        } else {
+            ctx.call_driver("directory observation", move |creds| {
                 let driver = Arc::clone(&driver);
                 let id = id.clone();
                 async move {
@@ -171,7 +178,8 @@ pub(crate) async fn list(ctx: &RunCtx<'_>) -> Result<ListingResult> {
                 }
             })
             .await
-            .into();
+            .into()
+        };
         let page = match page {
             PageResult::Page(page) => page,
             PageResult::Paused => {

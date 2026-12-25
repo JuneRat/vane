@@ -80,6 +80,8 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 [2026122402_event_review.sql](../crates/vane-db/migrations/2026122402_event_review.sql) 将事件批次的任务唯一索引限定为 `waiting` 和 `running`。从上版升级时检查迁移历史、整理时间字段和原索引。保留待复核记录与队列中的事件，不自动确认、取消或重放异常批次。
 
+[2026122503_organizer_rename.sql](../crates/vane-db/migrations/2026122503_organizer_rename.sql) 允许整理交接创建单层 `directory/upsert` 请求。仅原地改名的实际父目录使用该范围，空相对路径要求目录 ID 与绝对路径均等于同步根。完成快照的可选 `renamed_ids` 来自已核验的改名命令，还原时重算。普通归档保持子树约束及原有哈希。
+
 [2026122502_organizer_policy.sql](../crates/vane-db/migrations/2026122502_organizer_policy.sql) 为 `organizer_rules` 增加可空的自引用 `policy_id`。旧收件箱保持独立。引用策略的收件箱在同一事务内保存校验后的有效配置，调度和执行仍读取本收件箱。手动改选时，`binding.target_dir_id` 和 `binding.manual_target_path` 一同进入计划摘要。旧快照省略新增字段，仍以原规则的目标恢复。升级前备份，回退需恢复对应版本的成套备份。
 
 [2026122501_event_sync.sql](../crates/vane-db/migrations/2026122501_event_sync.sql) 增加收件箱尝试次数、事件缺口起止、输出补偿范围和事件提示索引。允许从完整的 2026122402 升级，保留已排定的稳定性复查。旧版输出缺口范围未知，不自动补扫。升级前备份，回退须恢复对应版本的成套备份。
