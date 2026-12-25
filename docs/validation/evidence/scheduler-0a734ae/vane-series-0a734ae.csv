@@ -1,0 +1,85 @@
+﻿北京时间,类别,请求或观察,目录或文件 ID,偏移,分页上限,HTTP 状态或区间
+00:18:28.922,emby,GET /emby/Library/MediaFolders,,,,200
+00:18:28.951,emby,GET /emby/Library/VirtualFolders,,,,200
+00:18:29.827,jellyfin,GET /Library/MediaFolders,,,,200
+00:18:29.859,jellyfin,GET /Library/VirtualFolders,,,,200
+00:18:30.258,模拟网盘,/android/behavior/detail,,0,100,
+00:18:31.252,模拟网盘,/open/ufile/files,10,0,1,
+00:18:32.270,模拟网盘,/open/ufile/files,20,0,1,
+00:18:33.290,模拟网盘,/open/ufile/files,10,0,200,
+00:18:50.991,模拟新增或下载完成,/inject,,,,
+00:18:52.984,模拟网盘,/android/behavior/detail,,0,100,
+00:18:58.465,模拟网盘,/open/ufile/files,20,0,200,
+00:18:59.459,模拟网盘,/open/ufile/files,10,0,200,
+00:19:00.475,模拟网盘,/open/offline/get_task_list,,,,
+00:19:53.002,模拟网盘,/android/behavior/detail,,0,100,
+00:20:01.112,模拟网盘,/open/ufile/files,20,0,200,
+00:20:02.119,模拟网盘,/open/ufile/files,10,0,200,
+00:20:03.129,模拟网盘,/open/offline/get_task_list,,,,
+00:20:04.136,模拟网盘,/open/folder/add,,,,
+00:20:05.142,模拟网盘,/open/folder/add,,,,
+00:20:06.145,模拟网盘,/open/ufile/move,201 → 505,,,
+00:20:07.152,模拟网盘,/open/ufile/update,201,,,
+00:20:08.158,模拟网盘,/open/ufile/files,504,0,200,
+00:20:09.166,模拟网盘,/open/ufile/files,505,0,200,
+00:20:10.169,模拟网盘,/open/ufile/files,504,0,200,
+00:20:11.178,模拟网盘,/open/ufile/files,505,0,1000,
+00:20:16.313,jellyfin,POST /Items/{id}/Refresh,,,,204
+00:20:18.291,emby,POST /emby/Items/3/Refresh,,,,204
+00:20:24.701,模拟新增或下载完成,/inject,,,,
+00:20:47.412,jellyfin,GET /Items,,,,200
+00:20:47.504,模拟网盘,/open/ufile/downurl,201,,,
+00:20:47.507,CDN,GET Lavf,201,,,bytes=0-
+00:20:47.513,CDN,GET Lavf,201,,,bytes=5690165-
+00:20:47.571,CDN,GET Lavf,201,,,bytes=250730-
+00:20:47.766,jellyfin,POST /Items/{id}/PlaybackInfo,,,,200
+00:20:53.026,模拟网盘,/android/behavior/detail,,0,100,
+00:20:58.373,模拟网盘,/open/ufile/files,20,0,200,
+00:20:59.379,模拟网盘,/open/ufile/files,10,0,200,
+00:21:00.383,模拟网盘,/open/ufile/files,504,0,200,
+00:21:01.393,模拟网盘,/open/ufile/files,505,0,200,
+00:21:02.396,模拟网盘,/open/offline/get_task_list,,,,
+00:21:48.374,emby,GET /emby/Items,,,,200
+00:21:48.547,模拟网盘,/open/ufile/downurl,201,,,
+00:21:48.554,CDN,GET Lavf,201,,,bytes=0-
+00:21:48.581,CDN,GET Lavf,201,,,bytes=5690165-
+00:21:48.686,CDN,GET Lavf,201,,,bytes=250730-
+00:21:49.013,emby,POST /emby/Items/7/PlaybackInfo,,,,200
+00:21:53.068,模拟网盘,/android/behavior/detail,,0,100,
+00:22:02.975,模拟网盘,/open/ufile/files,20,0,200,
+00:22:03.981,模拟网盘,/open/ufile/files,10,0,200,
+00:22:04.986,模拟网盘,/open/ufile/files,504,0,200,
+00:22:05.990,模拟网盘,/open/ufile/files,505,0,200,
+00:22:07.000,模拟网盘,/open/offline/get_task_list,,,,
+00:22:08.078,模拟网盘,/open/ufile/move,203 → 505,,,
+00:22:09.081,模拟网盘,/open/ufile/update,203,,,
+00:22:10.087,模拟网盘,/open/ufile/move,202 → 505,,,
+00:22:11.094,模拟网盘,/open/ufile/update,202,,,
+00:22:12.098,模拟网盘,/open/ufile/files,505,0,200,
+00:22:13.103,模拟网盘,/open/ufile/files,504,0,200,
+00:22:14.112,模拟网盘,/open/ufile/files,505,0,1000,
+00:22:14.140,模拟网盘,/open/ufile/downurl,203,,,
+00:22:14.142,CDN,GET 字幕,203,,,
+00:22:19.481,jellyfin,POST /Items/{id}/Refresh,,,,204
+00:22:21.414,emby,POST /emby/Items/3/Refresh,,,,204
+00:22:23.219,emby,GET /emby/Items,,,,200
+00:22:23.232,emby,GET /emby/Sessions,,,,200
+00:22:23.238,emby,GET /emby/Users/{id},,,,200
+00:22:23.245,模拟网盘,/open/ufile/downurl,202,,,
+00:22:23.250,CDN,GET FlowPlayer,202,,,bytes=0-4095
+00:22:23.269,CDN,GET FlowPlayer,202,,,bytes=2000000-2004095
+00:22:23.650,emby,GET /emby/Items,,,,200
+00:22:23.751,模拟网盘,/open/ufile/downurl,201,,,
+00:22:23.759,CDN,GET FlowPlayer,201,,,bytes=0-4095
+00:22:23.770,CDN,GET FlowPlayer,201,,,bytes=2000000-2004095
+00:22:27.688,jellyfin,GET /Items/{id},,,,200
+00:22:27.727,jellyfin,GET /Users/Me,,,,200
+00:22:27.739,CDN,GET FlowPlayer,202,,,bytes=0-4095
+00:22:27.764,CDN,GET FlowPlayer,202,,,bytes=2000000-2004095
+00:22:29.159,jellyfin,GET /Items/{id},,,,200
+00:22:29.197,jellyfin,GET /Users/Me,,,,200
+00:22:29.212,CDN,GET FlowPlayer,201,,,bytes=0-4095
+00:22:29.235,CDN,GET FlowPlayer,201,,,bytes=2000000-2004095
+00:22:50.513,jellyfin,GET /Items,,,,200
+00:22:52.485,emby,GET /emby/Items,,,,200
+00:22:53.088,模拟网盘,/android/behavior/detail,,0,100,

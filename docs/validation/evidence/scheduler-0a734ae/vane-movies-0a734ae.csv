@@ -1,0 +1,147 @@
+﻿北京时间,类别,请求或观察,目录或文件 ID,偏移,分页上限,HTTP 状态或区间
+00:18:28.290,emby,GET /emby/Library/MediaFolders,,,,200
+00:18:28.307,emby,GET /emby/Library/VirtualFolders,,,,200
+00:18:29.185,jellyfin,GET /Library/MediaFolders,,,,200
+00:18:29.235,jellyfin,GET /Library/VirtualFolders,,,,200
+00:18:29.693,模拟网盘,/android/behavior/detail,,0,100,
+00:18:30.694,模拟网盘,/open/ufile/files,10,0,1,
+00:18:31.699,模拟网盘,/open/ufile/files,20,0,1,
+00:18:32.713,模拟网盘,/open/ufile/files,10,0,200,
+00:18:52.866,模拟网盘,/android/behavior/detail,,0,100,
+00:18:59.679,模拟新增或下载完成,/inject,,,,
+00:19:52.902,模拟网盘,/android/behavior/detail,,0,100,
+00:19:53.797,模拟新增或下载完成,/inject,,,,
+00:20:07.949,模拟网盘,/files/get_info,101,,,
+00:20:08.958,模拟网盘,/open/ufile/files,20,0,1,
+00:20:09.966,模拟网盘,/open/ufile/files,20,0,1000,
+00:20:15.050,emby,POST /emby/Items/3/Refresh,,,,204
+00:20:16.823,emby,GET /emby/Items,,,,200
+00:20:16.828,emby,GET /emby/Sessions,,,,200
+00:20:16.830,emby,GET /emby/Users/{id},,,,200
+00:20:16.838,模拟网盘,/open/ufile/downurl,101,,,
+00:20:16.841,CDN,GET FlowPlayer,101,,,bytes=0-4095
+00:20:16.854,CDN,GET FlowPlayer,101,,,bytes=2000000-2004095
+00:20:17.044,jellyfin,POST /Items/{id}/Refresh,,,,204
+00:20:46.078,emby,GET /emby/Items,,,,200
+00:20:48.146,jellyfin,GET /Items,,,,200
+00:20:52.923,模拟网盘,/android/behavior/detail,,0,100,
+00:20:58.815,模拟网盘,/open/ufile/files,20,0,200,
+00:20:59.821,模拟网盘,/open/ufile/files,10,0,200,
+00:21:00.829,模拟网盘,/open/offline/get_task_list,,,,
+00:21:21.459,jellyfin,GET /Items/{id},,,,200
+00:21:21.497,jellyfin,GET /Users/Me,,,,200
+00:21:21.511,CDN,GET FlowPlayer,101,,,bytes=0-4095
+00:21:21.535,CDN,GET FlowPlayer,101,,,bytes=2000000-2004095
+00:21:22.800,模拟网盘,/open/ufile/downurl,101,,,
+00:21:22.839,CDN,GET Lavf,101,,,bytes=0-
+00:21:22.944,CDN,GET Lavf,101,,,bytes=5690165-
+00:21:23.663,CDN,GET Lavf,101,,,bytes=250730-
+00:21:52.950,模拟网盘,/android/behavior/detail,,0,100,
+00:22:01.938,模拟网盘,/open/ufile/files,20,0,200,
+00:22:02.947,模拟网盘,/open/ufile/files,10,0,200,
+00:22:03.949,模拟网盘,/open/offline/get_task_list,,,,
+00:22:04.960,模拟网盘,/open/folder/add,,,,
+00:22:05.966,模拟网盘,/open/ufile/move,102 → 505,,,
+00:22:06.973,模拟网盘,/open/ufile/update,102,,,
+00:22:07.987,模拟网盘,/open/ufile/files,505,0,200,
+00:22:08.982,模拟网盘,/open/ufile/files,505,0,200,
+00:22:14.409,emby,POST /emby/Items/3/Refresh,,,,204
+00:22:16.409,jellyfin,POST /Items/{id}/Refresh,,,,204
+00:22:18.828,emby,GET /emby/Items,,,,200
+00:22:18.839,emby,GET /emby/Sessions,,,,200
+00:22:18.847,emby,GET /emby/Users/{id},,,,200
+00:22:18.864,模拟网盘,/open/ufile/downurl,102,,,
+00:22:18.874,CDN,GET FlowPlayer,102,,,bytes=0-4095
+00:22:18.901,CDN,GET FlowPlayer,102,,,bytes=2000000-2004095
+00:22:19.980,jellyfin,GET /Items/{id},,,,200
+00:22:20.018,jellyfin,GET /Users/Me,,,,200
+00:22:20.028,CDN,GET FlowPlayer,102,,,bytes=0-4095
+00:22:20.049,CDN,GET FlowPlayer,102,,,bytes=2000000-2004095
+00:22:21.096,模拟网盘,/open/ufile/files,10,0,1,
+00:22:22.099,模拟网盘,/open/offline/add_task_urls,,,,
+00:22:22.646,模拟新增或下载完成,/inject,,,,
+00:22:44.490,emby,GET /emby/Items,,,,200
+00:22:46.518,jellyfin,GET /Items,,,,200
+00:22:52.975,模拟网盘,/android/behavior/detail,,0,100,
+00:22:58.965,模拟网盘,/open/ufile/files,20,0,200,
+00:22:59.971,模拟网盘,/open/ufile/files,10,0,200,
+00:23:00.975,模拟网盘,/open/offline/get_task_list,,,,
+00:23:08.061,模拟网盘,/files/get_info,102,,,
+00:23:09.072,模拟网盘,/open/ufile/files,20,0,1,
+00:23:10.082,模拟网盘,/open/ufile/files,505,0,1,
+00:23:11.428,模拟网盘,/open/ufile/files,505,0,1000,
+00:23:53.004,模拟网盘,/android/behavior/detail,,0,100,
+00:24:02.024,模拟网盘,/open/ufile/files,20,0,200,
+00:24:03.030,模拟网盘,/open/ufile/files,10,0,200,
+00:24:04.032,模拟网盘,/open/offline/get_task_list,,,,
+00:24:05.042,模拟网盘,/open/folder/add,,,,
+00:24:06.047,模拟网盘,/open/ufile/move,104 → 509,,,
+00:24:07.053,模拟网盘,/open/ufile/update,104,,,
+00:24:08.059,模拟网盘,/open/ufile/files,509,0,200,
+00:24:09.070,模拟网盘,/open/ufile/files,509,0,200,
+00:24:14.277,emby,POST /emby/Items/3/Refresh,,,,204
+00:24:16.278,jellyfin,injected /Items/{id}/Refresh,,,,503
+00:24:16.910,模拟新增或下载完成,/finish,,,,
+00:24:17.157,emby,GET /emby/Items,,,,200
+00:24:17.160,emby,GET /emby/Sessions,,,,200
+00:24:17.164,emby,GET /emby/Users/{id},,,,200
+00:24:17.174,模拟网盘,/open/ufile/downurl,104,,,
+00:24:17.180,CDN,GET FlowPlayer,104,,,bytes=0-4095
+00:24:17.195,CDN,GET FlowPlayer,104,,,bytes=2000000-2004095
+00:24:44.314,emby,GET /emby/Items,,,,200
+00:24:53.022,模拟网盘,/android/behavior/detail,,0,100,
+00:24:58.905,模拟网盘,/open/ufile/files,20,0,200,
+00:24:59.913,模拟网盘,/open/ufile/files,10,0,200,
+00:25:00.921,模拟网盘,/open/offline/get_task_list,,,,
+00:25:46.332,emby,GET /emby/Items,,,,200
+00:25:46.410,模拟网盘,/open/ufile/downurl,101,,,
+00:25:46.413,CDN,GET Lavf,101,,,bytes=0-
+00:25:46.420,CDN,GET Lavf,101,,,bytes=5690165-
+00:25:46.465,CDN,GET Lavf,101,,,bytes=250730-
+00:25:46.635,emby,POST /emby/Items/5/PlaybackInfo,,,,200
+00:25:53.045,模拟网盘,/android/behavior/detail,,0,100,
+00:26:01.917,模拟网盘,/open/ufile/files,20,0,200,
+00:26:02.924,模拟网盘,/open/ufile/files,10,0,200,
+00:26:03.928,模拟网盘,/open/offline/get_task_list,,,,
+00:26:04.934,模拟网盘,/open/folder/add,,,,
+00:26:05.945,模拟网盘,/open/ufile/move,103 → 510,,,
+00:26:06.951,模拟网盘,/open/ufile/update,103,,,
+00:26:07.956,模拟网盘,/open/ufile/files,510,0,200,
+00:26:08.961,模拟网盘,/open/ufile/files,510,0,200,
+00:26:14.134,emby,POST /emby/Items/3/Refresh,,,,204
+00:26:15.850,emby,GET /emby/Items,,,,200
+00:26:15.852,emby,GET /emby/Sessions,,,,200
+00:26:15.854,emby,GET /emby/Users/{id},,,,200
+00:26:15.859,模拟网盘,/open/ufile/downurl,103,,,
+00:26:15.862,CDN,GET FlowPlayer,103,,,bytes=0-4095
+00:26:15.875,CDN,GET FlowPlayer,103,,,bytes=2000000-2004095
+00:26:47.186,jellyfin,GET /Items,,,,200
+00:26:47.291,模拟网盘,/open/ufile/downurl,101,,,
+00:26:47.295,CDN,GET Lavf,101,,,bytes=0-
+00:26:47.302,CDN,GET Lavf,101,,,bytes=5690165-
+00:26:47.370,CDN,GET Lavf,101,,,bytes=250730-
+00:26:47.567,jellyfin,POST /Items/{id}/PlaybackInfo,,,,200
+00:26:53.062,模拟网盘,/android/behavior/detail,,0,100,
+00:27:48.182,emby,GET /emby/Items,,,,200
+00:27:48.221,模拟网盘,/open/ufile/downurl,102,,,
+00:27:48.223,CDN,GET Lavf,102,,,bytes=0-
+00:27:48.228,CDN,GET Lavf,102,,,bytes=5690165-
+00:27:48.273,CDN,GET Lavf,102,,,bytes=250730-
+00:27:48.336,emby,POST /emby/Items/7/PlaybackInfo,,,,200
+00:27:53.085,模拟网盘,/android/behavior/detail,,0,100,
+00:28:49.208,jellyfin,GET /Items,,,,200
+00:28:49.284,模拟网盘,/open/ufile/downurl,102,,,
+00:28:49.287,CDN,GET Lavf,102,,,bytes=0-
+00:28:49.295,CDN,GET Lavf,102,,,bytes=5690165-
+00:28:49.348,CDN,GET Lavf,102,,,bytes=250730-
+00:28:49.423,jellyfin,POST /Items/{id}/PlaybackInfo,,,,200
+00:28:53.103,模拟网盘,/android/behavior/detail,,0,100,
+00:29:18.189,jellyfin,POST /Items/{id}/Refresh,,,,204
+00:29:19.307,jellyfin,GET /Items/{id},,,,200
+00:29:19.319,jellyfin,GET /Users/Me,,,,200
+00:29:19.323,CDN,GET FlowPlayer,104,,,bytes=0-4095
+00:29:19.335,CDN,GET FlowPlayer,104,,,bytes=2000000-2004095
+00:29:19.738,jellyfin,GET /Items/{id},,,,200
+00:29:19.749,jellyfin,GET /Users/Me,,,,200
+00:29:19.753,CDN,GET FlowPlayer,103,,,bytes=0-4095
+00:29:19.758,CDN,GET FlowPlayer,103,,,bytes=2000000-2004095
