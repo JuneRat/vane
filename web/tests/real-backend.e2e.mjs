@@ -171,7 +171,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
       200,
     );
     assert.ok(login.data.csrf_token, "real session provides CSRF metadata");
-    await page.getByText("创建第一个同步目录").waitFor();
+    await page.getByText("常用操作").waitFor();
     const catalog = (await browserApi(page, "/api/v1/drivers")).data;
     const connected = (await browserApi(page, "/api/v1/accounts")).data.find(a => a.id === fixture.account_id);
     const driver = catalog.find(d => d.driver_kind === connected.driver_kind);

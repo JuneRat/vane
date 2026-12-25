@@ -310,7 +310,7 @@ async function consolePage(
       summary: { failures: 0, affected_nodes: 0, affected_servers: 0, affected_tasks: 0, by_stage: {}, by_status: {}, latest_at: null },
     },
     "/api/v1/logs": { items: [], next_before: null, scope: "recent_memory", sources: [] },
-    "/api/v1/media-files/recent": [],
+    "/api/v1/overview/recent": {videos:[], downloads:[], organizing:[]},
     "/api/v1/media-files": { items: [], next: null },
     "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: null }],
     "/api/v1/sync-tasks/a/media-refresh": { items: [], next: null },
@@ -468,7 +468,7 @@ async function consolePage(
   if (autoLogin) {
     await page.getByLabel("管理员令牌", { exact: true }).fill("test");
     await page.getByRole("button", { name: "进入控制台" }).click();
-    await page.getByText(/^(近期同步运行|创建第一个同步目录|连接你的网盘|暂无可用的网盘账号|备份恢复暂停保护)$/).first().waitFor();
+    await page.getByText(/^(最近影片|常用操作|连接你的网盘|管理网盘账号|备份恢复暂停保护|日常维护暂停中)$/).first().waitFor();
   }
   return page;
 }
@@ -481,10 +481,10 @@ test("login exchanges session, restores on reload, logs out and never persists t
 
   await page.getByLabel("管理员令牌", { exact: true }).fill("test");
   await page.getByRole("button", { name: "进入控制台" }).click();
-  await page.getByRole("heading", { name: "近期同步运行", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "最近影片", exact: true }).waitFor();
 
   await page.reload();
-  await page.getByRole("heading", { name: "近期同步运行", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "最近影片", exact: true }).waitFor();
   const keys = await page.evaluate(() => ({
     local: Object.keys(localStorage),
     session: Object.keys(sessionStorage),
@@ -529,7 +529,7 @@ test("Daily navigation, account tabs, current routes and Cmd+K palette work clea
 
   // Command palette jump from overview
   await go(page, "overview");
-  await page.getByRole("heading", { name: "近期同步运行" }).waitFor();
+  await page.getByRole("heading", { name: "最近影片" }).waitFor();
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog", { name: "快捷命令面板" });
   await palette.waitFor();
@@ -2167,6 +2167,7 @@ test("overview opens the original request for a managed run", async (t) => {
   const page = await consolePage(t, { runs: [run], extra: {
     "/api/v1/sync-tasks/a/library-requests/owned": { request, run },
   } });
+  await page.getByText("近期同步运行",{exact:true}).click();
   await page.getByRole("button", { name: "电影", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("同步运行详情").waitFor();
@@ -2225,7 +2226,7 @@ test("empty setup offers a single next step and an account path from task creati
   }});
   const add = page.getByRole("link",{name:"添加网盘账号",exact:true});
   await add.waitFor();
-  assert.equal(await page.getByText("近期同步运行").count(),0);
+  assert.equal(await page.getByText("最近影片").count(),0);
   await page.screenshot({path: new URL("../../target/web-console-review/setup-mobile.png", import.meta.url).pathname});
   await add.click();
   const dialog = page.getByRole("dialog", { name: "添加网盘账号" });
@@ -2241,6 +2242,7 @@ test("existing tasks show the dashboard even when a failed run produced no video
   const page = await consolePage(t,{runs:[{id:"fail",task_id:"a",run_seq:1,mode:"FULL",status:"ABORTED_ERROR",
     started_at:"2026-12-10T00:00:00Z",finished_at:"2026-12-10T00:00:10Z",failed_dirs:1,stats:{created:0}}]});
   await page.getByText("暂无已登记的视频。").waitFor();
+  assert.equal(await page.getByRole("link",{name:"查看同步目录"}).getAttribute("href"),"#/tasks");
   await page.getByRole("link",{name:"查看异常中止"}).waitFor();
   assert.equal(await page.getByText(/试播「|已有同步记录|首次入库 ·/).count(),0);
 });
@@ -2259,6 +2261,7 @@ test("run details link to task conflicts, approvals and global service warnings"
       node_id: "core", summary: "同步任务中止", message: "sync run finished", fields: { stage: "scan" }, omitted_fields: 0 }],
       sources: [], next_before: null, scope: "recent_memory" } },
   });
+  await page.getByText("近期同步运行",{exact:true}).click();
   await page.getByRole("button", { name: "电影", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("listitem").getByText("移动冲突", { exact: true }).waitFor();
@@ -2357,7 +2360,7 @@ test("account alerts and detail tabs use the storage workspace and preserve hist
   await page.goBack();
   await page.waitForURL("**/#/storage/sources/acct?tab=auth");
   await page.goBack();
-  await page.getByRole("heading",{name:"近期同步运行"}).waitFor();
+  await page.getByRole("heading",{name:"最近影片"}).waitFor();
   assert.equal(await page.getByLabel("初始化向导").count(),0);
 });
 
@@ -2416,6 +2419,47 @@ test("catch-all rule warns when it blocks later rules", async (t) => {
   assert.match(await summary.innerText(), /客户端/);
 });
 
+test("home uses cached downloads and organizing without scanning or joining by name", async t => {
+  const at = "2026-12-03T00:00:00Z";
+  const unexpected=[];
+  const page = await consolePage(t,{ viewport:{width:360,height:780},extra:{
+    "/api/v1/sync-tasks":[], "/api/v1/media-servers":[],
+    "/api/v1/overview/recent":{videos:[], downloads:[
+      {account_id:"acct",name:"同名",status:"DOWNLOADING",percent_done:23,observed_at:at},
+      {account_id:"acct",name:"同名",status:"COMPLETED",percent_done:100,observed_at:at},
+    ], organizing:[
+      {id:"ex1",rule:"收件箱",status:"RUNNING",updated_at:at},
+      {id:"ex2",rule:"手动整理",status:"COMPLETED",updated_at:at},
+    ]},
+  },handle(req) {
+    if (/offline-tasks|offline-quota|media-refresh|playback-failures|organizer\/rules/.test(req.url())) unexpected.push(req.url());
+  }});
+  await page.getByRole("heading",{name:"正在进行"}).waitFor();
+  assert.equal(await page.getByText("同名",{exact:true}).count(),2);
+  assert.equal(await page.getByRole("progressbar").getAttribute("value"),"23");
+  assert.equal(await page.getByRole("link",{name:/同名.*23%/}).getAttribute("href"),"#/storage/downloads?account_id=acct");
+  assert.equal(await page.getByRole("link",{name:/整理 · 收件箱/}).getAttribute("href"),"#/storage/organizer?execution_id=ex1");
+  assert.equal(await page.getByRole("link",{name:/整理 · 手动整理/}).getAttribute("href"),"#/storage/organizer?execution_id=ex2");
+  assert.equal(await page.getByText(/需要处理|已入库|创建第一个同步目录/).count(),0);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),360);
+  assert.deepEqual(unexpected,[]);
+});
+
+test("home combines an expired account across directories and only links to first sync", async t => {
+  const base={entity_type:"account",entity_id:"acct",entity_name:"主账号",count:"1"};
+  const page=await consolePage(t,{extra:{
+    "/api/v1/overview":{alerts:[{...base,kind:"reauth_required"},{...base,kind:"token_expiring"}]},
+    "/api/v1/sync-tasks":[task("a","影片"),task("b","剧集",{has_records:false}),task("c","新目录",{account_id:"other",has_records:false})]
+  }});
+  const auth=page.getByRole("link",{name:/主账号.*影片、剧集.*重新授权/});
+  assert.equal(await auth.getAttribute("href"),"#/storage/sources/acct?tab=auth");
+  assert.equal(await page.getByText("授权即将到期").count(),0);
+  assert.equal(await page.getByText("正在进行").count(),0);
+  await page.getByText("开始首次同步").waitFor();
+  assert.equal(await page.getByRole("link",{name:"新目录"}).getAttribute("href"),"#/tasks/c/sync");
+  assert.equal(await page.locator('a[href="#/tasks/b/sync"]').count(),0);
+});
+
 test("home offers task creation after authorization", async (t) => {
   let connected = false;
   const page = await consolePage(t, { extra: { "/api/v1/media-servers": [], "/api/v1/sync-tasks": [] }, handle(req) {
@@ -2430,7 +2474,7 @@ test("home offers task creation after authorization", async (t) => {
   await page.getByRole("link", { name: "添加网盘账号" }).click();
   assert.ok(await page.getByLabel("账号名称").inputValue());
   await page.getByRole("link", { name: "新建同步目录" }).waitFor();
-  await page.getByText("创建第一个同步目录").waitFor();
+  await page.getByText("常用操作").waitFor();
   assert.equal(await page.getByRole("link",{name:"新建同步目录"}).getAttribute("href"),"#/tasks/new?account_id=acct");
 });
 
@@ -2822,7 +2866,7 @@ test("recent video traces the exact scan, refresh rejection and out-of-list diag
   const page = await consolePage(t, {
     viewport: {width: 390, height: 844},
     extra: {
-      "/api/v1/media-files/recent": [{id:"f1",task_id:"a",library:"电影",path:"A/f1.strm",created_at:"2026-12-03T00:00:00Z"}],
+      "/api/v1/overview/recent": {videos:[{id:"f1",task_id:"a",library:"电影",path:"A/f1.strm",created_at:"2026-12-03T00:00:00Z"}], downloads:[], organizing:[]},
       "/api/v1/media-files/f1": {
         file:managedFile("f1"), task:{id:"a",name:"电影",local_root:"/media",remote_root_path:"/Movies"},
         local:{state:"MATCHES",checked_at:"2026-12-03T00:00:00Z"},
@@ -2842,7 +2886,7 @@ test("recent video traces the exact scan, refresh rejection and out-of-list diag
     },
   });
   await go(page,"overview");
-  await page.getByText("A/f1.strm",{exact:true}).click();
+  await page.getByText("f1",{exact:true}).click();
   await page.getByText("刷新被拒绝",{exact:true}).waitFor();
   assert.equal(await page.getByText("查看触发本次扫描的归档记录").getAttribute("href"),"#/storage/organizer?execution_id=e1");
   assert.equal(await page.getByText(/查看运行详情/).first().getAttribute("href"),"#/activity/runs?run_id=r1");
@@ -3516,7 +3560,7 @@ test("overview distinguishes initial failure from stale data and retries safely"
   assert.equal(await page.getByText("正在加载首页…").count(),0);
   response = undefined;
   await page.getByText("重新读取概况").click();
-  const stats = page.getByLabel("入库统计");
+  const stats = page.getByRole("heading",{name:"最近影片"});
   await stats.waitFor();
   response = {status:409,json:{error:{message:"duplicate key violates unique constraint hidden_table"}}};
   await page.getByLabel("刷新数据").click();
@@ -3673,7 +3717,7 @@ test("foreground idle pauses the overview, wakes once and respects manual pause"
   await page.mouse.move(40,40);
   await page.getByText("自动 30s", {exact:true}).waitFor();
   await page.waitForLoadState("networkidle");
-  assert.deepEqual(reads.sort(), ["media-files/recent","overview","playback-failures","sync-tasks"].map(path => "/api/v1/"+path));
+  assert.deepEqual(reads.sort(), ["overview","overview/recent","playback-failures","sync-tasks"].map(path => "/api/v1/"+path));
   for (let i=0;i<4;i++) await page.getByTitle(/点击切换自动刷新间隔/).click();
   await page.getByText("已暂停", {exact:true}).waitFor();
   reads.length = 0;
@@ -3682,6 +3726,25 @@ test("foreground idle pauses the overview, wakes once and respects manual pause"
   await page.clock.runFor(60000);
   await page.waitForLoadState("networkidle");
   assert.deepEqual(reads, []);
+});
+
+test("idle home refreshes only the unfinished organizer summary until completion", async t => {
+  const item={id:"live",rule:"测试收件箱",status:"RUNNING",updated_at:"2026-12-06T04:00:00Z"};
+  const reads=[];
+  const page=await consolePage(t,{clock:true,extra:{
+    "/api/v1/overview/recent":{videos:[],downloads:[],organizing:[item]},
+  },handle(req){ if(req.method()==="GET") reads.push(new URL(req.url()).pathname); }});
+  await page.getByText("正在进行",{exact:true}).waitFor();
+  await page.clock.fastForward(130000);
+  await page.getByText("空闲暂停",{exact:true}).waitFor();
+  await page.waitForLoadState("networkidle");
+  reads.length=0;
+  item.status="COMPLETED";
+  await page.clock.runFor(10000);
+  await page.getByText("最近整理",{exact:true}).waitFor();
+  await page.clock.runFor(60000);
+  assert.deepEqual(reads,["/api/v1/overview/recent"]);
+  assert.equal(await page.getByText("正在进行").count(),0);
 });
 
 test("foreground idle keeps active sync fresh and pauses when it finishes", async t => {
@@ -3742,7 +3805,7 @@ for (const scenario of ["empty","idle","running"]) {
     await page.clock.pauseAt(new Date("2026-12-06T04:00:05Z"));
     await page.getByLabel("管理员令牌",{exact:true}).fill("test");
     await page.getByRole("button",{name:"进入控制台"}).click();
-    await page.getByText(scenario==="empty"?"连接你的网盘":"近期同步运行",{exact:true}).waitFor();
+    await page.getByText(scenario==="empty"?"连接你的网盘":"最近影片",{exact:true}).waitFor();
     await page.waitForLoadState("networkidle");
     const counts = {};
     const pending = new Set();
@@ -4627,7 +4690,7 @@ test("download polling pauses hidden, coalesces completions and slows down when 
   assert.equal(reads,4);
   assert.equal(quotas.length,3);
   await go(page,"overview");
-  await page.getByRole("heading", { name:"近期同步运行", exact:true }).waitFor();
+  await page.getByRole("heading", { name:"最近影片", exact:true }).waitFor();
   await page.clock.fastForward(610000);
   assert.equal(quotas.length,3);
   assert.equal(reads,4);
@@ -4683,7 +4746,7 @@ test("download polling refreshes idle quota at ten minutes and merges accepted s
   await page.getByText("7 次").waitFor();
   assert.deepEqual(requests,["GET","GET","POST"]);
   await go(page,"overview");
-  await page.getByRole("heading",{name:"近期同步运行",exact:true}).waitFor();
+  await page.getByRole("heading",{name:"最近影片",exact:true}).waitFor();
   await page.clock.fastForward(700000);
   assert.equal(requests.length,3);
 });

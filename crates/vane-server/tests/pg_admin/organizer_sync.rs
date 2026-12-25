@@ -1575,6 +1575,12 @@ async fn organizer_in_place_only_renames_selected_files() {
         assert_eq!(done.journal.snapshot().status,Status::Completed);
         assert_eq!(p.calls.load(SeqCst),1);
         assert!(matches!(done.journal.commands(),[ExecutionCommand::RenameFile{..}]));
+        let (code,home) = admin_call(fx.app.clone(),"GET","/api/v1/overview/recent",Some(TOKEN),None).await;
+        assert_eq!(code,200);
+        assert_eq!(home["organizing"][0]["id"],id.to_string());
+        assert_eq!(home["organizing"][0]["status"],"COMPLETED");
+        assert_eq!(home["organizing"][0]["rule"],"rename");
+        assert_eq!(p.calls.load(SeqCst),1);
         assert_eq!(fx.storage.dirs.lock().unwrap()["10"][0].name,name);
         assert_eq!(fx.storage.dirs.lock().unwrap()["10"][1].name,"unselected.mp4");
         let ids=sync_request_ids(&pool,id).await;

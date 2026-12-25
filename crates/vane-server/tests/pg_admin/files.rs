@@ -92,6 +92,16 @@ async fn managed_catalog_filters_literal_paths_paginates_and_reports_local_facts
         );
         let (status, recent) = admin_call(app.clone(), "GET", recent_uri, Some(TOKEN), None).await;
         assert_eq!(status, 200);
+        let home = "/api/v1/overview/recent";
+        assert_eq!(
+            admin_call(app.clone(), "GET", home, None, None).await.0,
+            401
+        );
+        let (status, snapshot) = admin_call(app.clone(), "GET", home, Some(TOKEN), None).await;
+        assert_eq!(status, 200);
+        assert_eq!(snapshot["videos"], recent);
+        assert_eq!(snapshot["downloads"], serde_json::json!([]));
+        assert!(snapshot["organizing"].is_array());
         let videos = recent.as_array().unwrap();
         assert_eq!(videos.len(), 3);
         assert!(

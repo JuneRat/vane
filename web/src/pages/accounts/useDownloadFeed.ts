@@ -14,7 +14,7 @@ const empty = (): Feed => ({
   quota: { loading: false, error: "" },
   downloading: false,
 });
-export const downloading = (t: OfflineTask) => t.status === "DOWNLOADING" || t.status === "PENDING";
+export const downloading = (t: Pick<OfflineTask, "status">) => t.status === "DOWNLOADING" || t.status === "PENDING";
 
 const minute = 60_000;
 

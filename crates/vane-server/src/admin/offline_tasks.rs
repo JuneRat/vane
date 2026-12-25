@@ -12,12 +12,49 @@ pub(crate) struct Tasks {
     slots: tokio::sync::Semaphore,
 }
 
+const CACHE_LIFETIME: Duration = Duration::from_secs(600);
+
+impl Tasks {
+    pub(super) async fn recent(&self, pool: &sqlx::PgPool) -> ApiResult<Vec<serde_json::Value>> {
+        // Iteration does not extend cache lifetime. Never queue behind a remote list call.
+        let mut entries = self.entries.iter().peekable();
+        if entries.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        let versions = vane_db::repos::console::active_download_versions(pool).await?;
+        let mut rows = Vec::new();
+        for (key, cell) in entries {
+            let (account, version) = *key;
+            if versions.get(&account.as_uuid()) != Some(&version) {
+                continue;
+            }
+            let Ok(cache) = cell.try_lock() else { continue };
+            let Some(page) = cache.pages.get(&1) else {
+                continue;
+            };
+            if page.attempted.elapsed() >= CACHE_LIFETIME || page.snapshot.error.is_some() {
+                continue;
+            }
+            for task in page.snapshot.tasks.iter().take(6) {
+                rows.push(serde_json::json!({
+                    "account_id":account.as_uuid(), "name":task.name, "status":task.status,
+                    "percent_done":task.percent_done,"added_at":task.added_at,
+                    "observed_at":page.snapshot.updated_at
+                }));
+            }
+        }
+        rows.sort_by(|a, b| b["added_at"].as_str().cmp(&a["added_at"].as_str()));
+        rows.truncate(6);
+        Ok(rows)
+    }
+}
+
 impl Default for Tasks {
     fn default() -> Self {
         Self {
             entries: moka::future::Cache::builder()
                 .max_capacity(256)
-                .time_to_idle(Duration::from_secs(600))
+                .time_to_idle(CACHE_LIFETIME)
                 .build(),
             slots: tokio::sync::Semaphore::new(4),
         }

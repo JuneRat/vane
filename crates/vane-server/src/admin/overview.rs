@@ -10,3 +10,19 @@ pub(super) async fn overview(
             .map_err(|_| ApiError::internal("recovery status unavailable"))?;
     Ok(Json(view))
 }
+
+/// Only the home page needs these details. Never refresh a provider on a read.
+pub(super) async fn home_recent(State(state): State<Arc<AdminState>>) -> ApiResult<Response> {
+    use vane_db::repos::console;
+    let app = &state.app;
+    let videos = console::recent_videos(&app.pool).await?;
+    let organizing = console::recent_organizing(&app.pool).await?;
+    let downloads = app.offline_tasks.recent(&app.pool).await?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "videos": videos, "organizing": organizing, "downloads": downloads
+        })),
+    )
+        .into_response())
+}

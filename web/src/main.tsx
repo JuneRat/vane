@@ -295,11 +295,12 @@ function Console({
       updateSession,
       signal: controller.signal,
       seconds,
+      idle,
       idlePaused,
       overview: query.data,
       refresh: query.reload,
     }),
-    [call, session, updateSession, controller, seconds, idlePaused, query.data, query.reload],
+    [call, session, updateSession, controller, seconds, idle, idlePaused, query.data, query.reload],
   );
 
   const downloadBlocked = query.data?.recovery?.held;

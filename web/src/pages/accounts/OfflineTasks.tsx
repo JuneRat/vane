@@ -17,7 +17,8 @@ import { useConsole } from "../../lib/console";
 import { bytes, date } from "../../lib/format";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { DirectoryBrowser } from "../../components/domain/DirectoryBrowser";
-import { Badge, type Tone } from "../../components/ui/Badge";
+import { downloadStatuses as statuses } from "../../lib/labels";
+import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Modal } from "../../components/ui/Modal";
@@ -27,13 +28,6 @@ import { Field, Input, Textarea } from "../../components/ui/FormControls";
 import { Progress } from "../../components/ui/Progress";
 import { DownloadCloud, FolderOpen, Plus, RefreshCw, Trash2 } from "lucide-react";
 
-const statuses: Record<OfflineTask["status"], [string, Tone]> = {
-  PENDING: ["等待分配", "neutral"],
-  DOWNLOADING: ["下载中", "info"],
-  COMPLETED: ["已完成", "good"],
-  FAILED: ["失败", "danger"],
-  UNKNOWN: ["状态未知", "warn"],
-};
 const lines = (text: string) =>
   text
     .split(/\r?\n/)

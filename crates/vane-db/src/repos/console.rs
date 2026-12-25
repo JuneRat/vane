@@ -129,6 +129,25 @@ pub async fn recent_videos(pool: &PgPool) -> Result<Vec<serde_json::Value>> {
     .await?)
 }
 
+/// Executions use UUIDv7. Read only summary fields, never plans or journals.
+pub async fn recent_organizing(pool: &PgPool) -> Result<Vec<serde_json::Value>> {
+    Ok(sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',e.id,'rule',r.name,'status',e.status,'updated_at',e.updated_at)
+         FROM organizer_executions e JOIN organizer_rules r ON r.id=e.rule_id
+         WHERE e.environment <> 'OFFLINE' ORDER BY e.id DESC LIMIT 6",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Validate process-local download snapshots without reading any credentials.
+pub async fn active_download_versions(pool: &PgPool) -> Result<HashMap<Uuid, i64>> {
+    let rows = sqlx::query_as("SELECT id,token_version FROM accounts WHERE status='ACTIVE'")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Only report the exact run that last observed this version of the file.
 /// A later manual scan or history retention can remove the organizer link.
 pub async fn file_observation(

@@ -1,3 +1,14 @@
+import type { OfflineTask } from "../api";
+import type { Tone } from "../components/ui/Badge";
+
+export const downloadStatuses: Record<OfflineTask["status"], [string, Tone]> = {
+  PENDING: ["等待分配", "neutral"],
+  DOWNLOADING: ["下载中", "info"],
+  COMPLETED: ["已完成", "good"],
+  FAILED: ["失败", "danger"],
+  UNKNOWN: ["状态未知", "warn"],
+};
+
 export const errors: Record<string, string> = {
   webhook_unauthorized: "任务专用调用凭据无效或已撤销",
   unauthorized: "管理员令牌已失效或已轮换，请重新输入",

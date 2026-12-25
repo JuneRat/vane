@@ -42,6 +42,11 @@ async fn offline_tasks_validate_authorization_inputs_and_cache_each_account_vers
         let (left,right)=tokio::join!(admin_call(app.clone(),"GET",&uri,Some(TOKEN),None),admin_call(app.clone(),"GET",&uri,Some(TOKEN),None));
         assert_eq!(left,right); assert_eq!(left.0,200);
         assert_eq!(left.1["next_page"],"2"); assert_eq!(left.1["count"],"31");
+        let home = "/api/v1/overview/recent";
+        let (code, snapshot) = admin_call(app.clone(),"GET",home,Some(TOKEN),None).await;
+        assert_eq!(code, 200);
+        assert_eq!(snapshot["downloads"],json!([{"name":"云下载测试","account_id":id.as_uuid(),
+            "status":"DOWNLOADING","percent_done":14.16,"added_at":null,"observed_at":left.1["updated_at"]}]));
         assert_eq!(left.1["tasks"][0]["info_hash"],HASH);
         assert_eq!(left.1["tasks"][0]["status"],"DOWNLOADING"); assert_eq!(left.1["tasks"][0]["percent_done"],14.16);
         assert_eq!(left.1["tasks"][0]["size_bytes"],"9007199254740993");
@@ -68,6 +73,9 @@ async fn offline_tasks_validate_authorization_inputs_and_cache_each_account_vers
         wire.verify().await; wire.reset().await;
         sqlx::query("UPDATE accounts SET token_version=token_version+1 WHERE id=$1").bind(id.as_uuid()).execute(&pool).await.unwrap();
         Mock::given(path("/open/offline/get_task_list")).respond_with(ResponseTemplate::new(400).set_body_string("SECRET")).expect(1).mount(&wire).await;
+        let (code, snapshot) = admin_call(app.clone(),"GET",home,Some(TOKEN),None).await;
+        assert_eq!(code, 200);
+        assert_eq!(snapshot["downloads"],json!([]));
         let unavailable=admin_call(app.clone(),"GET",&uri,Some(TOKEN),None).await;
         assert!(unavailable.1["error"].is_string()); assert!(unavailable.1["tasks"].as_array().unwrap().is_empty());
         assert!(unavailable.1["updated_at"].is_null()); assert!(!unavailable.1.to_string().contains("SECRET"));

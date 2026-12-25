@@ -51,7 +51,7 @@ export function CommandPalette({
       navigate(path, params);
     };
     const base: CommandItem[] = [
-      { id: "nav-overview", group: "页面导航", label: "首页", hint: "待办与近期同步", keywords: "overview home dashboard", icon: LayoutDashboard, run: go("overview") },
+      { id: "nav-overview", group: "页面导航", label: "首页", hint: "最近影片、待办与进度", keywords: "overview home dashboard", icon: LayoutDashboard, run: go("overview") },
       { id: "nav-tasks", group: "页面导航", label: "同步目录", hint: "入库、事件与 MediaInfo 预热", keywords: "媒体库 同步任务 tasks sync prewarm strm", icon: FolderSync, run: go("tasks") },
       { id: "nav-tasks-new", group: "快捷操作", label: "新建同步目录", hint: "选择网盘目录和本地输出位置", keywords: "new task create", icon: FolderSync, run: go("tasks/new") },
       { id: "nav-accounts", group: "页面导航", label: "网盘账号", hint: "添加账号、更新授权与调整限流", keywords: "storage accounts 115 driver 存储源", icon: Cloud, run: go("storage/sources") },

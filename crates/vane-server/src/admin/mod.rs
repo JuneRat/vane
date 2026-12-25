@@ -373,6 +373,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             get(playback_diagnostics).put(set_playback_diagnostics),
         )
         .route("/api/v1/overview", get(overview))
+        .route("/api/v1/overview/recent", get(home_recent))
         .route(
             "/api/v1/previews/sync-filter",
             post(previews::sync_filter).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
