@@ -61,6 +61,9 @@ export type OrganizerConfig = {
   folder_fallback_to_directory: boolean;
   cleanup_mode: CleanupMode;
   preserve_sidecars?: boolean;
+  keep_subtitles?: boolean;
+  follow_images?: boolean;
+  follow_nfo?: boolean;
 };
 const replace = (name: string, pattern: string, replacement: string): RenameStep => ({ name, enabled: true, operation: { kind: "REPLACE", pattern, replacement, replace_all: true, require_match: false } });
 const extract = (name: string, pattern: string, replacement: string): RenameStep => ({ name, enabled: true, operation: { kind: "EXTRACT", pattern, replacement } });
@@ -127,7 +130,7 @@ export type OrganizerItem = {
   source: { source_id: string; source_name: string; is_dir: boolean };
   status: string;
   folder_name: string | null;
-  files: { source: OrganizerEntry; directories?: string[]; target_name: string; subtitle: boolean }[];
+  files: { source: OrganizerEntry; directories?: string[]; target_name: string; subtitle: boolean; metadata?: boolean }[];
   cleanup: OrganizerEntry[];
   remove_source_dir: boolean;
 };

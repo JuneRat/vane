@@ -606,6 +606,8 @@ pub struct PlannedFile {
     pub(super) directories: Vec<String>,
     pub(super) target_name: String,
     pub(super) subtitle: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) metadata: bool,
 }
 
 impl PlannedFile {
@@ -617,6 +619,9 @@ impl PlannedFile {
     }
     pub fn target_name(&self) -> &str {
         &self.target_name
+    }
+    pub(super) fn companion(&self) -> bool {
+        self.subtitle || self.metadata
     }
     pub fn is_subtitle(&self) -> bool {
         self.subtitle

@@ -88,7 +88,7 @@ export function OrganizerInbox({ plan, rule, busy, onEdit, onScan, onIsolation, 
         <div className="w-full space-y-1 text-xs text-secondary wrap-anywhere">
           <p>来源 ID · <code>{id}</code></p>
           {items.get(id)?.files.map(file => <p key={file.source.file_id}>
-            {file.subtitle ? "字幕" : "视频"} · <code>{file.source.relative_path}</code> → <code>{[items.get(id)?.folder_name, ...(file.directories || []), file.target_name].filter(Boolean).join("/")}</code>
+            {file.metadata ? "附属文件" : file.subtitle ? "字幕" : "视频"} · <code>{file.source.relative_path}</code> → <code>{[items.get(id)?.folder_name, ...(file.directories || []), file.target_name].filter(Boolean).join("/")}</code>
           </p>)}
           {items.get(id)?.folder_name && <p>预计目标 · <code>{rule.target_dir_path}/{items.get(id)?.folder_name}</code></p>}
           {guidance[code] && <p>{guidance[code]}</p>}

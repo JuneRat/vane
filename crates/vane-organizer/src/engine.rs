@@ -454,22 +454,31 @@ impl OrganizerEngine {
             .sort_by(|a, b| a.file_id.cmp(&b.file_id));
         let hash = digest(&snapshot)?;
         let mut directory_members: BTreeMap<&str, Vec<&InputEntry>> = BTreeMap::new();
-        let mut root_subtitles: BTreeMap<(&str, &str), Vec<&InputEntry>> = BTreeMap::new();
+        let mut root_companions: BTreeMap<(&str, &str), Vec<&InputEntry>> = BTreeMap::new();
         let mut root_video_stems: HashSet<(&str, &str)> = HashSet::new();
+        let mut shared_stems = HashSet::new();
         for entry in &snapshot.entries {
             if let Some((root, _)) = entry.relative_path.split_once('/') {
                 directory_members.entry(root).or_default().push(entry);
             } else if !entry.is_dir && self.video(entry) {
-                root_video_stems.insert((&entry.parent_id, stem(&entry.name)));
-            } else if !entry.is_dir && is_subtitle(&entry.name) {
+                let key = (entry.parent_id.as_str(), stem(&entry.name));
+                if !root_video_stems.insert(key) {
+                    shared_stems.insert(key);
+                }
+            } else if !entry.is_dir && self.follow_metadata(&entry.name) {
+                root_companions
+                    .entry((&entry.parent_id, stem(&entry.name)))
+                    .or_default()
+                    .push(entry);
+            } else if !entry.is_dir && !self.config.keep_subtitles && is_subtitle(&entry.name) {
                 let sub_stem = stem(&entry.name);
-                root_subtitles
+                root_companions
                     .entry((&entry.parent_id, sub_stem))
                     .or_default()
                     .push(entry);
                 let (base, lang) = split_subtitle_lang(sub_stem);
                 if !lang.is_empty() {
-                    root_subtitles
+                    root_companions
                         .entry((&entry.parent_id, base))
                         .or_default()
                         .push(entry);
@@ -523,6 +532,7 @@ impl OrganizerEngine {
         {
             let standalone_subtitle = !root.is_dir
                 && !self.video(root)
+                && !self.config.keep_subtitles
                 && allow_standalone_subtitles
                 && is_subtitle(&root.name)
                 && {
@@ -544,14 +554,14 @@ impl OrganizerEngine {
                 // Bare videos may only claim subtitles matching their exact original stem.
                 let mut members = vec![root];
                 if let Some(subtitles) =
-                    root_subtitles.get(&(root.parent_id.as_str(), stem(&root.name)))
+                    root_companions.get(&(root.parent_id.as_str(), stem(&root.name)))
                 {
-                    members.extend(
-                        subtitles
-                            .iter()
-                            .copied()
-                            .filter(|e| e.file_id != root.file_id),
-                    );
+                    members.extend(subtitles.iter().copied().filter(|e| {
+                        e.file_id != root.file_id
+                            && !(self.follow_metadata(&e.name)
+                                && shared_stems
+                                    .contains(&(root.parent_id.as_str(), stem(&root.name))))
+                    }));
                 }
                 members
             };
@@ -616,6 +626,19 @@ impl OrganizerEngine {
                 && item.remove_source_dir
             {
                 self.protect_leftovers(&mut item);
+            }
+            if self.config.cleanup_mode == CleanupMode::MoveToTrashDir
+                && item.remove_source_dir
+                && (self.config.preserve_sidecars
+                    || self.config.keep_subtitles
+                    || self.config.follow_images
+                    || self.config.follow_nfo)
+            {
+                self.protect_leftovers(&mut item);
+                // Trash moves a whole directory. Never imply a partial move is possible.
+                if !item.remove_source_dir {
+                    item.cleanup.clear();
+                }
             }
             if self.config.rename_only {
                 item.folder_name = None;
@@ -730,7 +753,7 @@ impl OrganizerEngine {
                         ))
                         .or_default()
                         .insert(i);
-                    if !file.subtitle {
+                    if !file.companion() {
                         append_video_stems
                             .entry((
                                 folder_key.clone(),
@@ -818,7 +841,7 @@ impl OrganizerEngine {
             }
         }
         let mut valid_subtitle_stems = stems.clone();
-        for file in item.files().iter().filter(|file| !file.is_subtitle()) {
+        for file in item.files().iter().filter(|file| !file.companion()) {
             valid_subtitle_stems.insert(collision_key(stem(file.target_name())));
         }
         !stems.is_empty()
@@ -829,7 +852,7 @@ impl OrganizerEngine {
                 let target = file.target_name();
                 !occupied.contains(&collision_key(&file.source().name))
                     && !occupied.contains(&collision_key(target))
-                    && if file.is_subtitle() {
+                    && if file.companion() {
                         let sub_stem = stem(target);
                         let (base, _) = split_subtitle_lang(sub_stem);
                         valid_subtitle_stems.contains(&collision_key(sub_stem))
@@ -890,7 +913,7 @@ impl OrganizerEngine {
             return false;
         }
         let mut valid_subtitle_videos = existing_videos.clone();
-        for file in item.files().iter().filter(|file| !file.is_subtitle()) {
+        for file in item.files().iter().filter(|file| !file.companion()) {
             if let [season] = file.directories() {
                 valid_subtitle_videos.insert((
                     collision_key(season),
@@ -918,7 +941,7 @@ impl OrganizerEngine {
             {
                 return false;
             }
-            if file.is_subtitle() {
+            if file.companion() {
                 let sub_stem = stem(target);
                 let (base, _) = split_subtitle_lang(sub_stem);
                 valid_subtitle_videos.contains(&(season_key.clone(), collision_key(sub_stem)))
@@ -946,6 +969,9 @@ impl OrganizerEngine {
             ) || entry.name.eq_ignore_ascii_case("thumbs.db")
                 || entry.name == ".DS_Store"
                 || (!self.config.preserve_sidecars
+                    && !self.config.keep_subtitles
+                    && !self.config.follow_images
+                    && !self.config.follow_nfo
                     && matches!(
                         ext.as_str(),
                         "jpg"
@@ -985,6 +1011,10 @@ impl OrganizerEngine {
                 .video_extensions
                 .iter()
                 .any(|e| e.eq_ignore_ascii_case(extension(&entry.name)))
+    }
+
+    fn follow_metadata(&self, name: &str) -> bool {
+        !self.config.rename_only && follows_metadata(&self.config, name)
     }
 
     fn main_video(&self, entry: &InputEntry) -> bool {
@@ -1102,8 +1132,28 @@ impl OrganizerEngine {
         let subtitles: Vec<_> = members
             .iter()
             .copied()
-            .filter(|e| !e.is_dir && is_subtitle(&e.name))
+            .filter(|e| !self.config.keep_subtitles && !e.is_dir && is_subtitle(&e.name))
             .collect();
+        let mut metadata = BTreeMap::<_, Vec<_>>::new();
+        if self.config.follow_nfo || self.config.follow_images {
+            for file in members
+                .iter()
+                .copied()
+                .filter(|e| !e.is_dir && self.follow_metadata(&e.name))
+            {
+                metadata
+                    .entry((file.parent_id.as_str(), stem(&file.name)))
+                    .or_default()
+                    .push(file);
+            }
+            let mut owners = HashSet::new();
+            for file in members.iter().filter(|e| self.video(e)) {
+                let key = (file.parent_id.as_str(), stem(&file.name));
+                if !owners.insert(key) {
+                    metadata.remove(&key);
+                }
+            }
+        }
         let mut claimed = HashSet::new();
         for ((video, parsed), path) in videos.iter().zip(&parsed).zip(&paths) {
             let video_stem = &parsed.stem;
@@ -1116,8 +1166,26 @@ impl OrganizerEngine {
                 directories: path.clone(),
                 target_name,
                 subtitle: false,
+                metadata: false,
             });
             claimed.insert(video.file_id.as_str());
+            for file in metadata
+                .remove(&(video.parent_id.as_str(), stem(&video.name)))
+                .unwrap_or_default()
+            {
+                let target_name = format!("{video_stem}.{}", extension(&file.name));
+                if !valid_name(&target_name) {
+                    return Err(ItemStatus::SkipInvalidName);
+                }
+                claimed.insert(file.file_id.as_str());
+                item.files.push(PlannedFile {
+                    source: file.clone(),
+                    directories: path.clone(),
+                    target_name,
+                    subtitle: false,
+                    metadata: true,
+                });
+            }
             let exact: Vec<_> = subtitles
                 .iter()
                 .filter_map(|sub| {
@@ -1155,6 +1223,7 @@ impl OrganizerEngine {
                     directories: path.clone(),
                     target_name,
                     subtitle: true,
+                    metadata: false,
                 });
             }
         }
@@ -1217,7 +1286,8 @@ impl OrganizerEngine {
         top_level_names: &BTreeSet<&str>,
         top_level_by_base: &BTreeMap<&str, Vec<&str>>,
     ) -> Result<(), ItemStatus> {
-        if (self.config.append_folder.is_none() && !self.config.merge_existing_folders)
+        if self.config.keep_subtitles
+            || (self.config.append_folder.is_none() && !self.config.merge_existing_folders)
             || members.iter().any(|e| self.video(e))
         {
             return Err(ItemStatus::SkipUnmatched);
@@ -1293,6 +1363,7 @@ impl OrganizerEngine {
                 directories,
                 target_name,
                 subtitle: true,
+                metadata: false,
             });
         }
         let mut names = HashSet::new();
@@ -1399,6 +1470,13 @@ fn stem(name: &str) -> &str {
 }
 pub(crate) fn extension(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, ext)| ext)
+}
+pub(super) fn follows_metadata(config: &OrganizerRuleConfig, name: &str) -> bool {
+    match extension(name).to_ascii_lowercase().as_str() {
+        "nfo" => config.follow_nfo,
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" => config.follow_images,
+        _ => false,
+    }
 }
 pub(super) fn is_subtitle(name: &str) -> bool {
     ["srt", "ass", "ssa", "vtt", "sub", "sup", "idx"]

@@ -610,7 +610,10 @@ fn commands(
             let source = file.source();
             let ext = extension(&source.name);
             let supported = ext == extension(file.target_name())
-                && if file.is_subtitle() {
+                && if file.metadata {
+                    !plan.snapshot().config.rename_only
+                        && super::engine::follows_metadata(&plan.snapshot().config, &source.name)
+                } else if file.is_subtitle() {
                     is_subtitle(&source.name)
                 } else {
                     plan.snapshot()

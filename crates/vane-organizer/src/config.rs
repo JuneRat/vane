@@ -131,6 +131,12 @@ pub struct OrganizerRuleConfig {
     pub cleanup_mode: CleanupMode,
     #[serde(skip_serializing_if = "is_false")]
     pub preserve_sidecars: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub keep_subtitles: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub follow_nfo: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub follow_images: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub naming_profile: Option<super::NamingProfile>,
     #[serde(skip_serializing_if = "is_false")]
@@ -212,6 +218,9 @@ impl Default for OrganizerRuleConfig {
             addon_order: Vec::new(),
             cleanup_mode: CleanupMode::Keep,
             preserve_sidecars: false,
+            keep_subtitles: false,
+            follow_nfo: false,
+            follow_images: false,
             naming_profile: None,
             ai_fallback_enabled: false,
             ai_provider_version: None,

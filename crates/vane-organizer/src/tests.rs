@@ -1247,3 +1247,55 @@ fn merge_existing_folders_handles_existing_shows_new_shows_and_late_subtitles_in
         ItemStatus::SkipTargetExists
     );
 }
+
+#[test]
+fn sidecars_follow_only_the_selected_owner_and_protect_leftovers() {
+    let rows = [
+        ("ABP-123", 0),
+        ("ABP-123/ABP-123-ch.mp4", BIG),
+        ("ABP-123/ABP-123-ch.nfo", 123),
+        ("ABP-123/ABP-123-ch.JPG", 543),
+        ("ABP-123/poster.jpg", 321),
+        ("ABP-123/ABP-123-ch.chs.srt", 80),
+    ];
+    let p = plan(
+        &rows,
+        OrganizerRuleConfig {
+            keep_subtitles: true,
+            follow_images: true,
+            follow_nfo: true,
+            cleanup_mode: CleanupMode::MoveToTrashDir,
+            ..Default::default()
+        },
+    );
+    let item = &p.items()[0];
+    assert_eq!(item.status(), ItemStatus::Ready);
+    assert!(!item.remove_source_dir());
+    assert_eq!(item.files().len(), 3);
+    assert!(
+        item.files()
+            .iter()
+            .any(|f| f.target_name() == "ABP-123-C.nfo")
+    );
+    assert!(
+        item.files()
+            .iter()
+            .any(|f| f.target_name() == "ABP-123-C.JPG")
+    );
+    let p = plan(&rows, Default::default());
+    assert_eq!(p.items()[0].files().len(), 2);
+    assert!(
+        p.items()[0]
+            .files()
+            .iter()
+            .any(|f| f.target_name() == "ABP-123-C.chs.srt")
+    );
+    let p = plan(
+        &[("ABP-123.mp4", BIG), ("ABP-123.nfo", 12)],
+        OrganizerRuleConfig {
+            follow_nfo: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(p.items()[0].files().len(), 2);
+}

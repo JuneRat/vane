@@ -23,7 +23,7 @@ import { RenamePipelineEditor } from "./RenamePipelineEditor";
 const movieSample = "Film/Film.2024.Original.mkv|4294967296\nFilm/Film.2024.2160p.WEB-DL.x265-Team.mkv|8589934592";
 const seriesSample = "Show/Show.2024.S1E2.1080p.WEB-DL.x265-Team.mkv|1073741824\nShow/Show.2024.S1E3.mkv|1073741824";
 const defaultConfig: OrganizerConfig = {
-  version: 2, min_video_bytes: 104857600, cleanup_mode: "KEEP",
+  version: 2, preserve_sidecars: true, min_video_bytes: 104857600, cleanup_mode: "KEEP",
   ...movie as Pick<OrganizerConfig, "folder_pipeline" | "filename_pipeline" | "folder_fallback_to_directory">,
 };
 
@@ -163,10 +163,14 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
           <Input required type="number" onInvalid={event => event.currentTarget.closest("details")?.setAttribute("open", "")} min={0} max={1099511627776} value={draft.config.min_video_bytes}
             onChange={(e) => changeConfig({ min_video_bytes: Number(e.target.value) })} />
         </Field>}
+        <Switch label="字幕跟随视频" checked={!draft.config.keep_subtitles} onChange={v=>changeConfig({keep_subtitles:!v,preserve_sidecars:true})} />
+        <Switch label="同名 NFO 跟随视频" checked={!!draft.config.follow_nfo} onChange={v=>changeConfig({follow_nfo:v,preserve_sidecars:true})} />
+        <Switch label="同名图片跟随视频" checked={!!draft.config.follow_images} onChange={v=>changeConfig({follow_images:v,preserve_sidecars:true})} />
+        <p className="text-xs text-muted">归档只带走同目录、同名且归属明确的 NFO 和图片。保留的附属文件会阻止整个源目录移入杂项回收目录。</p>
         {draft.config.cleanup_mode === "DELETE" && (
           manual ? <>
             <p className="text-xs text-danger">整批归档核验成功后，将所选文件夹内的常见杂项和空目录移入 115 回收站。未知格式保留，含未归档视频的文件夹跳过清理。</p>
-            <Switch label="保留图片、NFO 和未匹配字幕" description="这些文件及所在目录会留在原处。" checked={!!draft.config.preserve_sidecars} onChange={v => changeConfig({ preserve_sidecars: v })} />
+            {!draft.config.keep_subtitles && !draft.config.follow_nfo && !draft.config.follow_images && <Switch label="保留图片、NFO 和未匹配字幕" checked={!!draft.config.preserve_sidecars} onChange={v=>changeConfig({preserve_sidecars:v})} />}
           </> : <p className="text-xs text-danger">预演会列出拟删除的杂项。此模式暂不支持执行。</p>
         )}
       </details>
