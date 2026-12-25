@@ -1446,6 +1446,7 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
   const page = await consolePage(t, {
     handle: async (req) => {
       const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/sync-tasks") return { json: [] };
       if (path === "/api/v1/organizer/rules") return { json: { rules: [{ ...organizerRule, config: organizerConfig }], write_enabled: enabled } };
       if (path.endsWith("/plan")) return { json: { ...organizerPlan, cleanup_mode: "KEEP", write_enabled: enabled,
         execution_supported_item_ids: ["mixed"], execution_block_reasons: { missing: "MISSING_FILE_IDENTITY" },
@@ -1485,7 +1486,7 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
     await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-formats-${width}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
   }
   await page.getByRole("button", { name: "执行选中整理（1）" }).click();
-  await page.getByText("执行选中的 1 项整理，移动 2 个视频、2 个字幕至 /Archive 并按预演改名？杂项和原目录全部保留。", { exact: true }).waitFor();
+  await page.getByText("执行选中的 1 项整理，移动 2 个视频、2 个字幕至 /Archive 并按预演改名？杂项和原目录全部保留。仅整理 · 归档目标不在同步范围内", { exact: true }).waitFor();
   await page.getByRole("dialog", { name: "确认操作" }).getByRole("button", { name: "取消", exact: true }).click();
   assert.equal(requests.length, 0);
 });
@@ -4082,8 +4083,10 @@ test("organizer editor enables append_folder for SEASONS layout and forwards exi
   const existingBox = page.getByLabel("试跑时模拟已有文件（每行一个，仅用于样本）");
   await existingBox.fill("Season 01/Show - S01E01.mkv");
   await page.getByText("用样本测试整理规则").click();
-  await page.getByRole("button", { name: "试跑" }).click();
-  await page.waitForFunction(() => document.body.innerText.includes("试跑") && document.querySelectorAll("button").length > 0);
+  await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/previews/organizer-rule" && r.request().method() === "POST"),
+    page.getByRole("button", { name: "试跑" }).click(),
+  ]);
   await page.getByRole("button", { name: "保存规则" }).click();
   await page.getByRole("heading", { name: "编辑收件箱规则" }).waitFor({ state: "detached" });
   assert.equal(previewPayloads[0].config.layout, "SEASONS");
@@ -5020,4 +5023,21 @@ test("organizer requires a new inventory after reopening writes", async t => {
   await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
   await page.getByText(/已保护 3 项存量/).waitFor();
   assert.deepEqual(writes,[{enabled:true}]);
+});
+
+test("organizer previews the longest matching primary, each output and the refresh destination", async t => {
+  const primary = task("primary","影视入库",{remote_root_path:"/Archive"});
+  primary.summary.bound_servers[0].library_id="lib7";
+  const output=task("child","副本",{source_task_id:"primary",remote_root_path:"/Archive",summary:{bound_servers:[]}});
+  const rule={...organizerRule,enabled:true,config:{...organizerRule.config,cleanup_mode:"KEEP",auto_execute:true}};
+  const page=await consolePage(t,{handle(req) {
+    const path=new URL(req.url()).pathname;
+    if(path==="/api/v1/organizer/rules") return {json:{rules:[rule,{...rule,id:"org2",name:"库外",target_dir_path:"/Archive2"}]}};
+    if(path==="/api/v1/sync-tasks") return {json:[primary,output,task("other","另一个账号",{account_id:"another",remote_root_path:"/Archive"}),task("short","短前缀",{remote_root_path:"/Arch"})]};
+  }});
+  await go(page,"storage/organizer");
+  await page.getByText(/影视入库.*primary.*刷新 nas-emby.*库 lib7.*child.*仅生成 STRM/).waitFor();
+  await page.getByText("仅整理 · 归档目标不在同步范围内").waitFor();
+  await page.getByRole("button",{name:"编辑",exact:true}).first().click();
+  await page.getByRole("dialog").getByText(/影视入库.*刷新 nas-emby/).waitFor();
 });

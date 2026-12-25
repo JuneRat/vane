@@ -63,7 +63,7 @@ pub async fn task_summaries(
     ), pending AS (SELECT task_id,COUNT(*) AS count FROM pending_deletes WHERE resolution='PENDING' AND ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
     bindings AS (
         SELECT b.task_id,COUNT(*) AS count,
-            jsonb_agg(jsonb_build_object('id',ms.id,'name',ms.name,'server_kind',ms.server_kind) ORDER BY ms.name,ms.id) AS servers
+            jsonb_agg(jsonb_build_object('id',ms.id,'name',ms.name,'server_kind',ms.server_kind,'enabled',ms.enabled,'library_id',b.library_id) ORDER BY ms.name,ms.id) AS servers
         FROM task_media_servers b JOIN media_servers ms ON ms.id=b.media_server_id
         WHERE ($1::uuid IS NULL OR b.task_id=$1) GROUP BY b.task_id
     ),

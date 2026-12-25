@@ -4,7 +4,7 @@ import movie from "./movie.json";
 import studio from "./studio.json";
 import codeVersions from "./codeVersions.json";
 import { useState } from "react";
-import type { Account, Call } from "../../api";
+import type { Account, Call, Task } from "../../api";
 import { DirectoryBrowser } from "../../components/domain/DirectoryBrowser";
 import { RulePreview } from "../../components/RulePreview";
 import { Button } from "../../components/ui/Button";
@@ -12,7 +12,7 @@ import { Drawer } from "../../components/ui/Drawer";
 import { Field, FieldGrid, Input, Select, Switch, Textarea } from "../../components/ui/FormControls";
 import { useRulePreview } from "../../hooks/useRulePreview";
 import { confirmDiscard, useUnsavedChanges } from "../../hooks/useUnsavedChanges";
-import { cleanupLabels, numberedOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
+import { archiveSummary, cleanupLabels, numberedOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
 import { AddonEditor } from "./OrganizerAddons";
 import { OrganizerNamingProfile } from "./OrganizerNamingProfile";
 import { OrganizerLivePreview } from "./OrganizerLivePreview";
@@ -30,7 +30,7 @@ const sizeChoices = [0, 50, 100, 500, 1024].map((mib) => ({
   bytes: mib * 1024 * 1024, label: mib ? `${mib} MiB` : "不限大小",
 }));
 
-export function OrganizerEditor({ manual = false, rules, rule, accounts, call, save, onClose }: { manual?: boolean; rules: OrganizerRule[]; rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
+export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, call, save, onClose }: { tasks?: Task[]; manual?: boolean; rules: OrganizerRule[]; rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
   const initial: OrganizerDraft = rule ? {
     policy_id: rule.policy_id, name: rule.name, account_id: rule.account_id, source_dir_id: rule.source_dir_id, source_dir_path: rule.source_dir_path,
     target_dir_id: rule.target_dir_id, target_dir_path: rule.target_dir_path, trash_dir_id: rule.trash_dir_id, trash_dir_path: rule.trash_dir_path,
@@ -95,7 +95,7 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
           throw new Error("请选择杂项回收目录");
         if (draft.config.ai_fallback_enabled && !draft.config.ai_provider_version) throw new Error("请选择 AI 命名服务或关闭 AI 兜底");
         if (draft.config.ai_fallback_enabled && draft.config.ai_allow_external && !await confirmAction("允许将命名失败的文件名和目录名发送给所选服务？请确认你信任该服务。")) return;
-        if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”在两次检查一致后自动移动和改名？目标为 ${draft.target_dir_path}。只处理启用后新增的资源，已有文件和目录（含后续新增内容）保留原位。全局写入关闭时需在开启后核对存量。`)) return;
+        if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”自动移动和改名连续两次检查稳定的作品？目标为 ${draft.target_dir_path}。${archiveSummary(tasks,draft)}。只处理启用后新增的资源，已有文件和目录（含后续新增内容）保留原位。全局写入关闭时需在开启后核对存量。`)) return;
         const body = { ...draft };
         if (body.config.cleanup_mode !== "MOVE_TO_TRASH_DIR") { body.trash_dir_id = null; body.trash_dir_path = null; }
         if (linked.length && JSON.stringify(draft.config) !== JSON.stringify(initial.config) &&
@@ -229,9 +229,10 @@ export function OrganizerEditor({ manual = false, rules, rule, accounts, call, s
       </>}
       {!manual && <>
         {(draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && !draft.config.ai_fallback_enabled
-          ? <Switch label="自动归档" description="仅在收到网盘事件后等待 60 秒检查，再等至少 60 秒复查。无事件授权时请手动整理。开启全局写入后，两次计划一致且无待处理项才自动归档。隔离项留在原处。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
+          ? <Switch label="自动归档" description="仅在收到网盘事件后等待 60 秒检查，再等至少 60 秒复查。无事件授权时请手动整理。仅归档连续两次稳定的新增作品。下载未完成、冲突和隔离项保留原位。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
           : <p className="text-xs text-muted">选择保留杂项或移到杂项回收目录，并关闭 AI 兜底后可启用自动归档。</p>}
       </>}
+      <p className="text-xs text-secondary wrap-anywhere">{archiveSummary(tasks, draft)}</p>
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
       {!manual && draft.source_dir_id && !directoryIssue && <OrganizerLivePreview
         key={JSON.stringify([draft.account_id,draft.source_dir_id,draft.source_dir_path])} account={draft.account_id}

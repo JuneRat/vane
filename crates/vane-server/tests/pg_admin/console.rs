@@ -606,7 +606,7 @@ async fn task_summary_includes_bound_servers_and_prewarm_status() {
             serde_json::json!([{
                 "id": sid,
                 "name": format!("summary-jf-{}", fx.tag),
-                "server_kind": "JELLYFIN",
+                "server_kind": "JELLYFIN", "enabled":true,"library_id":null,
             }])
         );
         assert_eq!(updated["summary"]["prewarm_enabled"], true);

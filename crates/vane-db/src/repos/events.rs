@@ -322,14 +322,20 @@ pub async fn organizer_coverage(
     Ok(sqlx::query_scalar(
         "WITH candidates AS (
             SELECT j.id,j.generation,j.file_id,j.hint,j.task_id,q.id AS request_id,
-                q.status,q.created_at,q.issue,q.target->>'relative_path' AS path,j.pending_since
+                q.status,q.created_at,q.issue,q.target->>'relative_path' AS path,j.pending_since,
+                season.remote_rel_path AS season_path,season.last_seen_run_seq AS season_seq
             FROM unnest($1::uuid[],$2::bigint[]) AS batch(id,generation)
             JOIN task_event_jobs j USING(id,generation)
             JOIN sync_tasks t ON t.id=j.task_id AND t.enabled AND t.account_id=$3
             JOIN account_event_sources s ON s.account_id=t.account_id AND s.enabled
             JOIN library_requests q ON q.task_id=t.id AND q.source='organizer'
-                AND q.target->>'directory_id'=CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id ELSE j.hint->>'parent_id' END
-            WHERE j.pending AND j.run_generation IS NULL AND NOT j.needs_review
+            LEFT JOIN cloud_dirs season ON season.task_id=t.id AND season.parent_dir_id=q.target->>'directory_id'
+                AND season.dir_id=CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id ELSE j.hint->>'parent_id' END
+                AND split_part(season.remote_rel_path,'/',-1) ~ '^Season [0-9]{2}$'
+                AND season.remote_rel_path=(q.target->>'relative_path')||'/'||split_part(season.remote_rel_path,'/',-1)
+            WHERE (q.target->>'directory_id'=CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id ELSE j.hint->>'parent_id' END
+                OR season.dir_id IS NOT NULL)
+              AND j.pending AND j.run_generation IS NULL AND NOT j.needs_review
               AND j.hint->>'file_id'=j.file_id AND j.hint->>'updated' ~ '^[0-9]{10}$'
               AND strpos(j.hint->>'name','/')=0
               AND ((j.hint->'is_dir'='true'::jsonb AND j.hint->>'kind'='17')
@@ -350,18 +356,20 @@ pub async fn organizer_coverage(
               AND r.stats->>'materialization_incomplete'='false'
               AND CASE WHEN c.hint->>'updated' ~ '^[0-9]{10}$' THEN (c.hint->>'updated')::bigint END
                   BETWEEN extract(epoch FROM r.started_at)-86400 AND floor(extract(epoch FROM r.started_at))-1
+              AND (c.season_path IS NULL OR c.season_seq=r.run_seq)
               AND ((c.hint->>'is_dir'='false' AND EXISTS (
                   SELECT FROM media_files m WHERE m.task_id=c.task_id AND m.file_id=c.file_id AND m.account_id=$3
                     AND m.last_seen_run_seq=r.run_seq AND m.status='ACTIVE' AND m.local_rel_path IS NOT NULL
-                    AND m.remote_rel_path=c.path||'/'||(c.hint->>'name')
+                    AND m.remote_rel_path=coalesce(c.season_path,c.path)||'/'||(c.hint->>'name')
                     AND m.size_bytes>0 AND m.size_bytes::text=c.hint->>'size'
                     AND lower(m.sha1)=lower(c.hint->>'sha1')))
                 OR (c.hint->>'is_dir'='true' AND EXISTS (
                   SELECT FROM organizer_executions e JOIN cloud_dirs d ON d.task_id=c.task_id AND d.dir_id=c.file_id
                   WHERE e.id=h.execution_id AND e.status='COMPLETED'
-                    AND e.state_json->'steps'->h.directory_step->>'created_id'=c.file_id
-                    AND d.last_seen_run_seq=r.run_seq AND d.remote_rel_path=c.path
-                    AND d.parent_dir_id=c.hint->>'parent_id' AND split_part(c.path,'/',-1)=c.hint->>'name')))
+                    AND CASE WHEN c.season_path IS NULL THEN e.state_json->'steps'->h.directory_step->>'created_id'=c.file_id
+                        ELSE e.state_json->'steps' @> jsonb_build_array(jsonb_build_object('created_id',c.file_id)) END
+                    AND d.last_seen_run_seq=r.run_seq AND d.remote_rel_path=coalesce(c.season_path,c.path)
+                    AND d.parent_dir_id=c.hint->>'parent_id' AND split_part(d.remote_rel_path,'/',-1)=c.hint->>'name')))
               AND j.id=c.id AND j.generation=c.generation AND j.pending AND j.run_generation IS NULL
             RETURNING j.id
         )

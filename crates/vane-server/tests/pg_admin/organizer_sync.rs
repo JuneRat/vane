@@ -268,6 +268,20 @@ async fn organizer_event_only_consumes_the_exact_materialized_generation() {
                 .unwrap();
             assert_eq!(covered.len(), usize::from(parent == "20"));
         }
+        // The same task and file are insufficient for a season. Its parent,
+        // immediate path and successful observation sequence must agree too.
+        sqlx::query("INSERT INTO cloud_dirs(task_id,dir_id,parent_dir_id,remote_rel_path,last_seen_run_seq)
+            SELECT task_id,'8888',dir_id,remote_rel_path||'/Season 01',0 FROM cloud_dirs WHERE task_id=$1 AND dir_id=$2")
+            .bind(task_id.as_uuid()).bind(dir).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE media_files m SET remote_rel_path=d.remote_rel_path||'/'||$3 FROM cloud_dirs d WHERE m.task_id=$1 AND m.file_id=$2 AND d.task_id=m.task_id AND d.dir_id='8888'")
+            .bind(task_id.as_uuid()).bind(&file).bind(&fact.name).execute(&pool).await.unwrap();
+        let mut nested=hint.clone();
+        nested["parent_id"]=json!("8888");
+        let jobs=submit(nested).await;
+        assert!(events::organizer_coverage(&pool,account,&revision,&jobs).await.unwrap().is_empty());
+        sqlx::query("UPDATE cloud_dirs d SET last_seen_run_seq=m.last_seen_run_seq FROM media_files m WHERE m.task_id=$1 AND m.file_id=$2 AND d.task_id=m.task_id AND d.dir_id='8888'")
+            .bind(task_id.as_uuid()).bind(&file).execute(&pool).await.unwrap();
+        assert_eq!(events::organizer_coverage(&pool,account,&revision,&jobs).await.unwrap(),vec![jobs.iter().find(|j| j.file_id==file).unwrap().id]);
         events::commit_snapshot(&pool, account, 1, &json!([]), &[(file, hint)])
             .await
             .unwrap();

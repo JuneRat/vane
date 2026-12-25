@@ -73,7 +73,7 @@ export type Task = {
     output_catchup?: string[] | null;
     active_run: ActiveRunSummary | null;
     server_count: string;
-    bound_servers?: { id: string; name: string; server_kind: string }[];
+    bound_servers?: { id: string; name: string; server_kind: string; enabled: boolean; library_id: string | null }[];
     conflict_count: string;
     pending_delete_count: string;
     events_pending: string;

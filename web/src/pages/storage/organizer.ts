@@ -1,3 +1,4 @@
+import type { Task } from "../../api";
 export const cleanupLabels = {
   KEEP: "保留杂项",
   MOVE_TO_TRASH_DIR: "移到杂项回收目录",
@@ -262,4 +263,28 @@ export function organizerSamples(text: string, minimum: number): OrganizerEntry[
   }
   if (!entries.size) throw new Error("请先输入样本");
   return [...entries.values()];
+}
+
+// The final handoff rechecks the archive path after all writes are verified.
+export function archiveSummary(tasks: Task[] | undefined, draft: OrganizerDraft, path = draft.target_dir_path) {
+  if (!path) return "选择归档目标后显示入库范围";
+  if (!draft.auto_trigger_sync) return "仅整理 · 未开启入库";
+  if (!tasks) return "尚未核实入库范围";
+  const roots = tasks.filter(t => t.account_id === draft.account_id && !t.source_task_id &&
+    (path === t.remote_root_path || path.startsWith(t.remote_root_path === "/" ? "/" : t.remote_root_path + "/")))
+    .sort((a,b) => b.remote_root_path.length - a.remote_root_path.length);
+  const root = roots[0];
+  if (!root) return "仅整理 · 归档目标不在同步范围内";
+  if (roots[1]?.remote_root_path === root.remote_root_path) return "同步范围重复，需复核";
+  if (draft.config.append_folder && root.remote_root_path === path) return "追加目录与同步根相同，入库需复核";
+  if (!root.enabled) return `同步任务「${root.name}」已停用，入库需等待`;
+  const outputs = [root, ...tasks.filter(t => t.source_task_id === root.id && t.account_id === root.account_id)];
+  const destinations = outputs.map(t => {
+    const servers = t.summary?.bound_servers;
+    const refresh = !t.enabled ? "输出已停用" : !servers ? "刷新去向待核实" : !servers.length ? "仅生成 STRM" :
+      servers.map(s => s.enabled === false ? `${s.name} 已停用` :
+        `刷新 ${s.name}${s.library_id ? " · 库 " + s.library_id : "（未指定库）"}`).join("、");
+    return `${t.local_root} → ${refresh}`;
+  });
+  return `预计入库 · ${root.name}（${root.remote_root_path}） · ${destinations.join("，")}`;
 }
