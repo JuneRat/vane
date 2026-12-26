@@ -63,6 +63,7 @@ struct HistoryRow {
     execution: Row,
     #[sqlx(flatten)]
     plan: super::organizer::PlanRow,
+    scoped_authorization: bool,
     closure: Option<ClosureRow>,
 }
 
@@ -76,12 +77,13 @@ pub async fn history(
     Vec<(
         StoredExecution,
         Option<vane_organizer::ExecutionDisposition>,
+        bool,
     )>,
 > {
     let rows = sqlx::query_as::<_, HistoryRow>(
         "SELECT e.id,e.preview_run_id,e.rule_id,e.status,e.environment,e.cancel_requested,
                 e.revision,e.state_hash,e.state_json,
-                p.rule_id AS plan_rule_id,p.mode,p.status AS plan_status,p.plan_hash,p.plan_json,
+                p.rule_id AS plan_rule_id,p.mode,p.status AS plan_status,p.plan_hash,p.plan_json,p.scoped_authorization,
                 CASE WHEN d.execution_id IS NOT NULL THEN
                     ROW(d.expected_revision,d.closed_revision,d.journal_hash,d.disposition)
                 END AS closure
@@ -105,7 +107,7 @@ pub async fn history(
                     )?)
                 }
             };
-            Ok((stored, disposition))
+            Ok((stored, disposition, row.scoped_authorization))
         })
         .collect()
 }
@@ -224,13 +226,17 @@ pub async fn insert_for_admission(
         .execute(&mut *tx)
         .await?;
     if automatic {
-        let active: Option<Uuid> = sqlx::query_scalar("SELECT id FROM application_settings WHERE key='organizer_write' AND value='true' FOR SHARE").fetch_optional(&mut *tx).await?;
-        if plan
-            .snapshot()
-            .config
-            .inbox_baseline
-            .as_ref()
-            .is_none_or(|b| Some(b.revision) != active)
+        let current = super::organizer::get_for_share(&mut tx, rule)
+            .await?
+            .ok_or_else(|| DbError::invariant("missing inbox"))?
+            .rule()?;
+        let saved = &current.params().config;
+        let observed = &plan.snapshot().config;
+        if !current.runnable()
+            || !saved.auto_execute
+            || !observed.auto_execute
+            || !matches!((&saved.inbox_baseline, &observed.inbox_baseline),
+                (Some(a),Some(b)) if a.revision == b.revision && a.protected == b.protected)
         {
             return Err(DbError::invariant("automatic write authorization changed"));
         }
@@ -275,7 +281,7 @@ pub async fn insert_for_admission(
         super::organizer::insert_snapshot(&mut tx, preview, rule, plan).await?;
     } else {
         let superseded: Option<String> = sqlx::query_scalar(
-            "SELECT stats_json->>'superseded_by' FROM organizer_runs WHERE id=$1 FOR UPDATE",
+            "SELECT stats_json->>'superseded_by' FROM organizer_runs WHERE id=$1 AND scoped_authorization FOR UPDATE",
         )
         .bind(preview)
         .fetch_one(&mut *tx)

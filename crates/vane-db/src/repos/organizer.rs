@@ -102,7 +102,10 @@ pub async fn set_enabled(pool: &PgPool, id: Uuid, enabled: bool) -> Result<bool>
         }
     }
     let updated = sqlx::query(
-        "UPDATE organizer_rules SET enabled=$2,updated_at=now() WHERE id=$1 AND retired_at IS NULL",
+        "UPDATE organizer_rules SET enabled=$2,updated_at=now(),
+        config_json=CASE WHEN $2 THEN config_json ELSE config_json - 'inbox_baseline' END
+        WHERE id=$1 AND retired_at IS NULL
+        AND (NOT $2 OR config_json->>'auto_execute' IS DISTINCT FROM 'true')",
     )
     .bind(id)
     .bind(enabled)
@@ -256,7 +259,7 @@ pub(super) async fn insert_snapshot(
     // Round-trip validation fences callers and catches accidental snapshot corruption.
     OrganizerPlan::restore(plan.snapshot().clone(), plan.hash())?;
     let stats = serde_json::json!({"items":plan.items().len(),"ready":plan.items().iter().filter(|i| i.status()==vane_organizer::ItemStatus::Ready).count()});
-    sqlx::query("INSERT INTO organizer_runs (id,rule_id,mode,status,plan_hash,plan_json,stats_json,finished_at) VALUES ($1,$2,$3,$4,$5,$6,$7,now())")
+    sqlx::query("INSERT INTO organizer_runs (id,rule_id,mode,status,plan_hash,plan_json,stats_json,finished_at,scoped_authorization) VALUES ($1,$2,$3,$4,$5,$6,$7,now(),true)")
         .bind(id).bind(rule).bind(OrganizerRunMode::DryRun.as_str()).bind(OrganizerRunStatus::Planned.as_str()).bind(plan.hash()).bind(snapshot).bind(stats).execute(conn).await?;
     Ok(())
 }
@@ -433,12 +436,22 @@ pub async fn unresolved_in(conn: &mut PgConnection, rule: Uuid) -> Result<bool> 
 
 pub async fn available_preview(pool: &PgPool, rule: Uuid, hash: &str) -> Result<Option<Uuid>> {
     Ok(sqlx::query_scalar(
-        "SELECT id FROM (SELECT id,plan_hash FROM organizer_runs WHERE rule_id=$1
+        "SELECT id FROM (SELECT id,plan_hash FROM organizer_runs WHERE rule_id=$1 AND scoped_authorization
         ORDER BY started_at DESC,id DESC LIMIT 1) last_run WHERE plan_hash=$2
         AND NOT EXISTS(SELECT FROM organizer_executions WHERE preview_run_id=last_run.id)",
     )
     .bind(rule)
     .bind(hash)
     .fetch_optional(pool)
+    .await?)
+}
+
+/// Legacy previews are audit-only, including interrupted executions.
+pub async fn scoped_preview(pool: &PgPool, id: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM organizer_runs WHERE id=$1 AND scoped_authorization)",
+    )
+    .bind(id)
+    .fetch_one(pool)
     .await?)
 }

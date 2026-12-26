@@ -1,8 +1,7 @@
-//! Preview-first organizer APIs; live execution requires an explicit config gate.
+//! Preview-first organizer APIs; execution is scoped to a plan or a reviewed inbox.
 use super::organizer_naming::{ManualEdit, apply_edits};
 use super::*;
-use crate::organizer_execution::write_enabled;
-use vane_db::repos::settings;
+use vane_db::repos::recovery;
 
 use crate::organizer_workflow::{self as workflow, IsolationCheck, WorkflowError};
 pub(super) use workflow::{check_task, locked, organizer_admission, verify_task};
@@ -15,25 +14,6 @@ use vane_organizer::{
     ExecutionJournal, InputEntry, ItemStatus, OrganizerEngine, OrganizerError, OrganizerPlan,
     OrganizerRule, OrganizerRuleConfig, OrganizerRuleParams,
 };
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct WriteSwitch {
-    enabled: bool,
-    revision: Option<Uuid>,
-}
-
-pub(super) async fn set_write(
-    State(state): State<Arc<AdminState>>,
-    Json(body): Json<WriteSwitch>,
-) -> ApiResult<Json<Value>> {
-    let app = &state.app;
-    vane_db::repos::recovery::require(&app.pool).await?;
-    if !settings::set_organizer_write(&app.pool, body.revision, body.enabled).await? {
-        return Err(ApiError::conflict("写入设置已变化，请刷新"));
-    }
-    Ok(Json(json!({"write_enabled":write_enabled(app).await?})))
-}
 
 impl From<WorkflowError> for ApiError {
     fn from(error: WorkflowError) -> Self {
@@ -256,15 +236,11 @@ pub(super) async fn list(
         &rows.iter().map(|r| r.id).collect::<Vec<_>>(),
     )
     .await?;
-    let (revision, web) = settings::organizer_write(&state.app.pool).await?;
-    let enabled = web;
     let rules = rows
         .iter()
         .map(|r| view(r, recent.iter().find(|run| run.rule_id == r.id)))
         .collect::<ApiResult<Vec<_>>>()?;
-    Ok(Json(
-        json!({"rules":rules,"next":next,"write_revision":revision,"web_enabled":web,"write_enabled":enabled,"write_block_reason":if enabled { None } else { Some("organizer_write_disabled") }}),
-    ))
+    Ok(Json(json!({"rules":rules,"next":next})))
 }
 
 // The root registry lock serializes binding changes with execution admission.
@@ -333,46 +309,43 @@ async fn protect_stock(
     p.config.inbox_baseline = None;
     if rule.runnable() && p.config.auto_execute {
         let id = Uuid::parse_str(&p.id).map_err(|_| ApiError::internal("规则 ID 无效"))?;
-        let (revision, enabled) = settings::organizer_write(&app.pool).await?;
-        if let Some(revision) = revision.filter(|_| enabled) {
-            if let Some(old) = repo::get(&app.pool, id).await?
-                && old.enabled
-                && old.policy_id == policy
-            {
-                let mut prior = old.rule()?.params().clone();
-                let baseline = prior.config.inbox_baseline.take();
-                prior.name.clone_from(&p.name);
-                prior.auto_trigger_sync = p.auto_trigger_sync;
-                prior
-                    .config
-                    .isolated_sources
-                    .clone_from(&p.config.isolated_sources);
-                prior.config.isolation_revision = p.config.isolation_revision;
-                if prior == p {
-                    p.config.inbox_baseline = baseline.filter(|b| b.revision == revision);
+        if let Some(old) = repo::get(&app.pool, id).await?
+            && old.enabled
+            && old.policy_id == policy
+        {
+            let mut prior = old.rule()?.params().clone();
+            let baseline = prior.config.inbox_baseline.take();
+            prior.name.clone_from(&p.name);
+            prior.auto_trigger_sync = p.auto_trigger_sync;
+            prior
+                .config
+                .isolated_sources
+                .clone_from(&p.config.isolated_sources);
+            prior.config.isolation_revision = p.config.isolation_revision;
+            if prior == p {
+                p.config.inbox_baseline = baseline;
+            }
+        }
+        if p.config.inbox_baseline.is_none() {
+            let info = PgAccountDirectory::new(app.pool.clone())
+                .info(AccountId::from_uuid(account))
+                .await
+                .map_err(WorkflowError::from)?;
+            let source = vane_core::ids::FileId::new(&p.source_dir_id)
+                .map_err(|_| ApiError::bad_request("收件箱 ID 无效"))?;
+            let mut scan = crate::organizer::CompleteScan::with_reads(app, &info, None)
+                .map_err(WorkflowError::Scan)?;
+            let protected = scan.inventory(&source).await.map_err(|e| match e {
+                crate::organizer::ScanError::WorkLimit => {
+                    ApiError::conflict("存量超过 1000 项或分页过多，请选择空收件箱或手动整理")
                 }
-            }
-            if p.config.inbox_baseline.is_none() {
-                let info = PgAccountDirectory::new(app.pool.clone())
-                    .info(AccountId::from_uuid(account))
-                    .await
-                    .map_err(WorkflowError::from)?;
-                let source = vane_core::ids::FileId::new(&p.source_dir_id)
-                    .map_err(|_| ApiError::bad_request("收件箱 ID 无效"))?;
-                let mut scan = crate::organizer::CompleteScan::with_reads(app, &info, None)
-                    .map_err(WorkflowError::Scan)?;
-                let protected = scan.inventory(&source).await.map_err(|e| match e {
-                    crate::organizer::ScanError::WorkLimit => {
-                        ApiError::conflict("存量超过 1000 项或分页过多，请选择空收件箱或手动整理")
-                    }
-                    _ => WorkflowError::Scan(e).into(),
-                })?;
-                p.config.inbox_baseline = Some(vane_organizer::InboxBaseline {
-                    downloading: Default::default(),
-                    revision,
-                    protected,
-                });
-            }
+                _ => WorkflowError::Scan(e).into(),
+            })?;
+            p.config.inbox_baseline = Some(vane_organizer::InboxBaseline {
+                downloading: Default::default(),
+                revision: Uuid::now_v7(),
+                protected,
+            });
         }
     }
     OrganizerRule::restore_lifecycle(p, rule.runnable(), None)
@@ -780,7 +753,7 @@ pub(super) async fn draft_view(
     rule: Uuid,
     plan: OrganizerPlan,
 ) -> ApiResult<Json<Value>> {
-    let mut view = plan_view(write_enabled(app).await?, id, rule, &plan);
+    let mut view = plan_view(recovery::allowed(&app.pool).await?, id, rule, &plan);
     view["draft"] = json!(true);
     app.organizer_drafts
         .insert(id, (rule, Arc::new(plan)))
@@ -897,20 +870,25 @@ pub(super) async fn run(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     if let Some((rule, plan)) = state.app.organizer_drafts.get(&id).await {
-        let mut view = plan_view(write_enabled(&state.app).await?, id, rule, &plan);
+        let mut view = plan_view(recovery::allowed(&state.app.pool).await?, id, rule, &plan);
         view["draft"] = json!(true);
         return Ok(Json(view));
     }
     let (rule, plan) = repo::get_plan(&state.app.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("run"))?;
-    let mut value = plan_view(write_enabled(&state.app).await?, id, rule, &plan);
+    let mut value = plan_view(recovery::allowed(&state.app.pool).await?, id, rule, &plan);
     let current = repo::get(&state.app.pool, rule)
         .await?
         .ok_or_else(|| ApiError::not_found("rule"))?
         .rule()?;
     value["draft"] = json!(false);
-    value["write_enabled"] = json!(value["write_enabled"] == true && current.runnable());
+    value["write_enabled"] = json!(
+        value["write_enabled"] == true
+            && current.runnable()
+            && repo::scoped_preview(&state.app.pool, id).await?
+            && current.matches_plan(&plan).map_err(DbError::from)?
+    );
     value["superseded_by"] = json!(repo::superseded_by(&state.app.pool, id).await?);
     value["execution"] =
         match vane_db::repos::organizer_executions::for_preview(&state.app.pool, id).await? {
@@ -941,6 +919,9 @@ pub(super) async fn execute(
     let plan = if let Some((_, plan)) = state.app.organizer_drafts.get(&id).await {
         plan
     } else {
+        if !repo::scoped_preview(&state.app.pool, id).await? {
+            return Err(ApiError::conflict("核对结果已过期，请重新核对"));
+        }
         if repo::superseded_by(&state.app.pool, id).await?.is_some() {
             return Err(ApiError::conflict("此预演已被修改替代，请读取当前计划"));
         }
@@ -1023,11 +1004,6 @@ fn execution_error(error: crate::organizer_execution::ExecutionError) -> ApiErro
             "organizer_disposition_ineligible",
             "执行已经完成，无需或不能终止剩余计划",
         ),
-        ExecutionError::WriteDisabled => ApiError::new(
-            StatusCode::CONFLICT,
-            "organizer_write_disabled",
-            "云端整理写入开关已关闭，当前仅支持预演和审计查询",
-        ),
         ExecutionError::EnvironmentChanged | ExecutionError::LiveProvider => ApiError::new(
             StatusCode::CONFLICT,
             "organizer_environment_changed",
@@ -1061,7 +1037,14 @@ async fn execution_view(
     let id = Uuid::parse_str(&s.execution_id)
         .map_err(|_| ApiError::internal("invalid execution identity"))?;
     let disposition = vane_db::repos::organizer_dispositions::get(&app.pool, id).await?;
-    execution_json(write_enabled(app).await?, stored, rule_active, disposition)
+    let preview = Uuid::parse_str(&s.preview_run_id)
+        .map_err(|_| ApiError::internal("invalid preview identity"))?;
+    execution_json(
+        recovery::allowed(&app.pool).await? && repo::scoped_preview(&app.pool, preview).await?,
+        stored,
+        rule_active,
+        disposition,
+    )
 }
 
 fn execution_json(
@@ -1270,9 +1253,14 @@ pub(super) async fn execution_list(
             .ok_or_else(|| ApiError::not_found("rule"))?
             .rule()?
             .runnable();
-        let enabled = write_enabled(app).await?;
-        for (stored, disposition) in rows {
-            executions.push(execution_json(enabled, &stored, rule_active, disposition)?);
+        let enabled = recovery::allowed(&app.pool).await?;
+        for (stored, disposition, scoped) in rows {
+            executions.push(execution_json(
+                enabled && scoped,
+                &stored,
+                rule_active,
+                disposition,
+            )?);
         }
     }
     Ok(Json(json!({"executions":executions})))

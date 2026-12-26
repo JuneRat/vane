@@ -40,7 +40,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用[嵌入迁
 | media | 媒体实例、任务绑定、持久刷新意向、预热策略/进度与逐视频发现目标 |
 | 管理与播放 | 全局 NAS 取源列表、维护暂停与恢复模式开关（`recovery_admission`，区分 `maintenance` 与 `recovery`）、主密钥校验（`master_key_check`）、配置修订、运行历史、告警和有界观测 |
 
-`organizer_checks` 按规则保存事件到期时间、规则版本和稳定摘要。同版规则等待期间的新事件保留摘要与较早的到期时间。检查开始即消费摘要，检查过程中新事件会取消本次准入。按作品分批时将最新完整快照、执行日志和下次观察时间一并提交。仅检查中断后使用 `next_check` 和 `attempts` 有限重试。Web 写入许可存入 `application_settings.organizer_write`（见[事件检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
+`organizer_checks` 按规则保存事件到期时间、规则版本和稳定摘要。同版规则等待期间的新事件保留摘要与较早的到期时间。检查开始即消费摘要，检查过程中新事件会取消本次准入。按作品分批时将最新完整快照、执行日志和下次观察时间一并提交。仅检查中断后使用 `next_check` 和 `attempts` 有限重试。分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
 
 持久行经所属域受检构造还原，非法枚举、ID、状态、版本或配额不能变成默认实体。账号状态归 cloud，入库运行和审批状态归 library，SQL 约束与领域 wire 值由测试核对。
 
@@ -62,7 +62,7 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 - 运行分页将文件暂存、该页的 cloud_dirs 目录观察和检查点放入同一短事务，归属和序号取自运行行。并发遍历提交后才公布内存游标，失败或中断可从上一页重试。固定目录观察的分页同样原子提交。物化和外部 HTTP 在事务外进行。
 - 当前子树检查点保存版本 1、固定路径和目录 ID，旧无身份或无版本检查点不再读取。
 - `organizer_executions.state_json.steps` 沿用逐对象步骤及原索引。一次派发将连续可合并的步骤一起标记为 `IN_FLIGHT`，普通中间批次收到成功回执后记为 `RECEIVED`，可据此继续按 ID 派发，但不能交接入库。核验边界处保留最后一批的 `IN_FLIGHT` 和回执，统一验证成功后把相应步骤一起置为 `VERIFIED`。旧的单项派发仍按单项核对。见[执行与核验](features.md#执行与核验)。
-- 自动收件箱的 `config_json.inbox_baseline` 记录服务端核对的顶层 ID 和写入版本。旧规则无此字段，需重新核对。自动执行快照保留排除范围供恢复与核验，手动核对不排除存量。
+- 自动收件箱的 `config_json.inbox_baseline` 记录服务端核对的顶层 ID 和该收件箱的授权版本。旧规则无此字段，需重新核对。自动执行快照保留排除范围供恢复与核验，手动核对不排除存量。
 - 手动整理在确认通过后将 `organizer_runs` 快照、`organizer_executions` 初始账本及相关目录和任务占用写入同一事务。任何一步失败都不留下单独快照。自动复查仍复用已保存的观察记录。历史替代标记继续阻止旧计划执行。
 - 整理完成事实与持久入库请求同事务，入库结算与媒体刷新意向同事务。效果成功和下游结果分别表达。
 - 凭据 CAS、unknown effects、不可变审计、受管文件强指纹与账号状态校验持续受保护。
@@ -103,5 +103,7 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 只读恢复入口先核对精确 schema，再读取当前账号、策略、NAS 设置与入库/整理/预热配置，不执行迁移、重放或派发。实际恢复前运行 `vane prepare-recovery` 开启维护暂停，按[恢复顺序](deployment.md#恢复顺序)核对绑定后在控制台或 CLI 解除暂停。源码和镜像验证见[验证索引](validation/README.md)。
 
 部分源码注释中的 `database.md §` 编号对应[重设计前的数据库章节](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/database-baseline.md)，仅供历史追溯。
+
+[2026122601_organizer_authorization.sql](../crates/vane-db/migrations/2026122601_organizer_authorization.sql) 停用旧自动收件箱，清除其基线和全局授权记录。旧 `organizer_runs.scoped_authorization` 默认为假，允许查阅及显式终止，禁止提交和恢复。新快照由准入流程显式标记，自动归档还需匹配收件箱自己的授权版本、保护范围和事件检查状态。
 
 [2026122506_push_receipts.sql](../crates/vane-db/migrations/2026122506_push_receipts.sql) 在 push_receipts 按密钥 ID 和幂等标识摘要唯一占位，仅保存内容摘要和脱敏结果。提交前占位，网络请求不持有事务，未结算记录不能自动重发。随数据库备份保留。

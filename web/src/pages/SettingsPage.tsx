@@ -1,6 +1,4 @@
 import { OrganizerAiSettings } from "./storage/OrganizerAiSettings";
-import type { OrganizerRules } from "./storage/organizer";
-import { confirmAction } from "../components/ui/ConfirmDialog";
 import { ApiKeysSection } from "./settings/ApiKeysSection";
 import { NasMaintenance } from "./settings/NasMaintenance";
 import { NasSettings } from "./settings/NasSettings";
@@ -11,7 +9,7 @@ import { useState } from "react";
 import { client, type Task, type LibraryRequest } from "../api";
 import { useConsole, usePageAction } from "../lib/console";
 import { usePollingQuery } from "../hooks/usePollingQuery";
-import { duration, formatError } from "../lib/format";
+import { duration } from "../lib/format";
 import { navigate, useRoute } from "../lib/router";
 import { resolveRoute } from "../lib/navigation";
 import { Card } from "../components/ui/Card";
@@ -44,7 +42,6 @@ export function SettingsPage() {
         ) : tab === "security" ? (
           <div className="space-y-5">
             <PasswordSection />
-            <OrganizerWriteAccess />
             <a href="#/settings/webhook" className="text-accent underline">管理分域 API 密钥</a>
           </div>
         ) : tab === "notifications" ? (
@@ -97,43 +94,6 @@ function AiServices() {
   return <Card title="AI 服务" description="配置整理策略可选用的命名接口。">
     <Button onClick={() => setOpen(true)}>AI 接口设置</Button>
     {open && <OrganizerAiSettings call={call} onClose={() => setOpen(false)} />}
-  </Card>;
-}
-
-function OrganizerWriteAccess() {
-  const { call, overview } = useConsole();
-  const rules = usePollingQuery<OrganizerRules>(call, "/api/v1/organizer/rules");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const current = rules.data;
-  const held = overview?.recovery?.held;
-  const blocked = !overview || held || rules.loading || !!rules.error || typeof current?.web_enabled !== "boolean";
-  async function toggle() {
-    if (!current || busy || blocked) return;
-    if (!current.web_enabled && !await confirmAction("开启全局整理写入？自动归档需逐个收件箱核对存量后再启用。")) return;
-    setBusy(true);
-    setError("");
-    try {
-      await call("/api/v1/organizer/write", "PUT", { enabled: !current.web_enabled, revision: current.write_revision });
-    } catch (e) {
-      setError(formatError(e));
-    } finally {
-      await rules.reload();
-      setBusy(false);
-    }
-  }
-  return <Card title="整理写入权限">
-    <section aria-label="整理写入权限" className="space-y-3 text-sm">
-      {current && <>
-        <p><strong>{current.write_enabled ? "允许整理写入" : "仅预演"}</strong> · <span>全局写入 · {current.web_enabled ? "已开启" : "已关闭"}</span></p>
-        <p>整理可能改名、移动文件或执行所选清理操作。重新开放写入后，自动归档需逐个收件箱核对存量。</p>
-        <Button variant="secondary" loading={busy} disabled={blocked} onClick={() => void toggle()}>
-          {current.web_enabled ? "关闭全局整理写入" : "开启全局整理写入"}
-        </Button>
-        {held && <p className="text-warn">维护或恢复保护中，暂不可更改整理写入权限。</p>}
-      </>}
-      {(error || rules.error) && <p role="alert" className="text-danger">{error || rules.error}</p>}
-    </section>
   </Card>;
 }
 

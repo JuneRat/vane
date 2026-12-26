@@ -36,25 +36,41 @@ impl ExecutionAdmissionStore for Store<'_> {
         {
             return Ok(Some((*draft).clone()));
         }
+        if !rules::scoped_preview(&self.0.pool, id).await? {
+            return Ok(None);
+        }
         Ok(rules::get_plan(&self.0.pool, id)
             .await?
             .map(|(_, plan)| plan))
     }
     async fn load(&self, id: Uuid) -> Result<Option<AdmissionExecution>> {
-        repo::get(&self.0.pool, id)
+        let Some(stored) = repo::get(&self.0.pool, id).await? else {
+            return Ok(None);
+        };
+        let snapshot = stored.journal.snapshot();
+        let preview = Uuid::parse_str(&snapshot.preview_run_id)
+            .map_err(|_| ExecutionError::BindingChanged)?;
+        let rule =
+            Uuid::parse_str(&snapshot.rule_id).map_err(|_| ExecutionError::BindingChanged)?;
+        let current = rules::get(&self.0.pool, rule)
             .await?
-            .map(|stored| {
-                Ok(AdmissionExecution::new(
-                    ExecutionRun::new(
-                        stored.plan,
-                        stored.journal,
-                        stored.environment,
-                        stored.revision,
-                    )?,
-                    stored.cancel_requested,
-                ))
-            })
-            .transpose()
+            .ok_or(ExecutionError::NotFound)?
+            .rule()?;
+        if !rules::scoped_preview(&self.0.pool, preview).await?
+            || (stored.plan.snapshot().config.inbox_baseline.is_some()
+                && !current.matches_plan(&stored.plan)?)
+        {
+            return Err(ExecutionError::BindingChanged);
+        }
+        Ok(Some(AdmissionExecution::new(
+            ExecutionRun::new(
+                stored.plan,
+                stored.journal,
+                stored.environment,
+                stored.revision,
+            )?,
+            stored.cancel_requested,
+        )))
     }
     async fn reserve(&self, rule: Uuid) -> Result<Lease> {
         let (rule_guard, roots_guard) = locks(self.0, rule).await?;

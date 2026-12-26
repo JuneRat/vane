@@ -470,7 +470,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
   await t.test("live organizer recalculates 100 loaded files without another cloud read or saved plan", async () => {
     const page = await context.newPage();
     await page.goto(fixture.admin_url + "/#/storage/organizer");
-    await page.getByRole("button",{name:"新增规则",exact:true}).click();
+    await page.getByRole("button",{name:"新增收件箱",exact:true}).click();
     const editor = page.getByRole("dialog",{name:"新增收件箱规则"});
     await editor.getByLabel("选择收件箱目录").click();
     await editor.getByRole("button",{name:"Inbox",exact:true}).click();

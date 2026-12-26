@@ -40,9 +40,32 @@ function ComparePaths({items,rename}: {items: OrganizerItem[];rename?:boolean}) 
   </div>;
 }
 
-export function OrganizerPlanView({ plan, selection = false, busy = false, onExecute, onNaming, onCorrect }: { plan: Omit<OrganizerPlan,"plan_hash">; onCorrect?: (value:NamingEdit) => void; selection?: boolean; busy?: boolean; onExecute?: (ids: string[]) => void; onNaming?: (edits: NamingEdit[], retry: boolean) => Promise<void> }) {
-  const [compare, setCompare] = useState(false);
-  const [selected, setSelected] = useState<string[]>([]);
+type Carry = { selected: string[]; removed: number; changed: boolean };
+
+export function carrySelection(before: OrganizerPlan, after: OrganizerPlan, ids: string[]): Carry {
+  const identity = (item: OrganizerItem) => JSON.stringify([
+    item.source.source_id, item.source.is_dir,
+    item.files.map(f => JSON.stringify([f.source.file_id, f.source.parent_id, f.source.size_bytes, f.source.sha1, f.source.mtime])).sort(),
+  ]);
+  const previous = new Map(before.items.filter(i=>ids.includes(i.item_id)).map(i=>[identity(i),i]));
+  const selected: string[] = [];
+  let changed = before.target_path !== after.target_path || before.cleanup_mode !== after.cleanup_mode || before.rename_only !== after.rename_only;
+  if (before.rule_id === after.rule_id && before.source_path === after.source_path && before.rule_hash === after.rule_hash) {
+    for (const item of after.items) {
+      const old = previous.get(identity(item));
+      if (!old || item.status !== "READY" || !after.execution_supported_item_ids?.includes(item.item_id)) continue;
+      selected.push(item.item_id);
+      previous.delete(identity(item));
+      if (old.folder_name !== item.folder_name || JSON.stringify(old.files) !== JSON.stringify(item.files) ||
+        old.remove_source_dir !== item.remove_source_dir || JSON.stringify(old.cleanup) !== JSON.stringify(item.cleanup)) changed = true;
+    }
+  }
+  return {selected, removed:ids.length-selected.length, changed};
+}
+
+export function OrganizerPlanView({ plan, carry, selection = false, busy = false, onExecute, onNaming, onCorrect }: { plan: Omit<OrganizerPlan,"plan_hash">; carry?:Carry; onCorrect?: (value:NamingEdit) => void; selection?: boolean; busy?: boolean; onExecute?: (ids: string[]) => void; onNaming?: (edits: NamingEdit[], retry: boolean, selected:string[]) => Promise<void> }) {
+  const [compare, setCompare] = useState(selection);
+  const [selected, setSelected] = useState<string[]>(carry?.selected ?? []);
   const [namingDirty, setNamingDirty] = useState(false);
   const [detail, setDetail] = useState<OrganizerItem | null>(null);
   const groups = new Map(plan.naming_groups?.map(group => [group.source_id, group.videos]));
@@ -60,15 +83,17 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
     <div className="space-y-3" aria-label="整理计划明细">
       <p className="text-xs text-muted">共 {plan.items.length} 项，预演就绪 {ready.length} 项，跳过 {plan.items.length - ready.length} 项。{selection && `满足执行条件 ${selectable.length} 项。`}</p>
       {!!plan.addon_order?.length && <p className="text-sm text-ink wrap-anywhere">执行顺序 · 主策略 → {plan.addon_order.join(" → ")}</p>}
-      {onNaming && <OrganizerNamingView plan={plan} busy={busy} onNaming={onNaming} onDirtyChange={setNamingDirty} />}
+      {onNaming && <OrganizerNamingView plan={plan} busy={busy} onNaming={(edits,retry)=>onNaming(edits,retry,selected)} onDirtyChange={setNamingDirty} />}
       {!plan.items.length && <p className="py-4 text-sm text-muted">收件箱中没有可整理的视频或下载目录。</p>}
+      {!!carry?.removed && <p role="status">有 {carry.removed} 项已变化或不可执行，已取消勾选。新增项目请手动选择。</p>}
+      {carry?.changed && <p role="alert" className="text-warn">目标名称、去向或清理清单已变化，请在执行前重新核对。</p>}
       {selection && <div className="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" variant="secondary" disabled={locked || !selectable.length} onClick={() => setSelected(selectable)}>全选可执行项（{selectable.length}）</Button>
         <Button type="button" size="sm" variant="ghost" disabled={locked || !selected.length} onClick={() => setSelected([])}>清空选择</Button>
         <span className="text-xs text-muted" role="status">已选 {selected.length} 项</span>
       </div>}
       {!!ready.length && <details className="space-y-3 rounded-lg border border-line p-3"
-        onToggle={event => setCompare(event.currentTarget.open)}>
+        open={compare} onToggle={event => setCompare(event.currentTarget.open)}>
         <summary className="cursor-pointer text-sm font-medium">对比整理前后目录 · {chosen.length ? `已选 ${chosen.length} 项` : `全部就绪 ${ready.length} 项`}</summary>
         <p className="text-xs text-muted">{plan.rename_only ? "仅改名所选对象，文件夹内的名称保持不变。" : "仅展示预演中的视频和字幕相对路径。"}跳过项与杂项不在图中，展开对比不会选择或移动文件。</p>
         {compare && <ComparePaths rename={plan.rename_only} items={chosen.length ? chosen : ready} />}
@@ -115,7 +140,7 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
         <p className="text-xs text-warn">已选 {selected.length} 项，{plan.rename_only ? `原地改名范围含 ${chosen.filter(i=>i.source.is_dir).length} 个文件夹、` : "拟移动"} {chosen.reduce((n, i) => n + i.files.filter((f) => !f.subtitle && !f.metadata).length, 0)} 个视频、{chosen.reduce((n, i) => n + i.files.filter((f) => f.subtitle).length, 0)} 个字幕{chosen.some(i=>i.files.some(f=>f.metadata)) && `、${chosen.flatMap(i=>i.files).filter(f=>f.metadata).length} 个附属文件`}。{keep ? "杂项与原目录全部保留。" : trash ? "仅清单中可整体回收的源目录移入杂项回收目录。" : recycle ? `归档核验后移入 115 回收站 · ${recycleSummary(chosen).text}。` : "云端删除模式仅支持预演，请改用保留杂项或杂项回收目录。"}</p>
         <Button disabled={busy || namingDirty || !!plan.execution || !!plan.superseded_by || !plan.write_enabled || !executableCleanup || !selected.length || selected.some((id) => !supported(id)) || !onExecute} loading={busy} onClick={() => onExecute?.(selected)}>执行选中整理（{selected.length}）</Button>
         {namingDirty && <p className="text-xs text-warn">请先应用或撤销命名修改。</p>}
-        <p className="text-xs text-warn">{plan.execution ? "此预演已消费，请查看执行记录。" : plan.write_enabled ? "确认后会复核来源和目标，检查通过才开始整理。" : "云端整理写入开关已关闭，当前仅支持预演。"}</p>
+        <p className="text-xs text-warn">{plan.execution ? "此预演已消费，请查看执行记录。" : plan.write_enabled ? "确认后会复核来源和目标，检查通过才开始整理。" : "当前计划不可执行，请检查维护状态或重新预览。"}</p>
       </div>}
       {detail && <Drawer title="拟清理的杂项" description={detail.source.source_name} onClose={() => setDetail(null)}>
         <ul className="space-y-2 text-xs text-secondary">{detail.cleanup.map((entry) => <li key={entry.file_id} className="wrap-anywhere"><code>{entry.relative_path}</code>（{entry.is_dir ? "目录" : `${entry.size_bytes} 字节`}）</li>)}

@@ -4,7 +4,7 @@ import { DriveBrowser } from "./DriveBrowser";
 import { OrganizerInbox, initialFilters } from "./OrganizerInbox";
 import { confirmDiscard } from "../../hooks/useUnsavedChanges";
 import { useEffect, useRef, useState } from "react";
-import type { Account, Task } from "../../api";
+import { ApiError, type Account, type Task } from "../../api";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
@@ -12,27 +12,29 @@ import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useConsole } from "../../lib/console";
 import { navigate, useRoute } from "../../lib/router";
-import { OrganizerAiSettings } from "./OrganizerAiSettings";
+import { Tabs } from "../../components/ui/Tabs";
 import { OrganizerEditor } from "./OrganizerEditor";
-import { OrganizerPlanView } from "./OrganizerPlanView";
+import { carrySelection, OrganizerPlanView } from "./OrganizerPlanView";
 import { OrganizerExecutionView } from "./OrganizerExecutionView";
 import { archiveSummary, renameSummary, recycleSummary, cleanupLabels, executionStatuses, type OrganizerExecution, type OrganizerPlan, type OrganizerRule, type OrganizerRules } from "./organizer";
 
 export function OrganizerPage({browser = false}: {browser?: boolean}) {
-  const { call } = useConsole();
+  const { call, overview } = useConsole();
   const [showRetired, setShowRetired] = useState(false);
   const [after, setAfter] = useState<string | null>(null);
   const rules = usePollingQuery<OrganizerRules>(call, `/api/v1/organizer/rules${showRetired ? `?retired=true${after ? `&after=${after}` : ""}` : ""}`);
   const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts");
-  const [aiSettings, setAiSettings] = useState(false);
+  const [policies, setPolicies] = useState(()=>location.hash.includes("tab=policies"));
+  const [expired, setExpired] = useState<OrganizerPlan>();
   const [editor, setEditor] = useState<OrganizerRule | "new" | "manual" | null>(null);
   const [preferred, setPreferred] = useState("");
   const existing = typeof editor === "object" ? editor : null;
   const manual = editor === "manual" || !!existing?.manual;
   const available = (accounts.data ?? []).filter(supportsOrganizer);
+  const [carry, setCarry] = useState<{plan:OrganizerPlan; result:ReturnType<typeof carrySelection>}>();
   const [plan, setPlan] = useState<OrganizerPlan | null>(null);
   const showDestinations = browser || editor || plan || rules.data?.rules.some(r =>
-    !r.retired_at && r.config.auto_execute);
+    !r.retired_at && !r.manual);
   const tasks = usePollingQuery<Task[]>(call, showDestinations ? "/api/v1/sync-tasks" : null);
   const destinations = tasks.error ? undefined : tasks.data;
   const [inbox, setInbox] = useState(false);
@@ -103,6 +105,11 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
     });
   };
   return <div className="space-y-4">
+    {browser && <ol aria-label="整理步骤" className="flex flex-wrap gap-3 text-xs text-secondary">
+      <li className={!plan ? "font-bold text-accent" : ""}>1 选择范围与策略</li>
+      <li>2 预览与修改名称</li>
+      <li className={plan ? "font-bold text-accent" : ""}>3 复核并执行</li>
+    </ol>}
     {browser ? <>
       <div hidden={!!plan}>
         <DriveBrowser tasks={destinations} accounts={available} rules={rules.data?.rules ?? []} busy={!!busy}
@@ -121,20 +128,23 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         {plan && <Button size="sm" variant="secondary" disabled={!!busy} onClick={async () => {
           if (await confirmDiscard()) { setPlan(null); setError(""); }
         }}>返回网盘选择</Button>}
-        <a className="text-accent" href="#/storage/organizer">管理策略</a>
-        <a className="text-accent" href="#/settings/security">整理写入权限</a>
-        {rules.data && !rules.data.write_enabled && <span>当前仅预演，执行前需开启全局整理写入</span>}
+        <a className="text-accent" href="#/storage/organizer?tab=policies">管理策略</a>
       </div>
       {(error || rules.error || accounts.error) && <p role="alert" className="text-sm text-danger">{error || rules.error || accounts.error}</p>}
-    </> : <Card title="整理归档规则" description="整理策略可用于网盘手动整理，也可由多个收件箱共用。每个收件箱单独设置来源、目标和自动归档。" actions={<>
-      {available.length > 0 && !showRetired && <Button variant="secondary" disabled={!!busy} onClick={() => setEditor("manual")}>新增策略</Button>}<Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={async () => { if (await confirmDiscard()) { setPlan(null); setShowRetired(!showRetired); setAfter(null); } }}>{showRetired ? "日常规则" : "退役历史"}</Button>{available.length > 0 && !showRetired && <Button disabled={!!busy} onClick={() => setEditor("new")}>新增规则</Button>}</>}>
-      {rules.data && !showRetired && <section aria-label="整理写入权限" className="mb-4 space-y-3 rounded-lg border border-line bg-subtle/25 p-4 text-sm">
-        <div className="flex flex-wrap items-center gap-3">
-          <strong>{rules.data.write_enabled ? "允许整理写入" : "仅预演"}</strong>
-          <span>全局写入 · {rules.data.web_enabled ? "已开启" : "已关闭"}</span>
-        </div>
-        <a className="text-accent" href="#/settings/security">管理整理写入权限</a>
-      </section>}
+    </> : <Card title="收件箱与整理策略" actions={<>
+      <Button variant="ghost" disabled={!!busy} onClick={async () => {
+        if (await confirmDiscard()) { setPlan(null); setShowRetired(!showRetired); setAfter(null); }
+      }}>{showRetired ? "返回当前" : "退役历史"}</Button>
+      {available.length > 0 && !showRetired && <Button disabled={!!busy} onClick={() => setEditor(policies ? "manual" : "new")}>
+        {policies ? "新增策略" : "新增收件箱"}
+      </Button>}
+    </>}>
+      <Tabs label="整理分类" items={[["inbox","收件箱"],["policy","整理策略"]]} value={policies?"policy":"inbox"}
+        onChange={async value=>{
+          if (busy || !await confirmDiscard()) return;
+          setPolicies(value==="policy"); setPlan(null); setHistoryRule(null); setError("");
+        }}/>
+      {overview?.recovery?.held && <p role="alert">维护或恢复保护中，暂不可执行整理。</p>}
       {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
       {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}
       {accounts.error && <p role="alert" className="text-sm text-danger">无法读取网盘账号，请刷新重试。{accounts.error}</p>}
@@ -142,17 +152,24 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       {!accounts.error && accounts.data?.length === 0 && !showRetired && (
         <p className="text-sm text-secondary">创建规则前请先<a href="#/storage/sources?add=organizer" className="font-medium text-accent">添加网盘账号</a>。</p>
       )}
-      {rules.data?.rules.length === 0 && (showRetired || available.length > 0) && (
-        <p className="text-sm text-muted">{showRetired ? "没有已退役的规则。" : "还没有整理规则。新增规则后可用样本试跑。"}</p>
+      {rules.data && !rules.data.rules.some(r => !!r.manual===policies) && (showRetired || available.length > 0) && (
+        <p className="text-sm text-muted">{showRetired ? "没有已退役的规则。" : policies ? "暂无整理策略" : "暂无收件箱"}</p>
       )}
-      <div className="space-y-3">{rules.data?.rules.map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
+      <div className="space-y-3">{rules.data?.rules.filter(r=>!!r.manual===policies).map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
         <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : !rule.manual && rule.config.cleanup_mode === "DELETE" ? "云端删除（仅预演）" : cleanupLabels[rule.config.cleanup_mode]}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.manual ? "手动选择" : rule.source_dir_path}</code> → <code>{rule.target_dir_path || "原地改名或临时选目标"}</code></p>
-        {rule.config.auto_execute && !rule.retired_at && <p className="mt-1 text-xs text-secondary wrap-anywhere">{archiveSummary(destinations,rule)}</p>}
+        {rule.manual && <p className="mt-1 text-xs text-secondary">
+          {rule.config.ai_fallback_enabled ? "AI 兜底已启用" : "本地命名"} · 关联收件箱 {rules.data?.rules.filter(r=>r.policy_id===rule.id).map(r=>r.name).join("、") || "无"}
+        </p>}
+        {!rule.manual && !rule.retired_at && rule.config.auto_execute && (() => {
+          const account = available.find(a=>a.id===rule.account_id);
+          const ready = account?.status==="ACTIVE" && account.events?.configured && account.events.enabled && !account.events.issue_code;
+          return <p className="text-xs">{ready ? "事件同步已就绪" : <a href="#/storage/sources">事件未就绪，检查网盘授权</a>}</p>;
+        })()}
+        {!rule.manual && !rule.retired_at && <p className="mt-1 text-xs text-secondary wrap-anywhere">{archiveSummary(destinations,rule)}</p>}
         {rule.policy_id && <p className="text-xs text-secondary">整理策略 · {rules.data?.rules.find(r => r.id === rule.policy_id)?.name ?? "已关联"}</p>}
-        {rule.config.auto_execute && <p className="mt-2 text-xs text-secondary">自动归档 · {!rules.data?.write_enabled ? "写入关闭" :
-            rule.baseline_revision && rule.baseline_revision === rules.data.write_revision ? `已保护 ${rule.protected_count} 项存量，仅处理新增资源` :
-            <>已暂停，请先核对存量。<Button size="sm" disabled={!!busy || !rule.enabled || !!rule.retired_at} onClick={async () => {
+        {rule.config.auto_execute && <p className="mt-2 text-xs text-secondary">自动归档 · {rule.enabled !== false && rule.baseline_revision ? `已保护 ${rule.protected_count} 项存量，仅处理新增资源` :
+            <>已暂停，请先核对存量。<Button size="sm" disabled={!!busy || overview?.recovery?.held || !!rule.retired_at} onClick={async () => {
               if (await confirmAction(`只读核对当前顶层文件和目录，全部保留。以后新增的资源将自动归档到 ${rule.target_dir_path}，旧目录内新增的文件需手动处理。${archiveSummary(destinations,rule)}`)) {
                 await work(rule.id,async signal => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled:true},signal); await rules.reload(); });
               }
@@ -185,6 +202,11 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       {showRetired && <div className="flex gap-2 mt-3"><Button variant="ghost" size="sm" disabled={!after} onClick={() => setAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!rules.data?.next} onClick={() => setAfter(rules.data!.next!)}>下一页</Button></div>}
     </Card>}
     {plan && <div ref={planPanel} tabIndex={-1} role="region" aria-label="预演结果" className="scroll-mt-20">
+      {expired===plan && <p role="alert" className="text-sm text-warn">本次计划已失效，请保留需要的名称并重新核对。
+        <Button size="sm" disabled={!!busy} onClick={async ()=>{
+          if (browser) { if(await confirmDiscard()) setPlan(null); }
+          else if(active) await loadPlan(active,true,false);
+        }}>{browser ? "回到预览" : "重新预览"}</Button></p>}
       {stale && <p role="alert" className="text-sm text-warn">规则或目标已变化，旧预演仅供查看。请核对规则并重新预演。</p>}
       {inbox && active && !showRetired && !stale ? <Card title="待处理中心" description={active.name} actions={<Button size="sm" disabled={!!busy} onClick={() => setInbox(false)}>查看完整预演</Button>}>
         <OrganizerInbox filters={filters} setFilters={setFilters} key={plan.run_id + ":" + plan.plan_hash} plan={plan} rule={active} busy={!!busy} onScan={() => void loadPlan(active, true, true)} onIsolation={(ids, hold) => void isolate(ids, hold)} onEdit={id => {
@@ -197,14 +219,17 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       }}>返回待处理中心</Button>}
       {!stale && plan.draft && !plan.execution && handoff && <p className="text-sm wrap-anywhere">{handoff}</p>}
       {plan.draft && !plan.execution && <p className="text-xs text-muted">确认执行后才会保存记录。核对结果临时保留，过期后请重新核对。</p>}
-      <OrganizerPlanView key={JSON.stringify([plan.run_id, plan.plan_hash, !!stale, rules.data?.write_revision])} plan={plan} selection={!stale} busy={!!busy || !!stale || !!rules.error} onNaming={!plan.draft || plan.execution ? undefined : async (edits, retry_ai) => {
+      <OrganizerPlanView carry={carry?.plan === plan ? carry.result : undefined} key={JSON.stringify([plan.run_id, plan.plan_hash, !!stale])} plan={plan} selection={!stale} busy={!!busy || !!stale || !!rules.error || !!overview?.recovery?.held || expired===plan} onNaming={!plan.draft || plan.execution ? undefined : async (edits, retry_ai, selected) => {
         if (pending.current) throw new Error("当前操作尚未完成");
         const controller = new AbortController();
         pending.current = controller;
         setBusy("naming");
         try {
           const next = await call<OrganizerPlan>(`/api/v1/organizer/runs/${plan.run_id}/naming`, "POST", {plan_hash: plan.plan_hash, edits, retry_ai}, controller.signal);
-          if (!controller.signal.aborted) setPlan(next);
+          if (!controller.signal.aborted) {
+            setCarry({plan:next,result:carrySelection(plan,next,selected)});
+            setPlan(next);
+          }
         } finally {
           if (!controller.signal.aborted) setBusy(null);
           pending.current = null;
@@ -218,9 +243,24 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       const cleanupNote = plan.cleanup_mode === "MOVE_TO_TRASH_DIR"
         ? "残留源目录及杂项将移入杂项回收目录（不执行永久删除）。"
         : recycle?.count ? "归档后将清理杂项，下一步确认清单。" : "杂项和原目录全部保留。";
-      if (!await confirmAction(plan.rename_only ? `在 ${plan.source_path} 原地改名 ${ids.length} 项？不移动、不清理。${handoff}` : `执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles - metadata} 个视频、${subtitles} 个字幕${metadata ? `、${metadata} 个附属文件` : ""}至 ${plan.target_path ?? active?.target_dir_path} 并按预演改名？${cleanupNote}${handoff}`)) return;
+      const names = chosen.slice(0,5).map(i=>i.source.source_name+" → "+(i.folder_name || i.files[0]?.target_name || "原目录")).join("、");
+      if (!await confirmAction(names + (chosen.length > 5 ? " 等" : "") + "。 " + (plan.rename_only ? `在 ${plan.source_path} 原地改名 ${ids.length} 项？不移动、不清理。${handoff}` : `执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles - metadata} 个视频、${subtitles} 个字幕${metadata ? `、${metadata} 个附属文件` : ""}至 ${plan.target_path ?? active?.target_dir_path} 并按预演改名？${cleanupNote}${handoff}`))) return;
       if (recycle?.count && !await confirmAction(`确认将 ${plan.source_path} 下已选条目中的 ${recycle.text} 移入 115 回收站？仅在整批归档核验通过后执行，回收站仍占用空间。`, { ackLabel: "我已核对要清理的文件和目录" })) return;
-      await work(plan.run_id!, async (signal) => { const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", { plan_hash: plan.plan_hash, selected_item_ids: ids, confirm_recycle_count: recycle?.count }, signal); if (!signal.aborted) { setExecutionId(result.execution_id); setPlan({ ...plan, draft: false, execution: result }); await rules.reload(); } });
+      await work(plan.run_id!, async signal => {
+        try {
+          const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", {
+            plan_hash: plan.plan_hash, selected_item_ids: ids, confirm_recycle_count: recycle?.count,
+          },signal);
+          if (signal.aborted) return;
+          setExecutionId(result.execution_id);
+          setPlan({...plan, draft:false,execution:result});
+          await rules.reload();
+        } catch (error) {
+          if (!signal.aborted && error instanceof ApiError && error.status===409 &&
+            /过期|变化|替代|重新核对/.test(error.message)) setExpired(plan);
+          throw error;
+        }
+      });
     }} />
       {!plan.draft && <details className="mt-3 text-xs text-muted">
         <summary className="cursor-pointer py-2">计划标识</summary>
@@ -240,6 +280,5 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         setPlan(null);
         await rules.reload();
       }} />}
-    {aiSettings && <OrganizerAiSettings call={call} onClose={() => setAiSettings(false)} />}
   </div>;
 }

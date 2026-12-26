@@ -21,8 +21,6 @@ use vane_organizer::{
 pub enum ExecutionError {
     #[error("offline execution requires numeric loopback provider bases")]
     LiveProvider,
-    #[error("organizer cloud writes are disabled")]
-    WriteDisabled,
     #[error("execution belongs to a different provider environment")]
     EnvironmentChanged,
     #[error("organizer rule or root registry is busy")]
@@ -286,17 +284,8 @@ impl ExecutionReservation {
     }
 }
 
-pub(crate) async fn write_enabled(app: &App) -> vane_db::error::Result<bool> {
-    Ok(vane_db::repos::settings::organizer_write(&app.pool)
-        .await?
-        .1)
-}
-
 async fn live(app: &App) -> Result<()> {
     vane_db::repos::recovery::require(&app.pool).await?;
-    if !write_enabled(app).await? {
-        return Err(ExecutionError::WriteDisabled);
-    }
     Ok(())
 }
 

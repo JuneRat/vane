@@ -238,31 +238,6 @@ pub async fn set_ai_slot(
     replace_setting(pool, ai_key(slot)?, expected, replacement).await
 }
 
-const ORGANIZER_WRITE: &str = "organizer_write";
-
-pub async fn organizer_write(pool: &PgPool) -> Result<(Option<uuid::Uuid>, bool)> {
-    let row: Option<(uuid::Uuid, String)> =
-        sqlx::query_as("SELECT id,value FROM application_settings WHERE key=$1")
-            .bind(ORGANIZER_WRITE)
-            .fetch_optional(pool)
-            .await?;
-    Ok(row.map_or((None, false), |(id, value)| (Some(id), value == "true")))
-}
-
-pub async fn set_organizer_write(
-    pool: &PgPool,
-    expected: Option<uuid::Uuid>,
-    enabled: bool,
-) -> Result<bool> {
-    replace_setting(
-        pool,
-        ORGANIZER_WRITE,
-        expected,
-        Some((uuid::Uuid::now_v7(), enabled.to_string())),
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -22,7 +22,7 @@ export function OrganizerNamingView({ plan, busy, onNaming, onDirtyChange }: { p
   return <div className="space-y-3 rounded-lg border border-line p-3" aria-label="命名候选编辑">
     <p className="text-sm font-medium text-ink">命名候选</p>
     {plan.superseded_by && <p className="text-xs text-warn">此计划已被修改替代，请读取最近计划。</p>}
-    <p className="text-xs text-muted">应用修改后请重新勾选。同目录视频使用相同的目标文件夹，字幕跟随视频。</p>
+    <p className="text-xs text-muted">应用后保留来源未变且仍可执行的勾选项，请核对新名称。同目录视频使用相同的目标文件夹，字幕跟随视频。</p>
     {plan.naming_groups?.map(group => {
       const item = items.get(group.source_id);
       const rows = group.videos.map(video => {

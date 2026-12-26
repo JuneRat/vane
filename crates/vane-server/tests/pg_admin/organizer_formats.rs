@@ -164,7 +164,7 @@ async fn organizer_formats_execute_configured_video_extensions_without_a_second_
             0,
         )
         .await;
-        enable_live(&fx, true).await;
+
         let id = start_live(
             &fx,
             Uuid::parse_str(preview["run_id"].as_str().unwrap()).unwrap(),
@@ -217,6 +217,7 @@ async fn organizer_formats_api_executes_mkv_subtitles_and_multiple_videos_with_a
             0,
         )
         .await;
+        vane_db::repos::recovery::pause(&pool).await.unwrap();
         let (code, error) = admin_call(
             fx.app.clone(),
             "POST",
@@ -226,9 +227,10 @@ async fn organizer_formats_api_executes_mkv_subtitles_and_multiple_videos_with_a
         )
         .await;
         assert_eq!(code, 409);
-        assert_eq!(error["error"]["code"], "organizer_write_disabled");
+        assert_eq!(error["error"]["code"], "recovery_held");
+        vane_db::repos::recovery::resume(&pool).await.unwrap();
         assert_eq!(p.calls.load(SeqCst), 0);
-        enable_live(&fx, true).await; // Only the fixture's loopback provider; no deployed config is used.
+
         let id = start_live(&fx, preview, &hash, selected).await;
         let result = wait_execution(&fx, id).await;
         assert_eq!(result.journal.snapshot().version, 2);
@@ -262,7 +264,7 @@ async fn organizer_formats_lost_subtitle_move_and_rename_replies_resume_without_
             let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
             let (_, preview, hash, selected) = setup_formats(&fx).await;
             let p = provider(&fx, &wire, Fault::LostReply, at, Arc::new(AtomicBool::new(false)), 0).await;
-            enable_live(&fx, true).await;
+
             let id = start_live(&fx, preview, &hash, selected).await;
             let result = wait_execution(&fx, id).await;
             assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
@@ -391,7 +393,7 @@ async fn organizer_formats_missing_subtitle_identity_reports_why_and_rejects_bef
             0,
         )
         .await;
-        enable_live(&fx, true).await;
+
         let run = preview["run_id"].as_str().unwrap();
         let (code, _) = admin_call(
             fx.app.clone(),

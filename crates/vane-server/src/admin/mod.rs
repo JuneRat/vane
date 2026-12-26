@@ -393,10 +393,6 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             axum::routing::patch(organizer::patch).delete(organizer::delete),
         )
         .route(
-            "/api/v1/organizer/write",
-            axum::routing::put(organizer::set_write),
-        )
-        .route(
             "/api/v1/organizer/rules/{id}/plan",
             post(organizer::plan).layer(axum::extract::DefaultBodyLimit::max(320 * 1024)),
         )

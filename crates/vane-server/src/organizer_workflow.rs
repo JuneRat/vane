@@ -2,7 +2,7 @@
 use crate::{
     AccountDirectory, App, PgAccountDirectory, directory_path,
     organizer::{self, ScanError},
-    organizer_execution::{self, write_enabled},
+    organizer_execution,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use uuid::Uuid;
@@ -665,13 +665,8 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
             repo::finish_check(&app.pool, &row, None).await?;
             return Ok(None);
         }
-        let (revision, enabled) = vane_db::repos::settings::organizer_write(&app.pool).await?;
-        if !enabled
-            || config
-                .inbox_baseline
-                .as_ref()
-                .is_none_or(|b| Some(b.revision) != revision)
-        {
+        let enabled = vane_db::repos::recovery::allowed(&app.pool).await?;
+        if !enabled || config.inbox_baseline.is_none() {
             repo::finish_check(&app.pool, &row, None).await?;
             return Ok(None);
         }
@@ -687,7 +682,7 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
             return Ok(Some((run, hash.to_owned(), ids)));
         }
         let plan = scan_plan(app, &row, true, async |plan| Ok::<_, WorkflowError>(plan)).await?;
-        let writable = write_enabled(app).await?;
+        let writable = vane_db::repos::recovery::allowed(&app.pool).await?;
         let naming = writable && needs_automatic_naming(&plan);
         if naming
             && check.previous.as_deref() == Some(plan.hash())
@@ -702,9 +697,10 @@ async fn check_rule(app: &Arc<App>, id: Uuid) -> WorkflowResult<()> {
                 return Ok(None);
             };
             let run = repo::save_plan(&app.pool, id, &named).await?;
-            if let AutomaticDecision::Execute(ids) =
-                named.automatic_decision(Some(named.hash()), write_enabled(app).await?)
-            {
+            if let AutomaticDecision::Execute(ids) = named.automatic_decision(
+                Some(named.hash()),
+                vane_db::repos::recovery::allowed(&app.pool).await?,
+            ) {
                 return Ok(Some((run, named.hash().to_owned(), ids)));
             }
             repo::finish_check(&app.pool, &row, None).await?;

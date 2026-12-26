@@ -545,7 +545,7 @@ test("Daily navigation, account tabs, current routes and Cmd+K palette work clea
     "首页", "网盘", "云下载", "同步目录", "整理", "活动记录", "设置",
   ]);
   const nav = page.getByRole("navigation", { name: "主导航" });
-  for (const [name, heading] of [["整理", "整理归档规则"], ["云下载", "下载账号"]]) {
+  for (const [name, heading] of [["整理", "收件箱与整理策略"], ["云下载", "下载账号"]]) {
     const button = nav.getByRole("button", { name, exact: true });
     await button.click();
     await page.getByRole("heading", { name: heading }).waitFor();
@@ -1227,7 +1227,7 @@ test("inbox shares a policy without inheriting its target or automatic permissio
   const policy = {...organizerRule, id:"policy", name:"电影", manual:true, source_dir_id:"",source_dir_path:"",config:organizerConfig};
   const page = await consolePage(t, {extra:{"/api/v1/organizer/rules": {rules:[policy],write_enabled:false}}});
   await go(page,"storage/organizer");
-  await page.getByRole("button",{name:"新增规则",exact:true}).click();
+  await page.getByRole("button",{name:"新增收件箱",exact:true}).click();
   const editor=page.getByRole("dialog",{name:"新增收件箱规则"});
   await editor.getByLabel("收件箱整理策略").selectOption("policy");
   assert.equal(await editor.getByLabel("归档目标目录路径").inputValue(),"");
@@ -1248,7 +1248,7 @@ test("new organizer rules summarize defaults and keep management separate", asyn
   assert.equal(await retire.isVisible(), false);
   await page.getByText("管理规则", { exact: true }).click();
   await retire.waitFor();
-  await page.getByRole("button", { name: "新增规则", exact: true }).click();
+  await page.getByRole("button", { name: "新增收件箱", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "新增收件箱规则" });
   const movie = editor.getByRole("button", { name: "电影多版本" });
   assert.equal(await movie.getAttribute("aria-pressed"), "true");
@@ -1289,7 +1289,7 @@ test("organizer draft preview is local, invalidates stale results, saves validat
     },
   });
   await go(page, "storage/organizer");
-  await page.getByRole("heading", { name: "整理归档规则" }).waitFor();
+  await page.getByRole("heading", { name: "收件箱与整理策略" }).waitFor();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
   await editor.waitFor();
@@ -1551,7 +1551,7 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
   assert.equal(requests.length, 0);
   enabled = true;
   await page.reload();
-  await page.getByText("允许整理写入", { exact: true }).waitFor();
+  await page.getByRole("tab",{name:"收件箱",exact:true}).waitFor();
   await page.getByRole("button", { name: "直接核对执行计划" }).click();
   await page.getByLabel("选择 collection", { exact: true }).check();
   assert.equal(await page.getByRole("button", { name: "执行选中整理（1）" }).isEnabled(), true);
@@ -1562,7 +1562,7 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
   assert.equal(await page.getByLabel("选择 collection", { exact:true }).isChecked(), true);
   await page.getByText("collection/part1.MKV", {exact:true}).waitFor();
   for (const target of ["part1.MKV", "part1.chs.SRT", "part2.mp4", "part2.en.ass"]) {
-    await page.getByText(target, { exact: true }).waitFor();
+    await page.locator("span.font-medium").filter({hasText:target}).first().waitFor();
   }
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
   for (const width of [390, 1440]) {
@@ -1571,7 +1571,7 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
     await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-formats-${width}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
   }
   await page.getByRole("button", { name: "执行选中整理（1）" }).click();
-  await page.getByText("执行选中的 1 项整理，移动 2 个视频、2 个字幕至 /Archive 并按预演改名？杂项和原目录全部保留。仅整理 · 归档目标不在同步范围内", { exact: true }).waitFor();
+  await page.getByText("执行选中的 1 项整理，移动 2 个视频、2 个字幕至 /Archive 并按预演改名？杂项和原目录全部保留。仅整理 · 归档目标不在同步范围内", { exact: false }).waitFor();
   await page.getByRole("dialog", { name: "确认操作" }).getByRole("button", { name: "取消", exact: true }).click();
   assert.equal(requests.length, 0);
 });
@@ -2117,7 +2117,7 @@ test("organizer AI provider settings never echo keys and preserve blank replacem
       return {json:settings};
     }
   }});
-  await go(page,"storage/organizer");await page.getByRole("button",{name:"AI 接口设置",exact:true}).click();
+  await go(page,"settings/ai");await page.getByRole("button",{name:"AI 接口设置",exact:true}).click();
   let dialog=page.getByRole("dialog",{name:"AI 命名接口",exact:true});
   await dialog.getByText("完整接口地址",{exact:true}).waitFor();
   await dialog.getByRole("textbox").nth(0).fill("https://example.test/v1/chat/completions");await dialog.getByRole("textbox").nth(1).fill("fixture-model");await dialog.locator('input[type="password"]').fill("PRIVATE-AI-KEY");
@@ -2145,7 +2145,7 @@ test("organizer provider probe tests the draft explicitly without saving or auto
       return {json:settings};
     }
   }});
-  await go(page, "storage/organizer"); await page.getByRole("button",{name:"AI 接口设置",exact:true}).click();
+  await go(page, "settings/ai"); await page.getByRole("button",{name:"AI 接口设置",exact:true}).click();
   const dialog = page.getByRole("dialog",{name:"AI 命名接口",exact:true});
   const testButton = dialog.getByRole("button",{name:"测试 AI 接口",exact:true});
   assert.equal(await testButton.isDisabled(),true);
@@ -2312,7 +2312,7 @@ test("empty download and organizer pages open account setup and return to their 
     await go(page, `storage/${source}`);
     const add = page.getByRole("link", { name: "添加网盘账号", exact: true });
     await add.waitFor();
-    assert.equal(await page.getByRole("button", { name: "新增规则" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "新增收件箱" }).count(), 0);
     await add.click();
     const dialog = page.getByRole("dialog", { name: "添加网盘账号" });
     await dialog.getByLabel("115 App ID").waitFor();
@@ -2645,9 +2645,8 @@ test("recovery protection blocks download shortcuts and organizer write access",
   assert.equal(await page.getByRole("button",{name:"添加下载",exact:true}).isDisabled(),true);
   await page.setViewportSize({width:360,height:780});
   assert.equal(await page.getByRole("button",{name:"添加下载",exact:true}).isDisabled(),true);
-  await go(page,"settings/security");
-  await page.getByText("维护或恢复保护中，暂不可更改整理写入权限。").waitFor();
-  assert.equal(await page.getByRole("button",{name:"开启全局整理写入"}).isDisabled(),true);
+  await go(page,"storage/organizer");
+  await page.getByText("维护或恢复保护中，暂不可执行整理。").waitFor();
 });
 
 test("primary navigation keeps legacy areas and detail links under their new owners", async t => {
@@ -3115,35 +3114,21 @@ test("server details link to bound diagnostics and keep the internal host out of
   assert.equal(await page.getByRole("link",{name:"检查播放连接"}).getAttribute("href"),"#/settings/diagnostics?task_id=a&media_server_id=srv-1");
 });
 
-test("organizer write permission toggles directly in Web UI with confirmation", async t=>{
-  let web=false;
-  const writes=[];
-  const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
-    const path=new URL(req.url()).pathname;
-    if(path==="/api/v1/organizer/rules")return {json:{rules:[],web_enabled:web,write_enabled:web,write_revision:"v1"}};
-    if(path==="/api/v1/organizer/write"){
-      writes.push(req.postDataJSON());
-      web=req.postDataJSON().enabled;
-      return {json:{write_enabled:web}};
-    }
+test("organizer separates inbox and policy actions with no global grant", async t=>{
+  const requests=[];
+  const page=await consolePage(t,{extra:{"/api/v1/organizer/rules":{rules:[organizerRule,{...organizerRule,id:"p",name:"家庭策略",manual:true}]}},handle(req){
+    if(req.url().includes("/organizer/write")) requests.push(req.method());
   }});
   await go(page,"storage/organizer");
-  await page.getByRole("link",{name:"管理整理写入权限"}).click();
+  await page.getByRole("button",{name:"新增收件箱"}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"去网盘选择"}).count(),0);
+  await page.getByRole("tab",{name:"整理策略",exact:true}).click();
+  await page.getByRole("button",{name:"去网盘选择"}).waitFor();
+  assert.equal(await page.getByText("整理写入权限").count(),0);
+  await go(page,"settings/security");
   await page.waitForURL("**/#/settings/security");
-  const panel=page.getByLabel("整理写入权限");
-  const enable=panel.getByRole("button",{name:"开启全局整理写入"});
-  await panel.getByText("仅预演",{exact:true}).waitFor();
-  await enable.click();
-  const dialog=page.getByRole("dialog");
-  await dialog.getByRole("button",{name:"取消"}).click();
-  assert.deepEqual(writes,[]);
-  await enable.click();
-  await dialog.getByRole("button",{name:"确认",exact:true}).click();
-  await panel.getByText("允许整理写入",{exact:true}).waitFor();
-  assert.deepEqual(writes,[{enabled:true,revision:"v1"}]);
-  await panel.getByRole("button",{name:"关闭全局整理写入"}).click();
-  await panel.getByText("全局写入 · 已关闭").waitFor();
-  assert.deepEqual(writes[1],{enabled:false,revision:"v1"});
+  assert.equal(await page.getByText(/全局整理写入/).count(),0);
+  assert.deepEqual(requests,[]);
 });
 
 test("task list scan waits for explicit submission and opens the accepted request", async t=>{
@@ -3274,7 +3259,7 @@ test("organizer suggests a rule name and catches overlapping directories before 
   }});
   await go(page,"storage/organizer");
   const click=name=>page.getByRole("button",{name,exact:true}).click();
-  await click("新增规则");
+  await click("新增收件箱");
   const pick=async (which,name)=>{
     await click("选择"+which);
     await click(name);
@@ -3306,7 +3291,7 @@ test("organizer directory comparison reflects selection without issuing a write"
   await go(page,"storage/organizer");
   await page.getByRole("button",{name:"直接核对执行计划"}).click();
   const tree=page.locator("details").filter({hasText:"对比整理前后目录"});
-  await tree.locator("summary").click();
+  assert.equal(await tree.evaluate(el=>el.open),true);
   await tree.getByText("Season 01/",{exact:true}).waitFor();
   await tree.getByText("ABP-123-C.mp4",{exact:true}).waitFor();
   await page.getByLabel("选择 Show",{exact:true}).check();
@@ -3332,7 +3317,7 @@ test("a failed server list does not send users to create another server", async 
   assert.equal(await page.getByRole("link",{name:"按需连接媒体服务器"}).count(),0);
 });
 
-test("organizer shares a folder only within the current group and resets selection after preview", async t => {
+test("organizer shares a folder only within the current group and retains eligible selections after naming", async t => {
   const source = organizerPlan.items[0].source;
   const videos = ["S01E01","S02E01"].map((name,i)=>({file_id:String(100+i),name:name+".mp4"}));
   const other = {file_id:"200",name:"Other.mp4"};
@@ -3367,8 +3352,9 @@ test("organizer shares a folder only within the current group and resets selecti
   await share.click();
   assert.equal(writes.length,0);
   await page.getByRole("button",{name:"应用命名修改"}).click();
-  await page.getByText("已选 0 项",{exact:true}).waitFor();
-  assert.equal(await select.isChecked(),false);
+  await page.getByText("待预演修改 · 2 个视频").waitFor({state:"hidden"});
+  await page.getByText("已选 1 项",{exact:true}).waitFor();
+  assert.equal(await select.isChecked(),true);
   assert.deepEqual(writes,[{plan_hash:plan.plan_hash,retry_ai:false,
     edits:videos.map(v=>({file_id:v.file_id,folder_name:"新目录",file_stem:v.name.slice(0,-4)}))}]);
 });
@@ -5243,12 +5229,13 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   await editor.getByLabel("选择归档目标目录").click();
   await editor.getByRole("button",{name:/归档目录/}).filter({hasText:"归档目录"}).click();
   await editor.getByRole("button",{name:"选择当前目录"}).click();
-  await editor.getByText(/视频筛选 ·/).click();
+  await editor.getByRole("tab",{name:"附属文件与清理"}).click();
   await editor.getByLabel("杂项清理方式").selectOption("DELETE");
   await editor.getByText(/其余图片、NFO 和未匹配字幕保留原位/).waitFor();
   assert.equal(await editor.getByRole("switch",{name:/保留图片/}).count(),0);
   await editor.getByRole("switch",{name:"同名 NFO 跟随视频"}).click();
   await editor.getByRole("switch",{name:"字幕跟随视频"}).click();
+  await editor.getByRole("tab",{name:"命名规则"}).click();
   await button("添加 LTX 后缀").click();
   await button("自定义附加策略").click();
   assert.equal(await button("保存策略").isDisabled(),true);
@@ -5514,15 +5501,15 @@ test("suggested output creates one child only on save and refuses an existing en
   assert.deepEqual(writes,[["/api/v1/output-directories",{parent:"",name:"Movies"}]]);
 });
 
-test("organizer requires a new inventory after reopening writes", async t => {
-  const rule = {...organizerRule, enabled:true, config:{...organizerRule.config, auto_execute:true}, baseline_revision:"old"};
+test("disabled inbox requires new inventory before authorization", async t => {
+  const rule = {...organizerRule, enabled:false, config:{...organizerRule.config, auto_execute:true}};
   const writes = [];
   const page = await consolePage(t, {handle(req) {
     const path = new URL(req.url()).pathname;
-    if (path === "/api/v1/organizer/rules") return {json:{rules:[rule],web_enabled:true,write_enabled:true,write_revision:"new"}};
+    if (path === "/api/v1/organizer/rules") return {json:{rules:[rule]}};
     if (path === "/api/v1/organizer/rules/org1" && req.method() === "PATCH") {
       writes.push(req.postDataJSON());
-      Object.assign(rule,{baseline_revision:"new",protected_count:3});
+      Object.assign(rule,{enabled:true,baseline_revision:"new",protected_count:3});
       return {json:rule};
     }
   }});
@@ -5699,7 +5686,8 @@ test("inline AI setup updates choices without saving the policy or authorizing a
 
 test("mobile composer explains automatic archive gates and rejects ambiguous receipts", async t => {
   const rule = {...organizerRule, config:{...organizerRule.config,auto_execute:true},baseline_revision:"v1"};
-  const rules = {rules:[rule],write_revision:"v1",write_enabled:false};
+  const rules = {rules:[rule]};
+  rule.baseline_revision = null;
   const source = account("acct","网盘");
   const output = task("movies","电影",{remote_root_path:"/Archive",summary:{
     ...task("movies","电影").summary,
@@ -5720,11 +5708,7 @@ test("mobile composer explains automatic archive gates and rejects ambiguous rec
   const dialog = page.getByRole("dialog",{name:"添加云下载任务"});
   await open.tap();
   await dialog.getByRole("button",{name:/下载收件箱/}).tap();
-  await dialog.getByText(/整理写入关闭/).waitFor();
   const refresh = () => page.evaluate(()=>window.dispatchEvent(new Event("vane:refresh")));
-  rules.write_enabled = true;
-  rule.baseline_revision = "old";
-  await refresh();
   await dialog.getByText(/请先核对存量/).waitFor();
   rule.baseline_revision = "v1";
   source.events.enabled = false;

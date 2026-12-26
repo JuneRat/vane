@@ -1,3 +1,6 @@
+import { flushSync } from "react-dom";
+import { Tabs } from "../../components/ui/Tabs";
+import { Modal } from "../../components/ui/Modal";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import series from "./series.json";
 import movie from "./movie.json";
@@ -87,8 +90,16 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
     return { ...d, config };
   });
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
+  const [tab, setTab] = useState("base");
+  const section = (key: string) => ({hidden:manual && tab !== key, "data-section":key, className:"space-y-4"});
   return <Drawer title={manual ? (rule ? "编辑整理策略" : "新增整理策略") : rule ? "编辑收件箱规则" : "新增收件箱规则"} size="lg" onClose={() => void close()}>
-    <form className="space-y-4" onSubmit={async (event) => {
+    <form className="space-y-4" onInvalidCapture={e=>{
+      if (!manual || e.currentTarget.querySelector("input:invalid,select:invalid,textarea:invalid") !== e.target) return;
+      const target = e.target as HTMLElement;
+      const key = target.closest<HTMLElement>("[data-section]")?.dataset.section;
+      if (key) flushSync(()=>setTab(key));
+      target.closest("details")?.setAttribute("open","");
+    }} onSubmit={async (event) => {
       event.preventDefault(); if (busy || directoryIssue || editingAddon) return; setBusy(true); setError("");
       try {
         if (!manual && (!draft.source_dir_id || !draft.source_dir_path)) throw new Error("请选择收件箱目录");
@@ -97,7 +108,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
           throw new Error("请选择杂项回收目录");
         if (draft.config.ai_fallback_enabled && !draft.config.ai_provider_version) throw new Error("请选择 AI 命名服务或关闭 AI 兜底");
         if (draft.config.ai_fallback_enabled && draft.config.ai_allow_external && !await confirmAction("允许将命名失败的文件名和目录名发送给所选服务？请确认你信任该服务。")) return;
-        if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”自动移动和改名连续两次检查稳定的作品？目标为 ${draft.target_dir_path}。${archiveSummary(tasks,draft)}。${draft.config.ai_fallback_enabled ? "命名失败时将自动向所选 AI 服务发送必要的文件名和目录名。" : ""}只处理启用后新增的资源，已有文件和目录（含后续新增内容）保留原位。全局写入关闭时需在开启后核对存量。`)) return;
+        if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”自动移动和改名连续两次检查稳定的作品？目标为 ${draft.target_dir_path}。${archiveSummary(tasks,draft)}。${draft.config.ai_fallback_enabled ? "命名失败时将自动向所选 AI 服务发送必要的文件名和目录名。" : ""}只处理启用后新增的资源，已有文件和目录（含后续新增内容）保留原位。`)) return;
         const body = { ...draft };
         if (body.config.cleanup_mode !== "MOVE_TO_TRASH_DIR") { body.trash_dir_id = null; body.trash_dir_path = null; }
         if (linked.length && JSON.stringify(draft.config) !== JSON.stringify(rule?.config) &&
@@ -106,6 +117,9 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
       } catch (e) { setError(e instanceof Error ? e.message : "保存失败"); }
       finally { setBusy(false); }
     }}>
+      {manual && <Tabs label="策略编辑" value={tab} onChange={setTab}
+        items={[["base","基础与归档"],["naming","命名规则"],["cleanup","附属文件与清理"],["sample","样本测试"]]}/>}
+      <div {...section("base")}>
       <h3 className="text-sm font-semibold text-ink">1 · {manual ? "选择归档位置" : "选择来源和归档位置"}</h3>
       {manual && <p className="text-xs text-secondary">从网盘管理选择文件和文件夹后应用。原地改名无需归档目标。归档时可临时选择，指定杂项回收目录或追加目录时需先设默认目标。收件箱引用后使用各自的目标。</p>}
       {rule && !rule.policy_id && !rule.config.preserve_sidecars && rule.config.cleanup_mode !== "KEEP" &&
@@ -137,12 +151,14 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
             <Button type="button" aria-label={`选择${title}`} variant="secondary" disabled={!draft.account_id} onClick={() => setPicker(prefix)}>浏览</Button>
             {manual && prefix === "target" && draft.target_dir_id && <Button type="button" variant="ghost" onClick={() => setDraft({...draft,target_dir_id:"",target_dir_path:""})}>清除目标</Button>}
           </div></Field>
-          {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setError(""); setDraft({ ...draft, name: !named && prefix === "source" ? d.name.slice(0,128) : draft.name, config: prefix === "target" && !draft.policy_id ? { ...draft.config, append_folder: undefined } : draft.config, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
+          {picker === prefix && <Modal title={"选择"+title} onClose={()=>setPicker(null)}><DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setError(""); setDraft({ ...draft, name: !named && prefix === "source" ? d.name.slice(0,128) : draft.name, config: prefix === "target" && !draft.policy_id ? { ...draft.config, append_folder: undefined } : draft.config, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} /></Modal>}
         </div>;
       })}
+      </div>
       {directoryIssue && <p role="alert" className="text-sm text-warn">{directoryIssue}</p>}
       {draft.policy_id ? <p className="text-sm text-secondary">命名、归档方式和杂项处理沿用共享策略。选择独立配置可保留当前设置并解除引用。</p> : <>
-      <details className="space-y-3" open={initial.config.cleanup_mode !== "KEEP" || !sizeChoices.some(choice => choice.bytes === initial.config.min_video_bytes)}>
+      <div {...section("cleanup")}>
+      <details className="space-y-3" open={manual || initial.config.cleanup_mode !== "KEEP" || !sizeChoices.some(choice => choice.bytes === initial.config.min_video_bytes)}>
         <summary className="cursor-pointer text-sm font-medium text-ink">
           视频筛选 · {sizeChoices.find(choice => choice.bytes === draft.config.min_video_bytes)?.label ?? `${draft.config.min_video_bytes} 字节`} · {!manual && draft.config.cleanup_mode === "DELETE" ? "云端删除（仅预演）" : cleanupLabels[draft.config.cleanup_mode]}
         </summary>
@@ -175,6 +191,8 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
           </> : <p className="text-xs text-danger">预演会列出拟删除的杂项。此模式暂不支持执行。</p>
         )}
       </details>
+      </div>
+      <div {...section("naming")}>
       <h3 className="text-sm font-semibold text-ink">2 · 命名与入库</h3>
       {draft.config.layout === "SEASONS" && !draft.config.append_folder && (draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && <Switch label="同名剧集自动追加到已有目录" description="选择整个剧集库（如 /Series）作为归档目标时，新剧自动建目录，已有连载剧的新剧集、新季目录与后到字幕会安全追加到对应剧集目录，不覆盖已有文件。" checked={!!draft.config.merge_existing_folders} onChange={(v) => changeConfig({ merge_existing_folders: v })} />}
       {draft.config.layout !== "PRESERVE" && !draft.config.merge_existing_folders && (draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && draft.target_dir_path && <Switch label="追加到已选作品目录" description={draft.config.layout === "SEASONS" ? "请直接选择剧集主目录（如 Show (2024)）。新剧集与后到字幕会按 Season XX 追加到已有或新季目录，已有文件保持不动。" : "请直接选择含原版的作品文件夹。仅向该目录追加同一作品的新版本或后到字幕，已有文件保持不动。"} checked={!!draft.config.append_folder} onChange={(v) => changeConfig({ append_folder: v ? draft.target_dir_path.split("/").filter(Boolean).at(-1) : undefined })} />}
@@ -234,7 +252,9 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
       </details>
       {manual && <AddonEditor onEditing={setEditingAddon} config={draft.config} change={changeConfig}
         sources={rules.filter(r => r.manual && !r.retired_at && r.id !== rule?.id && r.account_id === draft.account_id)} />}
+      </div>
       </>}
+      <div {...section("base")}>
       {!manual && <>
         {(draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR")
           ? <Switch label="自动归档" description="仅在收到网盘事件后等待 60 秒检查，再等至少 60 秒复查。无事件授权时请手动整理。仅归档连续两次稳定的新增作品。下载未完成、冲突和隔离项保留原位。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
@@ -245,13 +265,16 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
       {!manual && draft.source_dir_id && !directoryIssue && <OrganizerLivePreview
         key={JSON.stringify([draft.account_id,draft.source_dir_id,draft.source_dir_path])} account={draft.account_id}
         source={{id:draft.source_dir_id,path:draft.source_dir_path}} target={draft.target_dir_path} config={draft.config} busy={busy} />}
-      <details onToggle={e => { if (!e.currentTarget.open) setTesting(false); }}>
+      </div>
+      <div {...section("sample")}>
+      <details open={manual || undefined} onToggle={e => { if (!e.currentTarget.open) setTesting(false); }}>
         <summary className="cursor-pointer text-sm font-medium text-ink">用样本测试整理规则</summary>
         <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => testing ? void preview.run(sampleBody) : setTesting(true)}>
         <Field><span>样本文件列表</span><Textarea className="font-mono" value={sample} onChange={(e) => setSample(e.target.value)} /></Field>
         {preview.result && <OrganizerPlanView key={preview.result.plan_hash} plan={preview.result} />}
         </RulePreview>
       </details>
+      </div>
       {error && <p role="alert" className="text-xs text-danger wrap-anywhere">{error}</p>}
       <div className="sticky bottom-0 space-y-2 rounded-lg border border-line bg-surface p-3">
       <p className="text-xs text-secondary wrap-anywhere">{manual ? "手动选择" : draft.source_dir_path || "未选收件箱"} → {draft.target_dir_path || (manual ? "原地改名或临时选目标" : "未选归档目录")} · {draft.config.auto_execute ? "自动归档" : "手动确认"}</p>

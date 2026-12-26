@@ -8,7 +8,7 @@ async fn pending(fx: &Fixture) -> (SyncTask, journal::StoredExecution) {
     vane_server::library::suspend_for_test(&fx.app).await;
     let (account, _, preview, hash, selected) = setup(fx).await;
     let task = archive_task(fx, account).await;
-    enable_live(fx, true).await;
+
     let reserved =
         vane_server::organizer_execution::prepare_live(&fx.app, preview, &hash, selected)
             .await
@@ -81,7 +81,7 @@ async fn disposition_cancelled_preserves_claims_and_audit_releases_new_scopes_an
         assert_eq!(close_api(&fx,id,changed).await.1["error"]["code"],"organizer_revision_changed");
         let mut changed=body.clone();changed["expected_journal_hash"]=json!("0".repeat(64));
         assert_eq!(close_api(&fx,id,changed).await.0,409);
-        enable_live(&fx,false).await;
+
         let (status,value)=close_api(&fx,id,body.clone()).await; assert_eq!(status,200,"{value}");
         assert_eq!(close_api(&fx,id,body).await,(status,value.clone()));
         let closed=journal::get(&pool,id).await.unwrap().unwrap();
@@ -101,7 +101,7 @@ async fn disposition_cancelled_preserves_claims_and_audit_releases_new_scopes_an
         assert!(journal::request_resume(&pool,id).await.is_err());
         assert!(dispositions::get(&pool,id).await.unwrap().is_some());
         fx.app.shutdown(Duration::from_secs(1)).await;
-        let restarted=fixture(&pool).await;enable_live(&restarted,true).await;
+        let restarted=fixture(&pool).await;
         assert!(matches!(reserve_resume_live(&restarted.app,id).await,Err(ExecutionError::Disposed)));
         assert!(resume_offline(&restarted.app,id,Arc::new(AtomicBool::new(false))).await.is_err());
         assert!(!journal::blocks_task(&pool,task.id().as_uuid()).await.unwrap());
@@ -199,7 +199,7 @@ async fn disposition_allows_abandoning_inflight_and_rejects_completed_execution(
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let (_, _, preview2, hash2, selected2) = setup(&fx).await;
-        enable_live(&fx, true).await;
+
         let mut stored2 =
             vane_server::organizer_execution::prepare_live(&fx.app, preview2, &hash2, selected2)
                 .await
@@ -497,4 +497,42 @@ async fn disposition_releases_only_its_execution_when_another_claim_remains() {
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_upgrade_blocks_legacy_resume_and_retires_global_grant() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (_, stored) = pending(&fx).await;
+        let id = execution_id(&stored);
+        let snapshot = stored.journal.snapshot();
+        let rule = Uuid::parse_str(&snapshot.rule_id).unwrap();
+        let preview = Uuid::parse_str(&snapshot.preview_run_id).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("ALTER TABLE organizer_runs DROP COLUMN scoped_authorization")
+            .execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO application_settings(id,key,value) VALUES($1,'organizer_write','true')")
+            .bind(Uuid::now_v7()).execute(&mut *tx).await.unwrap();
+        sqlx::query("UPDATE organizer_rules SET config_json=config_json || $2 WHERE id=$1")
+            .bind(rule).bind(json!({"auto_execute":true,"inbox_baseline":{"revision":Uuid::now_v7(),"protected":["1"]}}))
+            .execute(&mut *tx).await.unwrap();
+        for statement in include_str!("../../../vane-db/migrations/2026122601_organizer_authorization.sql")
+            .split(';').filter(|sql| !sql.trim().is_empty()) {
+            sqlx::query(statement).execute(&mut *tx).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        let row = vane_db::repos::organizer::get(&pool,rule).await.unwrap().unwrap();
+        assert!(!row.enabled);
+        assert!(row.rule().unwrap().params().config.inbox_baseline.is_none());
+        assert!(!vane_db::repos::organizer::scoped_preview(&pool,preview).await.unwrap());
+        // Even restoring the same binding does not convert a legacy journal into a grant.
+        sqlx::query("UPDATE organizer_rules SET enabled=true, config_json=$2 WHERE id=$1")
+            .bind(rule).bind(serde_json::to_value(&stored.plan.snapshot().config).unwrap())
+            .execute(&pool).await.unwrap();
+        assert!(matches!(reserve_resume_live(&fx.app,id).await,Err(ExecutionError::BindingChanged)));
+        assert!(journal::get(&pool,id).await.unwrap().is_some());
+        assert_eq!(close_api(&fx,id,request(&stored)).await.0,200);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
 }

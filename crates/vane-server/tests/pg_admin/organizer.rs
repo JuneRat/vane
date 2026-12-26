@@ -115,7 +115,7 @@ async fn admitted_organizer_preview_waits_for_slow_account_slots() {
 
 #[tokio::test]
 #[ignore]
-async fn organizer_drafts_are_ephemeral_and_respect_write_gate() {
+async fn organizer_drafts_are_ephemeral_and_respect_maintenance() {
     event_cases::with_event_database(|pool|async move {
         let fx=fixture(&pool).await;chains(&fx);
         let account=create_account(&fx.app,"organizer-account").await;
@@ -131,11 +131,13 @@ async fn organizer_drafts_are_ephemeral_and_respect_write_gate() {
         let (_,rules)=admin_call(fx.app.clone(),"GET","/api/v1/organizer/rules",Some(TOKEN),None).await;
         assert!(plan["rule_hash"].is_string());
         assert_eq!(plan["rule_hash"], rules["rules"][0]["rule_hash"]);
+        vane_db::repos::recovery::pause(&pool).await.unwrap();
         let (status,blocked)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/runs/{run}/execute"),Some(TOKEN),Some(json!({"plan_hash":plan["plan_hash"],"selected_item_ids":[plan["items"][0]["item_id"]]}))).await;
-        assert_eq!(status,409);assert_eq!(blocked["error"]["code"],"organizer_write_disabled");
+        assert_eq!(status,409);assert_eq!(blocked["error"]["code"],"recovery_held");
+        vane_db::repos::recovery::resume(&pool).await.unwrap();
         assert_eq!(fx.storage.download_calls().len(),before);
         let (_,list)=admin_call(fx.app.clone(),"GET","/api/v1/organizer/rules",Some(TOKEN),None).await;
-        assert!(list["rules"][0]["latest_run"].is_null());assert_eq!(plan["draft"],true);assert_eq!(list["write_enabled"],false);
+        assert!(list["rules"][0]["latest_run"].is_null());assert_eq!(plan["draft"],true);assert!(list.get("write_enabled").is_none());
         let (status,updated)=admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),Some(json!({"name":"Renamed rule"}))).await;
         assert_eq!(status,200,"{updated}");assert_eq!(updated["config"]["cleanup_mode"],"DELETE");
         // Persist a custom, ordered capture pipeline; saved previews retain their original configuration.

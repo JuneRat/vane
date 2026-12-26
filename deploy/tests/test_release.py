@@ -228,7 +228,7 @@ class DeploymentBundleTests(unittest.TestCase):
                     self.assertEqual(tar.extractfile("vane-deploy/deploy/nas/" + source.name).read(),
                                      source.read_bytes())
                 self.assertNotIn("vane-deploy/deploy/nas_backup.py", names)
-                for example in ("inbox-organizer-release.compose.yml", "inbox-organizer-write-window.compose.yml",
+                for example in ("inbox-organizer-release.compose.yml",
                                 "inbox-organizer-numeric-pipeline.json"):
                     name = "vane-deploy/docs/examples/" + example
                     self.assertIn(name, names)

@@ -65,8 +65,7 @@ function outcome(account: Account, directory: Directory, rules?: OrganizerRules,
   const rule = matches[0];
   if (rule) {
     if (!rule.config?.auto_execute) return "等待手动整理 · " + rule.name;
-    if (!rules.write_enabled) return "整理写入关闭，文件将留在收件箱。";
-    if (!rule.baseline_revision || rule.baseline_revision !== rules.write_revision)
+    if (!rule.baseline_revision)
       return "自动整理暂停，请先核对存量。";
     if (!events) return "事件不可用，需手动整理。";
     return "新增资源稳定后自动归档至 " + rule.target_dir_path + " · " + archiveSummary(tasks, rule);

@@ -114,7 +114,7 @@ export type OrganizerRule = OrganizerDraft & {
   baseline_revision?: string;
   latest_run: { run_id: string; status: string; stats: { ready: number; items: number } } | null;
 };
-export type OrganizerRules = { web_enabled: boolean; write_revision: string | null; next?: string | null; rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };
+export type OrganizerRules = { next?: string | null; rules: OrganizerRule[] };
 export type OrganizerEntry = {
   file_id: string;
   parent_id: string;

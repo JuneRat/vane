@@ -352,7 +352,7 @@ async fn organizer_claims_block_current_and_new_libraries_until_verified_complet
         suspend_periodic_for_test(&fx.app).await;
         let (account, _, preview, hash, selected) = setup(&fx).await;
         let task = archive_task(&fx, account).await;
-        enable_live(&fx, true).await;
+
         let reservation =
             vane_server::organizer_execution::prepare_live(&fx.app, preview, &hash, selected)
                 .await
@@ -440,7 +440,7 @@ async fn verified_keep_dispatches_fixed_runs_and_readonly_pagination_separates_s
             0,
         )
         .await;
-        enable_live(&fx, true).await;
+
         fx.app.reload_servers().await.unwrap();
         let id = start_live(&fx, preview, &hash, selected).await;
         let stored = wait_execution(&fx, id).await;
@@ -455,7 +455,7 @@ async fn verified_keep_dispatches_fixed_runs_and_readonly_pagination_separates_s
         fx.storage.listing_paths.store(true, SeqCst);
         fx.storage.listing_calls.lock().unwrap().clear();
         fx.storage.ancestor_calls.lock().unwrap().clear();
-        enable_live(&fx, false).await; // Normal sync is independent of the organizer write gate.
+
         fx.app.reload_servers().await.unwrap();
         let ids = sync_request_ids(&pool, id).await;
         assert_eq!(ids.len(), 2);
@@ -870,7 +870,7 @@ async fn live_partial_cancelled_and_unknown_mkdir_results_never_capture_sync_wor
             let (account, _, preview, hash, selected) = setup(&fx).await;
             let task = archive_task(&fx, account).await;
             let p = provider(&fx, &wire, fault, 1, Arc::new(AtomicBool::new(false)), 0).await;
-            enable_live(&fx, true).await;
+
             let id = start_live(&fx, preview, &hash, selected).await;
             let stored = wait_execution(&fx, id).await;
             assert_eq!(stored.journal.snapshot().status, Status::NeedsReview);
@@ -906,7 +906,7 @@ async fn live_partial_cancelled_and_unknown_mkdir_results_never_capture_sync_wor
             0,
         )
         .await;
-        enable_live(&fx, true).await;
+
         let id = start_live(&fx, preview, &hash, selected).await;
         tokio::time::timeout(Duration::from_secs(5), async {
             while p.calls.load(SeqCst) < 2 {
@@ -1295,7 +1295,7 @@ async fn manual_batch(mode: &'static str) {
             0,
         )
         .await;
-        enable_live(&fx, true).await;
+
         fx.storage.listing_calls.lock().unwrap().clear();
         fx.storage.ancestor_calls.lock().unwrap().clear();
         fx.storage.listing_paths.store(true,std::sync::atomic::Ordering::Relaxed);
@@ -1398,7 +1398,7 @@ async fn organizer_priority_defers_only_same_account_rotations_and_releases_queu
         suspend_for_test(&fx.app).await;
         let (account, _, preview, hash, selected) = setup(&fx).await;
         let other = fx.insert_account("other-rotation").await;
-        enable_live(&fx, true).await;
+
         for (id, owner) in [("30", account), ("40", account), ("50", other)] {
             let path = format!("/Root{id}");
             fx.storage
@@ -1554,7 +1554,7 @@ async fn organizer_in_place_only_renames_selected_files() {
         }))).await;
         assert_eq!(code,201,"{rule}");
         let p=provider(&fx,&wire,Fault::None,0,Arc::new(AtomicBool::new(false)),0).await;
-        enable_live(&fx,true).await;
+
         let uri=format!("/api/v1/organizer/rules/{}/selection",rule["id"].as_str().unwrap());
         let selection=json!({"rename_only":true,"account_id":account.to_string(),"rule_hash":rule["rule_hash"],"parent_id":"10","parent_path":"/Inbox","ids":["100"]});
         let preview=||admin_call(fx.app.clone(),"POST",&uri,Some(TOKEN),Some(selection.clone()));
@@ -1603,7 +1603,7 @@ async fn organizer_in_place_updates_owned_root_files_once() {
         }))).await;
         assert_eq!(code,201,"{rule}");
         let p=provider(&fx,&wire,Fault::None,0,Arc::new(AtomicBool::new(false)),0).await;
-        enable_live(&fx,true).await;
+
         let uri=format!("/api/v1/organizer/rules/{}/selection",rule["id"].as_str().unwrap());
         let selection=json!({"rename_only":true,"account_id":account.to_string(),"rule_hash":rule["rule_hash"],"parent_id":"20","parent_path":"/Archive","ids":["100","101"]});
         let preview=||admin_call(fx.app.clone(),"POST",&uri,Some(TOKEN),Some(selection.clone()));
@@ -1700,7 +1700,7 @@ async fn organizer_in_place_renames_directory_without_touching_descendants() {
         }))).await;
         assert_eq!(code,201,"{rule}");
         let p=provider(&fx,&wire,Fault::None,0,Arc::new(AtomicBool::new(false)),0).await;
-        enable_live(&fx,true).await;
+
         let uri=format!("/api/v1/organizer/rules/{}/selection",rule["id"].as_str().unwrap());
         let selection=json!({"rename_only":true,"account_id":account.to_string(),"rule_hash":rule["rule_hash"],"parent_id":"20","parent_path":"/Archive","ids":["50"]});
         let preview=||admin_call(fx.app.clone(),"POST",&uri,Some(TOKEN),Some(selection.clone()));
@@ -1801,7 +1801,7 @@ async fn organizer_in_place_recovers_lost_reply_without_a_default_target() {
         }))).await;
         assert_eq!(code,201,"{rule}");
         let p=provider(&fx,&wire,Fault::LostReply,1,Arc::new(AtomicBool::new(false)),0).await;
-        enable_live(&fx,true).await;
+
         let uri=format!("/api/v1/organizer/rules/{}/selection",rule["id"].as_str().unwrap());
         let selection=json!({"rename_only":true,"account_id":account.to_string(),"rule_hash":rule["rule_hash"],"parent_id":"10","parent_path":"/Inbox","ids":["100"]});
         let preview=||admin_call(fx.app.clone(),"POST",&uri,Some(TOKEN),Some(selection.clone()));
