@@ -942,7 +942,9 @@ test("115 driver App ID lives in Storage -> Drivers and supports quick setup ins
   await modal.getByLabel("115 App ID").fill("100197369");
   await modal.getByRole("button", { name: "保存 App ID" }).click();
   await page.getByRole("status").filter({ hasText: "115 驱动 App ID 已保存" }).waitFor();
-  await modal.getByText("100197369").waitFor();
+  await modal.getByLabel("账号名称").waitFor();
+  assert.ok(await modal.getByRole("checkbox", {name:/开启事件同步/}).isChecked());
+  assert.equal(await modal.getByText(/App ID|100197369/).count(), 0);
   assert.equal(appSetting.app_id, "100197369");
   await modal.getByRole("button", { name: "关闭" }).click();
 
@@ -2307,7 +2309,8 @@ test("empty download and organizer pages open account setup and return to their 
     await add.click();
     const dialog = page.getByRole("dialog", { name: "添加网盘账号" });
     await dialog.getByLabel("115 App ID").waitFor();
-    assert.ok(await dialog.getByRole("checkbox", { name: /开启事件同步/ }).isChecked());
+    assert.equal(await dialog.getByRole("checkbox", { name: /开启事件同步/ }).count(), 0);
+    assert.equal(await dialog.getByLabel("账号名称").count(), 0);
     assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
     if (source === "downloads") {
       await page.screenshot({ path: new URL("../../target/web-console-review/add-account-mobile.png", import.meta.url).pathname, animations: "disabled" });
@@ -3684,11 +3687,11 @@ test("invalid App ID opens the inline editor and permits a fresh QR session", as
   await go(page, "storage/sources");
   await page.getByRole("button", {name:"添加网盘账号"}).click();
   await page.getByLabel("账号名称").fill("测试账号");
-  await page.getByText("123", {exact:true}).waitFor();
+  assert.equal(await page.getByRole("dialog").getByText(/App ID/).count(),0);
   await page.getByRole("button", {name:"生成授权二维码"}).click();
   await page.getByLabel("115 App ID").fill("456");
   await page.getByRole("button", {name:"保存 App ID"}).click();
-  await page.getByText("456", {exact:true}).waitFor();
+  await page.getByLabel("115 App ID").waitFor({state:"hidden"});
   await page.getByText("请使用 115 手机端扫码并确认").waitFor();
   assert.equal(starts, 2);
   assert.equal(app_id, "456");
@@ -5920,4 +5923,27 @@ test("both themes keep normal text legible on panels and solid buttons", async t
     check("#ffffff", colors["danger-solid"]);
     check(colors.accent, colors["accent-soft"]);
   }
+});
+
+test("multiple drive cards never probe the cloud until one space query is requested", async t => {
+  const calls = [];
+  const page = await consolePage(t, {
+    extra: { "/api/v1/accounts": [account("one","账号一"), account("two","账号二")] },
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (/\/(profile|directories|offline-tasks|offline-quota)$/.test(path)) {
+        calls.push([req.method(), path]);
+        return {json:{user:{used_bytes:"100",total_bytes:"200"},updated_at:"2026-12-06T04:00:00Z"}};
+      }
+    },
+  });
+  await go(page,"storage/sources");
+  const card = page.getByRole("article", {name:"网盘账号 账号二"});
+  await card.waitFor();
+  await page.getByLabel("刷新数据").click();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(calls, []);
+  await card.getByRole("button",{name:"查询空间"}).click();
+  await card.getByText(/已用/).waitFor();
+  assert.deepEqual(calls, [["POST","/api/v1/accounts/two/profile"]]);
 });

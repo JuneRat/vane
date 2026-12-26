@@ -5,7 +5,7 @@ import { Button } from "../ui/Button";
 import { Input } from "../ui/FormControls";
 import { confirmAction } from "../ui/ConfirmDialog";
 import { toast } from "../ui/Toast";
-import { ArrowUpRight, Check, KeyRound, Pencil, Trash2 } from "lucide-react";
+import { Check, KeyRound, Pencil, Trash2 } from "lucide-react";
 
 export type Open115Settings = {
   app_id: string | null;
@@ -18,14 +18,12 @@ export function Open115AppIdInline({
   onSaved,
   defaultOpen = false,
   mode = "full",
-  onNavigateSettings,
 }: {
   value?: Open115Settings;
   call: Call;
   onSaved: (next: Open115Settings) => void | Promise<unknown>;
   defaultOpen?: boolean;
   mode?: "full" | "auth-guard";
-  onNavigateSettings?: () => void;
 }) {
   const [editing, setEditing] = useState<boolean | null>(
     defaultOpen ? true : null,
@@ -95,57 +93,42 @@ export function Open115AppIdInline({
     );
   }
 
-  if (!isEditing && value.app_id) {
+  if (mode === "full" && !isEditing && value.app_id) {
     return (
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-subtle/50 px-3 ${
-          mode === "auth-guard" ? "py-2" : "py-2.5"
-        }`}
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-subtle/50 px-3 py-2.5"
       >
         <div className="flex min-w-0 items-center gap-2 text-xs">
           <KeyRound size={13} className="shrink-0 text-accent" />
           <span className="text-muted">
-            {mode === "auth-guard" ? "使用 115 驱动 App ID" : "115 OpenAPI App ID"}
+            115 OpenAPI App ID
           </span>
           <code className="font-mono font-semibold text-ink">{value.app_id}</code>
         </div>
         <div className="flex items-center gap-1">
-          {mode === "auth-guard" ? onNavigateSettings && (
-            <a
-              href="#/storage/drivers"
-              onClick={() => onNavigateSettings?.()}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent-soft/60 hover:no-underline"
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setDraft(value.app_id || "");
+              setEditing(true);
+            }}
+          >
+            <Pencil size={12} />
+            修改
+          </Button>
+          {value.source === "database" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => void clear()}
             >
-              驱动配置
-              <ArrowUpRight size={11} />
-            </a>
-          ) : (
-            <>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setDraft(value.app_id || "");
-                  setEditing(true);
-                }}
-              >
-                <Pencil size={12} />
-                修改
-              </Button>
-              {value.source === "database" && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => void clear()}
-                >
-                  <Trash2 size={12} />
-                  清除
-                </Button>
-              )}
-            </>
+              <Trash2 size={12} />
+              清除
+            </Button>
           )}
         </div>
       </div>
@@ -166,7 +149,7 @@ export function Open115AppIdInline({
               ? "115 驱动尚未配置 App ID，可在此快捷补填"
               : "填写 115 OpenAPI App ID"}
         </span>
-        {value.app_id && (
+        {mode === "full" && value.app_id && (
           <Button
             type="button"
             variant="ghost"

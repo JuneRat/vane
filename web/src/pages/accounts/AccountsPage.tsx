@@ -1,4 +1,5 @@
-import { AccountProfile } from "./AccountProfile";
+import { Open115AppIdInline, type Open115Settings } from "../../components/domain/Open115AppIdInline";
+import { AccountProfile, AccountSpace } from "./AccountProfile";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { useState } from "react";
 import { useConsole, usePageAction } from "../../lib/console";
@@ -7,7 +8,7 @@ import { resolveRoute } from "../../lib/navigation";
 import { expiry, expiryTone } from "../../lib/format";
 import { accountStatuses, accountTones } from "../../lib/labels";
 import {
-  driverOf, eventLogin, open115,
+  driverOf, eventLogin, loginDrivers,
   supportsOfflineDownload, supportsOrganizer,
 } from "../../lib/drivers";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -43,7 +44,7 @@ export function AccountsPage() {
     ),
     tasks = usePollingQuery<Task[]>(
       call,
-      accountId ? "/api/v1/sync-tasks" : null,
+      "/api/v1/sync-tasks",
     );
   const { act } = usePageAction(query.reload);
   const add = !accountId && route.query.get("add");
@@ -54,8 +55,9 @@ export function AccountsPage() {
   const account =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
   const catalog = usePollingQuery<RegisteredDriver[]>(call, accountId ? null : "/api/v1/drivers");
-  const activeDriver = driverOf(accountId ? account : catalog.data?.find(d => d.driver_kind === open115.id));
-  const canLogin = activeDriver.capabilities.deviceLogin;
+  const drivers = accountId ? [driverOf(account)].filter(d => d.capabilities.deviceLogin) : loginDrivers(catalog.data);
+  const activeDriver = driverOf(account);
+  const canLogin = drivers.length > 0;
 
   const openAuthorization = () => setModal(true);
 
@@ -275,7 +277,7 @@ export function AccountsPage() {
             <EmptyState
               icon={Cloud}
               title="尚未接入任何网盘账号"
-              description={canLogin ? "添加 115 账号时，可在弹窗内填写 App ID，再扫码授权。" : undefined}
+              description={canLogin ? "添加账号时按提示完成授权。" : undefined}
               action={canLogin &&
                 <Button onClick={openAuthorization}>
                   <Plus size={14} />
@@ -340,6 +342,8 @@ export function AccountsPage() {
 
                     </div>
 
+                    {tasks.data && <p className="text-sm text-secondary">{tasks.data.filter(t => t.account_id === a.id).length} 个同步目录</p>}
+                    {drv.capabilities.profile && <AccountSpace key={a.token_version} account={a} />}
                     <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
                       {a.status === "ACTIVE" && supportsOrganizer(a) && drv.capabilities.sync && <ButtonLink size="sm" variant="primary" href={href("storage/files", {account_id:a.id})}>文件管理</ButtonLink>}
                       {supportsOfflineDownload(a) && (
@@ -371,22 +375,40 @@ export function AccountsPage() {
 
       {canLogin && (modal || destination) && (
         <AccountAuthorization account={account} list={Array.isArray(query.data) ? list : undefined}
-          activeDriver={activeDriver} act={act} onClose={closeModal} onCreated={completeAuthorization} allowNavigation />
+          drivers={drivers} act={act} onClose={closeModal} onCreated={completeAuthorization} />
       )}
     </div>
   );
 }
 
-export function AccountAuthorization({ account, list, activeDriver, act, onClose, onCreated: completeAuthorization, allowNavigation }: {
+type AuthorizationProps = {
   account?: Account;
   list?: Account[];
-  activeDriver: ReturnType<typeof driverOf>;
   act: import("../../api").Action;
   onClose: () => void;
   onCreated: (id?: string) => void;
-  allowNavigation?: boolean;
-}) {
+};
+
+type Driver = ReturnType<typeof driverOf>;
+
+export function AccountAuthorization({ drivers, ...props }: AuthorizationProps & { drivers: Driver[] }) {
+  const [choice, choose] = useState<string>();
+  const driver = choice ? drivers.find(d => d.id === choice) : drivers.length === 1 ? drivers[0] : undefined;
+  if (!driver) return (
+    <Modal title="选择网盘类型" size="md" onClose={props.onClose}>
+      {drivers.map(d => <Button key={d.id} onClick={() => choose(d.id)}>{d.name}</Button>)}
+    </Modal>
+  );
+  return <DeviceAuthorization key={driver.id} {...props} activeDriver={driver} />;
+}
+
+function DeviceAuthorization({ account, list, activeDriver, act, onClose, onCreated: completeAuthorization }:
+  AuthorizationProps & { activeDriver: Driver }) {
   const { call } = useConsole();
+  const settings = usePollingQuery<Open115Settings>(call, "/api/v1/settings/" + activeDriver.id);
+  const [invalid, setInvalid] = useState(false);
+  const [saved, setSaved] = useState<Open115Settings>();
+  const config = saved ?? settings.data;
   const [includeEvents, setIncludeEvents] = useState(!account || !!account.events?.enabled),
     [authName, setAuthName] = useState(account?.name),
     [authActive, setAuthActive] = useState(false),
@@ -401,54 +423,62 @@ export function AccountAuthorization({ account, list, activeDriver, act, onClose
   return (
     <Modal
       title={account ? `更新登录 · ${account.name}` : "添加网盘账号"}
-      description={
-        account
-          ? `当前驱动：${activeDriver.name}（${activeDriver.authLabel}）`
-          : "请用 115 手机客户端扫码。已添加的账号请在详情页更新登录。"
-      }
+      description={`${activeDriver.name} · ${config?.app_id && !invalid ? activeDriver.authLabel : "驱动配置"}`}
       size="md"
       onClose={() => { if (!authSaving) onClose(); }}
     >
       <div className="space-y-4">
-        {canCombine && (
-          <label className="flex items-start gap-2 text-sm text-ink">
-            <input type="checkbox" className="mt-1" checked={combined}
-              disabled={authSaving || authActive}
-              onChange={e => setIncludeEvents(e.target.checked)} />
-            <span>{account ? "同时更新并开启事件同步" : "开启事件同步（推荐）"}
-              <span className="block text-xs text-muted">
-                {combined ? "自动发现网盘文件变化，一次扫码即可完成两项授权。"
-                  : account ? "仅更新基础授权，保留现有事件同步设置。"
-                  : "可正常播放和手动同步。自动发现需要单独开启事件同步。"}
-              </span>
-            </span>
-          </label>
-        )}
-        {combined ? (
-          <CombinedAuthFlow
-            name={authName ?? suggested}
-            onNameChange={setAuthName}
-            onActiveChange={setAuthActive}
-            onBasic={() => setIncludeEvents(false)}
-            account={account}
-            call={call}
-            act={act}
-            onSaving={setAuthSaving}
-            onNavigateSettings={allowNavigation ? onClose : undefined}
-            onCreated={completeAuthorization}
-          />
-        ) : (
-          <QrAuthFlow
-            name={authName ?? suggested}
-            onNameChange={setAuthName}
-            onActiveChange={setAuthActive}
-            account={account}
-            call={call}
-            act={act}
-            onNavigateSettings={allowNavigation ? onClose : undefined}
-            onCreated={completeAuthorization}
-          />
-        )}
+        {settings.error && !config ? <div role="alert">{settings.error} <Button onClick={() => void settings.reload()}>重试</Button></div>
+          : !config ? <p role="status">正在读取驱动配置…</p>
+          : invalid || !config.app_id ? <>
+            {invalid && <p role="alert">App ID 无效，请修改后重新授权。</p>}
+            <Open115AppIdInline value={config} call={call} mode="auth-guard" defaultOpen
+              onSaved={next => { setSaved(next); setInvalid(false); }} />
+          </> : <>
+            {canCombine && (
+              <label className="flex items-start gap-2 text-sm text-ink">
+                <input type="checkbox" className="mt-1" checked={combined}
+                  disabled={authSaving || authActive}
+                  onChange={e => setIncludeEvents(e.target.checked)} />
+                <span>{account ? "同时更新并开启事件同步" : "开启事件同步（推荐）"}
+                  <span className="block text-xs text-muted">
+                    {combined ? "自动发现网盘文件变化，一次扫码即可完成两项授权。"
+                      : account ? "仅更新基础授权，保留现有事件同步设置。"
+                      : "可正常播放和手动同步。自动发现需要单独开启事件同步。"}
+                  </span>
+                </span>
+              </label>
+            )}
+            {combined ? (
+              <CombinedAuthFlow
+                name={authName ?? suggested}
+                onNameChange={setAuthName}
+                onActiveChange={setAuthActive}
+                onBasic={() => setIncludeEvents(false)}
+                account={account}
+                call={call}
+                act={act}
+                onSaving={setAuthSaving}
+                appId={config.app_id}
+                retryAfterSave={!!saved}
+                onInvalid={() => setInvalid(true)}
+                onCreated={completeAuthorization}
+              />
+            ) : (
+              <QrAuthFlow
+                name={authName ?? suggested}
+                onNameChange={setAuthName}
+                onActiveChange={setAuthActive}
+                account={account}
+                call={call}
+                act={act}
+                appId={config.app_id}
+                retryAfterSave={!!saved}
+                onInvalid={() => setInvalid(true)}
+                onCreated={completeAuthorization}
+              />
+            )}
+        </>}
       </div>
     </Modal>
   );

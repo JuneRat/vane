@@ -9,15 +9,21 @@ export const open115 = {
   summary: "通过 115 开放平台授权，多个账号可共用一个 App ID。",
 };
 
+const registry = new Map([[open115.id, open115]]);
+
+export function loginDrivers(catalog: RegisteredDriver[] = []) {
+  return catalog.map(driverOf).filter(driver => driver.capabilities.deviceLogin);
+}
+
 const unsupported = {
   id: "", name: "未知驱动", shortName: "未知驱动", authLabel: "暂不支持登录",
 };
 
 export function driverOf(account?: RegisteredDriver) {
-  const known = account?.driver_kind === open115.id;
+  const known = account && registry.get(account.driver_kind);
   const flags = known ? account?.capabilities : undefined;
   return {
-    ...(known ? open115 : unsupported),
+    ...(known ?? unsupported),
     capabilities: {
       sync: flags?.sync === true,
       incremental: flags?.incremental === true,

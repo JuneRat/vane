@@ -3,8 +3,6 @@ import { formatError } from "../../lib/format";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { ApiError, base, type Account, type Action, type Call } from "../../api";
-import { usePollingQuery } from "../../hooks/usePollingQuery";
-import { Open115AppIdInline, type Open115Settings } from "./Open115AppIdInline";
 import { Button } from "../ui/Button";
 import { Badge } from "../ui/Badge";
 import { Field, Input } from "../ui/FormControls";
@@ -46,7 +44,7 @@ export function CombinedAuthFlow({
   onCreated,
   onSaving,
   name, onNameChange, onActiveChange, onBasic,
-  onNavigateSettings,
+  appId, retryAfterSave, onInvalid,
 }: {
   account?: Account;
   call: Call;
@@ -57,9 +55,10 @@ export function CombinedAuthFlow({
   onActiveChange: (active: boolean) => void;
   onBasic: () => void;
   onSaving: (saving: boolean) => void;
-  onNavigateSettings?: () => void;
+  appId?: string;
+  retryAfterSave?: boolean;
+  onInvalid?: () => void;
 }) {
-  const settings = usePollingQuery<Open115Settings>(call, `${base}/settings/115`);
   const [session, setSession] = useState<Session | null>(null);
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -206,11 +205,10 @@ export function CombinedAuthFlow({
   const started = useRef<string | undefined>(undefined);
   const autoStart = useRef(start);
   autoStart.current = start;
-  const appId = settings.data?.app_id;
   useEffect(() => {
-    if (account || !appId || !name?.trim() || busy || started.current === appId) return;
+    if ((account && !retryAfterSave) || !appId || !name?.trim() || busy || started.current === appId) return;
     return visibleTimeout(() => void autoStart.current(), 500);
-  }, [appId, account, name, busy]);
+  }, [appId, account, name, busy, retryAfterSave]);
 
   async function start() {
     started.current = appId ?? undefined;
@@ -234,6 +232,7 @@ export function CombinedAuthFlow({
       show(next);
       setEpoch((n) => n + 1);
     } catch (e) {
+      if (seq === generation.current && e instanceof ApiError && e.code === "app_id_invalid") onInvalid?.();
       if (seq === generation.current) setError(formatError(e));
     } finally {
       running.current = false;
@@ -268,25 +267,12 @@ export function CombinedAuthFlow({
   }, [active, onActiveChange]);
   const saving = session?.state === "saving";
   const invalidAppId = session?.error_code === "app_id_invalid";
+  useEffect(() => {
+    if (invalidAppId) onInvalid?.();
+  }, [invalidAppId, onInvalid]);
 
   return (
     <section className="space-y-4">
-      {settings.loading && !settings.data ? (
-        <p className="text-xs text-muted">正在读取 115 驱动 App ID 配置…</p>
-      ) : (
-        <Open115AppIdInline
-          key={invalidAppId ? session.session_id : "configured"}
-          value={settings.data}
-          call={call}
-          mode="auth-guard"
-          defaultOpen={invalidAppId}
-          onNavigateSettings={onNavigateSettings}
-          onSaved={async () => {
-            await settings.reload();
-          }}
-        />
-      )}
-
       <form
         className="flex flex-wrap items-end gap-2.5 sm:flex-nowrap"
         onSubmit={(e) => {
@@ -305,7 +291,7 @@ export function CombinedAuthFlow({
             onChange={(e) => onNameChange(e.target.value)}
           />
         </Field>
-        <Button loading={busy} disabled={saving || !settings.data?.app_id}>
+        <Button loading={busy} disabled={saving || !appId}>
           {session ? <RefreshCw size={14} /> : <QrCode size={14} />}
           {session ? "重新生成二维码" : "生成授权二维码"}
         </Button>
@@ -331,7 +317,7 @@ export function CombinedAuthFlow({
               {labels[session.state] || "正在授权"}
             </p>
             <span className="font-mono text-[11px] text-muted">
-              App ID {session.app_id} · 到期{" "}
+              到期{" "}
               {new Date(session.expires_at).toLocaleTimeString("zh-CN", { hour12: false })}
             </span>
           </div>
@@ -382,12 +368,12 @@ export function CombinedAuthFlow({
           else onBasic();
         }}>改为仅授权基础功能</Button>
       )}
-      {(error || session?.error || settings.error) && (
+      {(error || session?.error) && (
         <p
           role="alert"
           className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger wrap-anywhere"
         >
-          {error || session?.error || settings.error}
+          {error || session?.error}
         </p>
       )}
     </section>

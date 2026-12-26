@@ -123,3 +123,38 @@ export function AccountProfile({ account }: { account: Account }) {
     </div>
   );
 }
+
+export function AccountSpace({ account }: { account: Account }) {
+  const { call } = useConsole();
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const user = snapshot?.user;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-secondary">
+      {user?.used_bytes && user.total_bytes && (
+        <span>已用 {bytes(user.used_bytes)} / {bytes(user.total_bytes)}
+          {snapshot?.updated_at && ` · ${date(snapshot.updated_at)}`}
+        </span>
+      )}
+      <Button size="sm" variant="ghost" loading={busy} disabled={account.status !== "ACTIVE"}
+        onClick={async () => {
+          if (busy) return;
+          setBusy(true);
+          setError("");
+          try {
+            const result = await call<Snapshot>(`/api/v1/accounts/${account.id}/profile`, "POST");
+            setSnapshot(result);
+            if (result.error || !result.user?.total_bytes) setError(result.error || "暂无空间信息");
+          } catch (e) {
+            setError(formatError(e));
+          } finally {
+            setBusy(false);
+          }
+        }}>
+        {snapshot ? "更新空间" : "查询空间"}
+      </Button>
+      {error && <span role="status">{error}</span>}
+    </div>
+  );
+}

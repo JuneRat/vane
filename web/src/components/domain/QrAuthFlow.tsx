@@ -11,8 +11,6 @@ import {
   type Call,
 } from "../../api";
 import { Button } from "../ui/Button";
-import { usePollingQuery } from "../../hooks/usePollingQuery";
-import { Open115AppIdInline, type Open115Settings } from "./Open115AppIdInline";
 import { QrCode, RefreshCw } from "lucide-react";
 
 type Session = { id: string; qr?: string; expires: number; state: string };
@@ -34,7 +32,7 @@ export function QrAuthFlow({
   onCreated,
   kind = "openapi",
   name, onNameChange, onActiveChange,
-  onNavigateSettings,
+  appId, retryAfterSave, onInvalid,
 }: {
   account?: Account;
   call: Call;
@@ -44,12 +42,10 @@ export function QrAuthFlow({
   onNameChange?: (name: string) => void;
   onActiveChange?: (active: boolean) => void;
   kind?: "openapi" | "events";
-  onNavigateSettings?: () => void;
+  appId?: string;
+  retryAfterSave?: boolean;
+  onInvalid?: () => void;
 }) {
-  const settings = usePollingQuery<Open115Settings>(
-    call,
-    kind === "openapi" ? `${base}/settings/115` : null,
-  );
   const [session, setSession] = useState<Session | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -177,11 +173,10 @@ export function QrAuthFlow({
   const started = useRef<string | undefined>(undefined);
   const autoStart = useRef(start);
   autoStart.current = start;
-  const appId = settings.data?.app_id;
   useEffect(() => {
-    if (account || !appId || !name?.trim() || busy || started.current === appId) return;
+    if ((account && !retryAfterSave) || !appId || !name?.trim() || busy || started.current === appId) return;
     return visibleTimeout(() => void autoStart.current(), 500);
-  }, [appId, account, name, busy]);
+  }, [appId, account, name, busy, retryAfterSave]);
 
   async function start() {
     started.current = appId ?? undefined;
@@ -232,6 +227,7 @@ export function QrAuthFlow({
       }
       if (seq === generation.current) setSession(next);
     } catch (e) {
+      if (seq === generation.current && e instanceof ApiError && e.code === "app_id_invalid") onInvalid?.();
       if (seq === generation.current) setError(formatError(e));
     } finally {
       if (seq === generation.current) setBusy(false);
@@ -240,21 +236,6 @@ export function QrAuthFlow({
 
   return (
     <div className="space-y-4">
-      {kind === "openapi" &&
-        (settings.loading && !settings.data ? (
-          <p className="text-xs text-muted">正在读取 115 驱动 App ID 配置…</p>
-        ) : (
-          <Open115AppIdInline
-            value={settings.data}
-            call={call}
-            mode="auth-guard"
-            onNavigateSettings={onNavigateSettings}
-            onSaved={async () => {
-              await settings.reload();
-            }}
-          />
-        ))}
-
       <form
         className="flex flex-wrap items-end gap-2.5 sm:flex-nowrap"
         onSubmit={(e) => {
@@ -278,7 +259,7 @@ export function QrAuthFlow({
         <Button
           type="submit"
           loading={busy}
-          disabled={session?.state === "confirmed" || (kind === "openapi" && !settings.data?.app_id)}
+          disabled={session?.state === "confirmed" || (kind === "openapi" && !appId)}
         >
           {session ? <RefreshCw size={14} /> : <QrCode size={14} />}
           {session
@@ -318,12 +299,12 @@ export function QrAuthFlow({
           {stateLabels[session.state] || session.state}
         </p>
       )}
-      {(error || settings.error) && (
+      {(error) && (
         <p
           role="alert"
           className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger wrap-anywhere"
         >
-          {error || settings.error}
+          {error}
         </p>
       )}
     </div>

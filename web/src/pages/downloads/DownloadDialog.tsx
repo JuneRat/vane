@@ -10,7 +10,7 @@ import {
   type Task,
 } from "../../api";
 import { useConsole, usePageAction } from "../../lib/console";
-import { driverOf, open115, supportsOfflineDownload } from "../../lib/drivers";
+import { driverOf, loginDrivers, supportsOfflineDownload } from "../../lib/drivers";
 import { href } from "../../lib/router";
 import { formatError } from "../../lib/format";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -112,7 +112,7 @@ function Composer({
   const [selected, select] = useState<string | null>(initial || null);
   const [authorizing, authorize] = useState(false);
   const catalog = usePollingQuery<RegisteredDriver[]>(call, authorizing ? "/api/v1/drivers" : null);
-  const driver = driverOf(catalog.data?.find((d) => d.driver_kind === open115.id));
+  const drivers = loginDrivers(catalog.data).filter(d => d.capabilities.offlineDownload);
   const eligible = accounts.data?.filter((a) => a.status === "ACTIVE" && supportsOfflineDownload(a)) ?? [];
   const id = selected ?? (eligible.length === 1 ? eligible[0].id : "");
   // Freeze the initial choice so a background refresh cannot redirect a draft.
@@ -411,10 +411,10 @@ function Composer({
         </div>
       </Modal>
       {authorizing &&
-        (driver.capabilities.deviceLogin && driver.capabilities.offlineDownload ? (
+        (drivers.length > 0 ? (
           <AccountAuthorization
             list={accounts.data}
-            activeDriver={driver}
+            drivers={drivers}
             act={act}
             onClose={() => authorize(false)}
             onCreated={(created) => {
