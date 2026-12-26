@@ -496,6 +496,42 @@ test("login exchanges session, restores on reload, logs out and never persists t
   await page.getByRole("heading", { name: "登录控制台", exact: true }).waitFor();
 });
 
+test("replacing and revoking a session updates the other tab", async t => {
+  const page = await consolePage(t, { autoLogin: false });
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(5000);
+  await other.goto(page.url());
+  await other.getByLabel("管理员令牌", { exact: true }).waitFor();
+  await page.getByLabel("管理员令牌", { exact: true }).fill("test");
+  await page.getByRole("button", { name: "进入控制台" }).click();
+  await other.getByRole("heading", { name: "最近影片" }).waitFor();
+  await other.getByRole("button", { name: "退出" }).click();
+  await page.getByText(/此浏览器会话已在其他页面退出/).waitFor();
+  await page.getByLabel("管理员令牌", { exact: true }).waitFor();
+});
+
+test("drive navigation lists the root once and account settings do not browse again", async t => {
+  const reads = [];
+  const root = { id: "0", name: "", path: "/" };
+  const page = await consolePage(t, {
+    handle(req) {
+      const url = new URL(req.url());
+      if (url.pathname.endsWith("/directories")) {
+        reads.push([req.method(), url.pathname, url.searchParams.get("parent_id")]);
+        return { json: { current: root, breadcrumbs: [root], directories: [
+          { id: "10", name: "示例目录", path: "/示例目录" },
+        ], files: [], next_offset: null } };
+      }
+    },
+  });
+  assert.deepEqual(reads, []);
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "网盘", exact: true }).click();
+  await page.getByRole("button", { name: "示例目录", exact: true }).waitFor();
+  await go(page, "storage/sources");
+  await page.getByRole("heading", { name: "已连接的网盘账号" }).waitFor();
+  assert.deepEqual(reads, [["GET", "/api/v1/accounts/acct/directories", "0"]]);
+});
+
 test("Daily navigation, account tabs, current routes and Cmd+K palette work cleanly", async (t) => {
   const page = await consolePage(t);
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
@@ -1102,7 +1138,16 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
 });
 
 test("all workspaces and storage destinations fit 390px and 1440px in light and dark themes under strict CSP", async (t) => {
+  const root = { id: "0", name: "", path: "/" };
+  const conflict = managedFile("f1", { status: "CONFLICT_CREATE", remote_rel_path: "电影/示例影片.mkv" });
   const page = await consolePage(t, {
+    extra: {
+      "/api/v1/media-files": { items: [conflict], next: null },
+      "/api/v1/accounts/acct/directories": {
+        current: root, breadcrumbs: [root], directories: [{ id: "10", name: "示例目录", path: "/示例目录" }],
+        files: [], next_offset: null,
+      },
+    },
     runs: [{
       id: "r1", task_id: "a", mode: "EVENT", status: "COMPLETED", run_seq: 12,
       failed_dirs: 0, stats: { dirs: 2, created: 1 },
@@ -1110,7 +1155,7 @@ test("all workspaces and storage destinations fit 390px and 1440px in light and 
     }],
   });
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
-  const routes = ["overview", "tasks", "tasks/new", "tasks/a/sync", "tasks/a/media", "storage/sources", "storage/downloads", "storage/organizer", "storage/drivers", "media/servers", "activity/runs", "settings/notifications"];
+  const routes = ["overview", "tasks", "tasks/new", "tasks/a/sync", "tasks/a/media", "storage/files", "activity/files", "media/diagnostics", "storage/sources", "storage/downloads", "storage/organizer", "storage/drivers", "media/servers", "activity/runs", "settings/notifications"];
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     for (const theme of ["light", "dark"]) {
@@ -1121,7 +1166,10 @@ test("all workspaces and storage destinations fit 390px and 1440px in light and 
       for (const route of routes) {
         await go(page, route);
         await page.waitForTimeout(120);
-        if (route === "tasks" || route === "tasks/new" || route === "settings/notifications") {
+        if (route === "storage/files") await page.getByRole("button", { name: "示例目录", exact: true }).waitFor();
+        if (route === "activity/files") await page.locator("tr").filter({ hasText: conflict.remote_rel_path }).waitFor();
+        if (["tasks", "tasks/new", "settings/notifications", "storage/files", "storage/sources",
+          "storage/organizer", "activity/files", "media/diagnostics"].includes(route)) {
           await page.screenshot({ path: new URL(`../../target/web-console-review/${route.replace("/", "-")}-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
         }
         assert.equal(
