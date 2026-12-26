@@ -155,7 +155,8 @@ pub async fn save(
             if version.is_some() {
                 return Ok(Saved::Stale);
             }
-            super::accounts::insert_in(&mut tx, account, key).await?;
+            let (_, limits) = super::settings::open115_default_limits(&mut tx).await?;
+            super::accounts::insert_in(&mut tx, account, key, limits).await?;
             sqlx::query("INSERT INTO account_115_identities(account_id,user_id) VALUES($1,$2)")
                 .bind(id.as_uuid())
                 .bind(user)

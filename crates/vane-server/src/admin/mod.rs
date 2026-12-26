@@ -524,6 +524,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             axum::routing::delete(library::revoke),
         )
         .route("/api/v1/drivers", get(accounts::drivers))
+        .route(
+            "/api/v1/settings/115/default-limits",
+            get(accounts::defaults).put(accounts::save_defaults),
+        )
         .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
         .route(
             "/api/v1/accounts/{id}/profile",

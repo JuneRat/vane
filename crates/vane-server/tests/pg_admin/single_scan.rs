@@ -138,6 +138,26 @@ async fn single_scan_pins_app_id_checks_pkce_and_commits_separate_envelopes() {
             .0,
             401
         );
+        let defaults = "/api/v1/settings/115/default-limits";
+        let (status, mut draft) =
+            admin_call(fx.app.clone(), "GET", defaults, Some(TOKEN), None).await;
+        assert_eq!(status, 200);
+        draft["limits"]["list_qps"] = json!(0.5);
+        let (status, mut saved) = admin_call(
+            fx.app.clone(),
+            "PUT",
+            defaults,
+            Some(TOKEN),
+            Some(draft.clone()),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            admin_call(fx.app.clone(), "PUT", defaults, Some(TOKEN), Some(draft))
+                .await
+                .0,
+            409
+        );
         let first = start(&fx.app, "dual", None).await;
         let uri = path_for(&first);
         let pending = wait(&fx.app, &uri, &["pending"]).await;
@@ -180,6 +200,24 @@ async fn single_scan_pins_app_id_checks_pkce_and_commits_separate_envelopes() {
             Some("9223372036854775807")
         );
         let row = accounts::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(row.quota_params().unwrap().list_qps, 0.5);
+        saved["limits"]["list_qps"] = json!(1);
+        assert_eq!(
+            admin_call(fx.app.clone(), "PUT", defaults, Some(TOKEN), Some(saved))
+                .await
+                .0,
+            200
+        );
+        assert_eq!(
+            accounts::get(&pool, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .quota_params()
+                .unwrap()
+                .list_qps,
+            0.5
+        );
         let original = row.clone();
         assert_eq!(
             row.into_domain(&fx.app.key)

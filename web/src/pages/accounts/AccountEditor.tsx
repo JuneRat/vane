@@ -1,3 +1,4 @@
+import { QuotaFields } from "../../components/domain/QuotaFields";
 import {
   Input,
   Select,
@@ -16,20 +17,6 @@ import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 
 type Props = { call: Call; act: Action; onCreated?: () => void };
-
-const quotaFields: Record<
-  string,
-  { label: string; min: number; max: number; step: string }
-> = {
-  list_qps: { label: "目录列举速率（次/秒）", min: 0.001, max: 100, step: "any" },
-  downurl_qps: { label: "取链速率（次/秒）", min: 0.001, max: 100, step: "any" },
-  qpm: { label: "每分钟取链上限", min: 1, max: 4294967295, step: "1" },
-  qph: { label: "每小时取链上限", min: 1, max: 4294967295, step: "1" },
-  p0_reserve_ratio: { label: "播放保留比例（0.35–0.90）", min: 0.35, max: 0.9, step: "any" },
-  p2_max_hour_utilization: { label: "后台小时配额上限（0–1）", min: 0.001, max: 1, step: "any" },
-  sync_cooldown_secs: { label: "同步冷却（秒）", min: 1, max: 86400, step: "1" },
-  playback_cooldown_secs: { label: "播放冷却（秒）", min: 1, max: 86400, step: "1" },
-};
 
 export function AccountEditor({
   account,
@@ -118,26 +105,7 @@ export function AccountEditor({
                   <option value="CLIENT_IP">按客户端 IP 隔离（CLIENT_IP）</option>
                 </Select>
               </Field>
-                {Object.entries(quotaFields).map(([key, f]) => (
-                  <Field key={key}>
-                    <span>{f.label}</span>
-                    <Input
-                      required
-                      type="number"
-                      className="font-mono"
-                      min={f.min}
-                      max={f.max}
-                      step={f.step}
-                      value={v.limits[key] ?? ""}
-                      onChange={(e) =>
-                        draft.set({
-                          ...v,
-                          limits: { ...v.limits, [key]: e.target.value },
-                        })
-                      }
-                    />
-                  </Field>
-                ))}
+              <QuotaFields values={v.limits} onChange={limits => draft.set({ ...v, limits })} />
               </FieldGrid>
             </details>
 

@@ -5947,3 +5947,28 @@ test("multiple drive cards never probe the cloud until one space query is reques
   await card.getByText(/已用/).waitFor();
   assert.deepEqual(calls, [["POST","/api/v1/accounts/two/profile"]]);
 });
+
+test("new account defaults use the original version and never patch existing accounts", async t => {
+  const path = "/api/v1/settings/115/default-limits";
+  let snapshot = { version: null, limits: account("acct","主 115").limits };
+  const writes = [];
+  const page = await consolePage(t, {handle(req) {
+    const url = new URL(req.url());
+    if (req.method() !== "GET") writes.push([req.method(), url.pathname, req.postDataJSON()]);
+    if (url.pathname !== path) return;
+    if (req.method() === "PUT") snapshot = { ...req.postDataJSON(), version:"v2" };
+    return {json:snapshot};
+  }});
+  await go(page,"storage/drivers");
+  await page.getByText("新账号默认限速",{exact:true}).click();
+  const rate = page.getByLabel("目录列举速率（次/秒）");
+  await rate.fill("0.5");
+  const save = page.getByRole("button",{name:"保存默认限速"});
+  await save.click();
+  await page.getByText("已保存新账号默认限速").waitFor();
+  await rate.fill("0.75");
+  await save.click();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(writes, [null,"v2"].map((version,i) =>
+    ["PUT",path,{version,limits:{...account("acct","主 115").limits,list_qps:i ? 0.75 : 0.5}}]));
+});

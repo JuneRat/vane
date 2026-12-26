@@ -1,6 +1,7 @@
 //! Global application settings; notification credentials use sealed envelopes.
 use crate::{DbError, error::Result};
 use sqlx::PgPool;
+use vane_cloud::account::RateLimits;
 
 /// Notification values are encrypted; never format raw setting values.
 pub struct PolicyRow {
@@ -119,6 +120,42 @@ async fn replace_setting(
     }
     tx.commit().await?;
     Ok(true)
+}
+
+const OPEN115_DEFAULT_LIMITS: &str = "open115_default_limits";
+
+/// Only consulted when inserting a new 115 identity, never when rotating credentials.
+pub async fn open115_default_limits(
+    conn: &mut sqlx::PgConnection,
+) -> Result<(Option<uuid::Uuid>, RateLimits)> {
+    let row: Option<(uuid::Uuid, String)> =
+        sqlx::query_as("SELECT id,value FROM application_settings WHERE key=$1")
+            .bind(OPEN115_DEFAULT_LIMITS)
+            .fetch_optional(conn)
+            .await?;
+    match row {
+        Some((id, raw)) => Ok((
+            Some(id),
+            RateLimits::from_params(serde_json::from_str(&raw)?)?,
+        )),
+        None => Ok((None, RateLimits::default())),
+    }
+}
+
+pub async fn set_open115_default_limits(
+    pool: &PgPool,
+    expected: Option<uuid::Uuid>,
+    limits: RateLimits,
+) -> Result<Option<uuid::Uuid>> {
+    let version = uuid::Uuid::new_v4();
+    let saved = replace_setting(
+        pool,
+        OPEN115_DEFAULT_LIMITS,
+        expected,
+        Some((version, serde_json::to_string(&limits.params())?)),
+    )
+    .await?;
+    Ok(saved.then_some(version))
 }
 
 /// Read the saved App ID, validating stored values before use.

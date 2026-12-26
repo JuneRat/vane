@@ -72,6 +72,8 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 开发版基线使用 [2026122302_current.sql](../crates/vane-db/migrations/2026122302_current.sql)，已合入输出补偿及恢复模式。初始化在会话锁内复查目标。移除任务退役、逐实例解析和节点授权表。内部取源模式与来源列表随 `application_settings.nas_address` 版本一起更新。模式追加在来源列表之后，旧记录按[原有来源权限](features.md#播放与隔离)还原。
 
+`application_settings.open115_default_limits` 保存新账号限速，行 ID 用于并发版本核对。首次授权在创建账号的事务中读取并校验限额，写入独立的 `accounts.quota_config`。后续凭据轮换不读取默认值。
+
 `account_115_identities` 以账号为主键，`user_id` 唯一并保留 1–32 位 ASCII 数字原文。扫码先在事务外核验身份，再原子保存凭据和 UID。并发新建按 UID 串行，更新检查原身份和凭据版本，重复提交同一授权会话不重复写入。
 
 [2026122303_manual_organizer.sql](../crates/vane-db/migrations/2026122303_manual_organizer.sql) 允许 `organizer_rules.source_dir_id` 和 `source_dir_path` 同时为空，表示手动策略，原有收件箱记录保持不变。手动策略的附加命名定义和默认顺序随 `config_json` 保存，预演配置记录本次实际顺序，空列表省略。预演的 `binding.manual_source_path` 与实际来源 ID 和所选条目共同进入计划摘要，规则摘要仍基于未绑定来源的策略。仅迁移入口可从历史校验匹配且来源双列仍为非空约束的 2026122302 基线执行此升级。

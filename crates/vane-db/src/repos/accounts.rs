@@ -29,7 +29,7 @@ pub enum RefreshCas {
 /// Insert an account together with its 1:1 quota-state row (single transaction).
 pub async fn insert(pool: &PgPool, account: &Account, key: &MasterKey) -> Result<AccountRow> {
     let mut tx = pool.begin().await?;
-    let row = insert_in(&mut tx, account, key).await?;
+    let row = insert_in(&mut tx, account, key, account.limits()).await?;
     tx.commit().await?;
     Ok(row)
 }
@@ -38,6 +38,7 @@ pub(super) async fn insert_in(
     conn: &mut sqlx::PgConnection,
     account: &Account,
     key: &MasterKey,
+    limits: RateLimits,
 ) -> Result<AccountRow> {
     let enc = seal_credentials(key, account.id(), account.credentials())?;
     let row = sqlx::query_as::<_, AccountRow>(
@@ -54,7 +55,7 @@ pub(super) async fn insert_in(
     .bind(&enc)
     .bind(account.credentials().refresh_token_expires_at())
     .bind(account.ip_scope().as_str())
-    .bind(account.limits().to_json()?)
+    .bind(limits.to_json()?)
     .bind(account.quota_revision().get() as i64)
     .fetch_one(&mut *conn)
     .await?;

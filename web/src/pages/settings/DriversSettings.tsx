@@ -1,3 +1,8 @@
+import { useDraftForm } from "../../hooks/useDraftForm";
+import { useAsyncAction } from "../../hooks/useAsyncAction";
+import { numberDraft, numberValues } from "../../lib/forms";
+import { FieldGrid } from "../../components/ui/FormControls";
+import { QuotaFields } from "../../components/domain/QuotaFields";
 import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import type { RegisteredDriver } from "../../api";
@@ -5,7 +10,7 @@ import { driverOf, open115 } from "../../lib/drivers";
 import { href } from "../../lib/router";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
-import { ButtonLink } from "../../components/ui/Button";
+import { Button, ButtonLink } from "../../components/ui/Button";
 import {
   Open115AppIdInline,
   type Open115Settings,
@@ -104,10 +109,48 @@ export function DriversSettings() {
             <p className="text-[11px] leading-relaxed text-muted">
               App ID 仅用于发起新的 115 扫码授权；更换 App ID 后在原有网盘账号中重新扫码即可无缝切换，不会影响既有任务和本地 .strm 文件。
             </p>
+            <DefaultLimits />
           </section>
 
         </div>
       </Card>
     </div>
+  );
+}
+
+type Defaults = { version: string | null; limits: Record<string, number> };
+const snapshot = (data: Defaults) => ({ version: data.version, limits: numberDraft(data.limits) });
+
+function DefaultLimits() {
+  const { call } = useConsole();
+  const path = "/api/v1/settings/115/default-limits";
+  const query = usePollingQuery<Defaults>(call, path);
+  const { act, busy } = useAsyncAction(query.reload);
+  const draft = useDraftForm(query.data ? snapshot(query.data) : {version:null, limits:{}});
+  return (
+    <details>
+      <summary className="cursor-pointer text-sm font-medium">新账号默认限速</summary>
+      <p className="my-3 text-xs text-muted">只对之后添加的账号生效，已有账号的限速和冷却保持不变。</p>
+      {query.error && <p role="alert">{query.error} <Button onClick={() => void query.reload()}>重试</Button></p>}
+      {query.data && <form onSubmit={event => {
+        event.preventDefault();
+        void act(async () => {
+          const saved = await call<Defaults>(path, "PUT", {
+            version: draft.value.version, limits: numberValues(draft.value.limits),
+          });
+          draft.reset(snapshot(saved));
+        }, "已保存新账号默认限速");
+      }}>
+        <fieldset disabled={busy}>
+          <FieldGrid>
+            <QuotaFields values={draft.value.limits} onChange={limits => draft.set({...draft.value, limits})} />
+          </FieldGrid>
+          <div className="mt-3 flex justify-end gap-2">
+            <Button type="button" variant="ghost" disabled={!draft.dirty} onClick={() => draft.reset(snapshot(query.data!))}>放弃修改</Button>
+            <Button disabled={!draft.dirty} loading={busy}>保存默认限速</Button>
+          </div>
+        </fieldset>
+      </form>}
+    </details>
   );
 }

@@ -2,6 +2,45 @@ use super::*;
 
 // ---------------------------------------------------------------- accounts
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DefaultLimits {
+    version: Option<Uuid>,
+    limits: QuotaParams,
+}
+
+pub(super) async fn defaults(
+    State(state): State<Arc<AdminState>>,
+) -> ApiResult<Json<DefaultLimits>> {
+    let mut conn = state
+        .app
+        .pool
+        .acquire()
+        .await
+        .map_err(vane_db::DbError::from)?;
+    let (version, limits) = vane_db::repos::settings::open115_default_limits(&mut conn).await?;
+    Ok(Json(DefaultLimits {
+        version,
+        limits: limits.params(),
+    }))
+}
+
+pub(super) async fn save_defaults(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<DefaultLimits>,
+) -> ApiResult<Json<DefaultLimits>> {
+    let limits =
+        RateLimits::from_params(body.limits).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let version =
+        vane_db::repos::settings::set_open115_default_limits(&state.app.pool, body.version, limits)
+            .await?
+            .ok_or_else(|| ApiError::conflict("默认限速已修改，请刷新后核对"))?;
+    Ok(Json(DefaultLimits {
+        version: Some(version),
+        limits: limits.params(),
+    }))
+}
+
 #[derive(Serialize)]
 pub(super) struct AccountOut {
     pub(super) id: Uuid,
