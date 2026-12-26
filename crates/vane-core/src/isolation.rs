@@ -4,6 +4,51 @@ use crate::entity::InvariantError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, net::IpAddr};
 
+/// Internal STRM access is independent of the client playback proxy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolverMode {
+    #[default]
+    Lan,
+    Allowlist,
+    Loopback,
+}
+
+impl ResolverMode {
+    /// Old settings and clients used an explicit empty list to restrict to loopback.
+    pub fn from_legacy(sources: &[ResolverCidr]) -> Self {
+        if sources.is_empty() {
+            Self::Loopback
+        } else {
+            Self::Allowlist
+        }
+    }
+
+    pub fn valid_sources(self, sources: &[ResolverCidr]) -> bool {
+        match self {
+            Self::Allowlist => (1..=64).contains(&sources.len()),
+            Self::Lan | Self::Loopback => sources.is_empty(),
+        }
+    }
+
+    pub fn allows(self, sources: &[ResolverCidr], peer: IpAddr) -> bool {
+        let ip = peer.to_canonical();
+        if ip.is_loopback() {
+            return true;
+        }
+        let private = match ip {
+            IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+            IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
+        };
+        private
+            && match self {
+                Self::Lan => sources.is_empty(),
+                Self::Allowlist => sources.iter().any(|cidr| cidr.contains(ip)),
+                Self::Loopback => false,
+            }
+    }
+}
+
 /// A canonical IPv4/IPv6 CIDR. Mapped IPv6 networks must have prefix >= 96
 /// and are represented as IPv4; client addresses follow the same normalization.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

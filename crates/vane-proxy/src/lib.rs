@@ -58,6 +58,7 @@ pub struct ProxyConfig {
     /// (0 = use the peer address; never trust the header blindly, §7.2).
     pub trusted_proxy_hops: u32,
     /// Direct peers permitted to use the internal resolver.
+    pub resolver_mode: vane_core::isolation::ResolverMode,
     pub resolver_sources: Vec<vane_core::isolation::ResolverCidr>,
     /// How long a `:8097` sighting keeps a `play_key` "actively played" for
     /// the `:19798` P0 promotion (10 minutes, §5.3).
@@ -74,6 +75,7 @@ impl Default for ProxyConfig {
             playback_rules: Default::default(),
             direct_link_rewrites: Default::default(),
             trusted_proxy_hops: 0,
+            resolver_mode: Default::default(),
             resolver_sources: Vec::new(),
             active_playback_ttl: std::time::Duration::from_secs(10 * 60),
         }

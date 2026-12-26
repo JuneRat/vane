@@ -806,6 +806,7 @@ pub fn proxy_config(cfg: &StaticConfig) -> ProxyConfig {
             .chain(cfg.internal_base_aliases.iter().cloned())
             .collect(),
         trusted_proxy_hops: cfg.trusted_proxy_hops,
+        resolver_mode: cfg.resolver_mode,
         resolver_sources: cfg.resolver_sources.clone(),
         playback_rules: cfg.playback_rules.clone(),
         direct_link_rewrites: cfg.direct_link_rewrites.clone(),

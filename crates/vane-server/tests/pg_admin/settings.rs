@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use vane_core::isolation::ResolverMode;
 
 #[tokio::test]
 #[ignore]
@@ -223,12 +224,16 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
         let (fx, _) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let app = &fx.app;
         let path = "/api/v1/settings/nas";
+        let (_, defaults) = admin_call(app.clone(), "GET", path, Some(TOKEN), None).await;
+        assert_eq!(defaults["resolver_mode"], "lan");
+        assert_eq!(app.proxy.cfg().resolver_mode, ResolverMode::Lan);
         let original = app.cfg().internal_base.clone();
         let put = |value| admin_call(app.clone(), "PUT", path, Some(TOKEN), Some(value));
         assert_eq!(put(json!({"ip":"127.0.0.1"})).await.0, 400);
         let (status, first) =
             put(json!({"ip":"192.168.1.20","resolver_sources":["192.168.1.100/32"]})).await;
         assert_eq!(status, 200);
+        assert_eq!(first["resolver_mode"], "allowlist");
         assert_eq!(first["base"], "http://192.168.1.20:10032");
         assert_eq!(first["resolver_port"], 10032);
         assert_eq!(put(json!({"ip":"10.0.0.5"})).await.0, 409);
@@ -255,6 +260,31 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
         );
         app.reload_servers().await.unwrap();
         assert!(app.proxy.cfg().resolver_sources.is_empty());
+        assert_eq!(app.proxy.cfg().resolver_mode, ResolverMode::Loopback);
+        let (_, saved) = admin_call(app.clone(), "GET", path, Some(TOKEN), None).await;
+        let version = &saved["version"];
+        for (mode, expected) in [("unknown", 422), ("allowlist", 400)] {
+            let (status, _) = put(json!({
+                "ip":"10.0.0.5", "version":version, "resolver_mode":mode, "resolver_sources":[]
+            }))
+            .await;
+            assert_eq!(status, expected);
+        }
+        let (status, lan) = put(json!({
+            "ip":"10.0.0.5", "version":version, "resolver_mode":"lan"
+        }))
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(lan["resolver_mode"], "lan");
+        assert_eq!(app.proxy.cfg().resolver_mode, ResolverMode::Lan);
+        let (_, updated) = put(json!({"ip":"10.0.0.5","version":lan["version"]})).await;
+        assert_eq!(updated["resolver_mode"], "lan");
+        let (status, _) = put(json!({
+            "ip":"10.0.0.5", "version":updated["version"], "resolver_mode":"loopback"
+        }))
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(app.proxy.cfg().resolver_mode, ResolverMode::Loopback);
         let cfg = app.cfg();
         assert_eq!(cfg.internal_base.as_str(), "http://10.0.0.5:39798");
         assert!(cfg.internal_base_aliases.contains(&original));

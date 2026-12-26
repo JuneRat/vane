@@ -470,6 +470,7 @@ pub struct StaticConfig {
     /// Trusted reverse-proxy hop count.
     pub trusted_proxy_hops: u32,
     /// Global internal resolver origins from NAS settings.
+    pub resolver_mode: crate::isolation::ResolverMode,
     pub resolver_sources: Vec<crate::isolation::ResolverCidr>,
     /// Canonical `.strm` base.
     pub internal_base: InternalBase,
@@ -668,6 +669,7 @@ impl StaticConfig {
                 .admin_listen
                 .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 10032))),
             trusted_proxy_hops: layer.trusted_proxy_hops.unwrap_or(0),
+            resolver_mode: Default::default(),
             resolver_sources: Vec::new(),
             internal_base,
             internal_base_aliases,

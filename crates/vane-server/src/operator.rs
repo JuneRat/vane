@@ -41,6 +41,7 @@ pub struct Overrides {
 
 #[derive(Clone)]
 pub(crate) struct NasAddress {
+    pub mode: vane_core::isolation::ResolverMode,
     pub version: Uuid,
     pub host: String,
     pub sources: Vec<vane_core::isolation::ResolverCidr>,
@@ -140,16 +141,19 @@ struct StoredAddress(
     Vec<String>,
     #[serde(default)] Option<std::num::NonZeroU16>,
     #[serde(default)] Vec<vane_core::isolation::ResolverCidr>,
+    #[serde(default)] Option<vane_core::isolation::ResolverMode>,
 );
 
 impl NasAddress {
     pub fn decode((version, raw): (Uuid, String)) -> Result<Self, ServerError> {
         let invalid = || ServerError::Inconsistent("invalid stored NAS address".into());
-        let StoredAddress(raw_host, history, port, sources) =
+        let StoredAddress(raw_host, history, port, sources, mode) =
             serde_json::from_str(&raw).map_err(|_| invalid())?;
         let resolver_port = port.unwrap_or(DEFAULT_NAS_PORT);
         let host = validate_nas_host(&raw_host).map_err(|_| invalid())?;
-        if history.len() > 32 || sources.len() > 64 {
+        let mode =
+            mode.unwrap_or_else(|| vane_core::isolation::ResolverMode::from_legacy(&sources));
+        if history.len() > 32 || !mode.valid_sources(&sources) {
             return Err(invalid());
         }
         let parse = |s: &str| vane_core::strm::InternalBase::new(s).map_err(|_| invalid());
@@ -157,6 +161,7 @@ impl NasAddress {
             version,
             base: parse(&format_nas_base(&host, resolver_port))?,
             host,
+            mode,
             sources,
             resolver_port,
             history: history.iter().map(|s| parse(s)).collect::<Result<_, _>>()?,
@@ -220,6 +225,7 @@ impl Overrides {
     pub fn effective(&self, startup: &StaticConfig) -> StaticConfig {
         let mut cfg = startup.clone();
         if let Some(nas) = &self.nas {
+            cfg.resolver_mode = nas.mode;
             cfg.resolver_sources.clone_from(&nas.sources);
             cfg.internal_base = nas.base.clone();
             for base in std::iter::once(&startup.internal_base).chain(&nas.history) {
@@ -381,6 +387,21 @@ mod tests {
             "http://[fd00::1]:20001"
         );
         assert!(decode(r#"["10.0.0.1",[],0]"#).is_err());
+    }
+
+    #[test]
+    fn legacy_resolver_permissions_are_not_widened() {
+        use vane_core::isolation::ResolverMode;
+        let decode = |raw: &str| NasAddress::decode((Uuid::nil(), raw.to_owned()));
+        for old in [r#"["vane",[]]"#, r#"["vane",[],10032,[]]"#] {
+            assert_eq!(decode(old).unwrap().mode, ResolverMode::Loopback);
+        }
+        let list = decode(r#"["vane",[],10032,["172.18.0.3/32"]]"#).unwrap();
+        assert_eq!(list.mode, ResolverMode::Allowlist);
+        assert_eq!(list.sources[0].to_string(), "172.18.0.3/32");
+        assert!(decode(r#"["vane",[],10032,[],"allowlist"]"#).is_err());
+        assert!(decode(r#"["vane",[],10032,["172.18.0.3/32"],"lan"]"#).is_err());
+        assert!(decode(r#"["vane",[],10032,[],"invalid"]"#).is_err());
     }
 
     #[test]

@@ -314,7 +314,9 @@ async fn both_listeners_require_the_direct_peer_and_recheck_networks() {
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("origin", "https://cdn.example/one");
     let state = state(config(), vec![], resolver.clone());
+    use vane_core::isolation::ResolverMode;
     for router in [state.p_router(), state.p_routes_embedded()] {
+        state.set_config(config());
         let req = |ip: &str| {
             let mut r = get("/p/115/42/origin.mkv");
             r.extensions_mut().insert(axum::extract::ConnectInfo(
@@ -328,12 +330,29 @@ async fn both_listeners_require_the_direct_peer_and_recheck_networks() {
             .extensions_mut()
             .remove::<axum::extract::ConnectInfo<std::net::SocketAddr>>();
         assert_eq!(router.clone().oneshot(unknown).await.unwrap().status(), 404);
+        for ip in [
+            peer,
+            "172.18.0.3:8080",
+            "10.0.0.10:8096",
+            "[fd00::1]:80",
+            "[::ffff:10.1.1.2]:80",
+        ] {
+            assert_eq!(router.clone().oneshot(req(ip)).await.unwrap().status(), 302);
+        }
+        for ip in ["8.8.8.8:80", "[2001:db8::1]:80", "[::ffff:8.8.8.8]:80"] {
+            assert_eq!(router.clone().oneshot(req(ip)).await.unwrap().status(), 404);
+        }
+        let mut forwarded = req(peer);
+        forwarded
+            .headers_mut()
+            .insert("x-forwarded-host", "nas".parse().unwrap());
         assert_eq!(
-            router.clone().oneshot(req(peer)).await.unwrap().status(),
+            router.clone().oneshot(forwarded).await.unwrap().status(),
             404
         );
         let mut cfg = config();
         cfg.trusted_proxy_hops = 1;
+        cfg.resolver_mode = ResolverMode::Allowlist;
         cfg.resolver_sources =
             vec![vane_core::isolation::ResolverCidr::new("192.168.1.41/32").unwrap()];
         state.set_config(cfg);
@@ -361,8 +380,46 @@ async fn both_listeners_require_the_direct_peer_and_recheck_networks() {
                 .insert(header, "127.0.0.1".parse().unwrap());
             assert_eq!(router.clone().oneshot(forged).await.unwrap().status(), 404);
         }
-        state.set_config(config());
+        let mut local = config();
+        local.resolver_mode = ResolverMode::Loopback;
+        state.set_config(local);
+        assert_eq!(
+            router
+                .clone()
+                .oneshot(req("127.0.0.1:80"))
+                .await
+                .unwrap()
+                .status(),
+            302
+        );
         assert_eq!(router.oneshot(req(peer)).await.unwrap().status(), 404);
     }
-    assert_eq!(resolver.calls().await.len(), 6);
+    assert_eq!(resolver.calls().await.len(), 18);
+}
+
+#[tokio::test]
+async fn tightening_access_while_resolving_withholds_the_redirect() {
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("origin", "https://cdn.example/one");
+    let state = state(config(), vec![], resolver.clone());
+    let mut request = get("/p/115/42/origin.mkv");
+    request.extensions_mut().insert(axum::extract::ConnectInfo(
+        "172.18.0.3:8096".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    // Block the resolver after the first source check, without sleeping.
+    let blocked = resolver.calls.lock().await;
+    let (result, ()) = tokio::join!(
+        biased;
+        state.p_routes_embedded().oneshot(request),
+        async {
+            let mut cfg = config();
+            cfg.resolver_mode = vane_core::isolation::ResolverMode::Loopback;
+            state.set_config(cfg);
+            drop(blocked);
+        }
+    );
+    let response = result.unwrap();
+    assert_eq!(resolver.calls().await.len(), 1);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(!response.headers().contains_key(header::LOCATION));
 }

@@ -31,26 +31,8 @@ fn routes(state: SharedState, router: Router<SharedState>) -> Router {
         .with_state(state)
 }
 fn allowed(state: &SharedState, peer: IpAddr) -> bool {
-    let ip = peer.to_canonical();
-    ip.is_loopback()
-        || (is_local_or_private(ip)
-            && state
-                .cfg()
-                .resolver_sources
-                .iter()
-                .any(|cidr| cidr.contains(ip)))
-}
-fn is_local_or_private(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                v4.is_private() || v4.is_loopback() || v4.is_link_local()
-            } else {
-                v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
-            }
-        }
-    }
+    let cfg = state.cfg();
+    cfg.resolver_mode.allows(&cfg.resolver_sources, peer)
 }
 
 fn has_forwarding_headers(headers: &HeaderMap) -> bool {

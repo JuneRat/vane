@@ -70,7 +70,7 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 ## 迁移与版本边界
 
-开发版基线使用 [2026122302_current.sql](../crates/vane-db/migrations/2026122302_current.sql)，已合入输出补偿及恢复模式。初始化在会话锁内复查目标。移除任务退役、逐实例解析和节点授权表。全局来源随 application_settings.nas_address 版本一起更新。
+开发版基线使用 [2026122302_current.sql](../crates/vane-db/migrations/2026122302_current.sql)，已合入输出补偿及恢复模式。初始化在会话锁内复查目标。移除任务退役、逐实例解析和节点授权表。内部取源模式与来源列表随 `application_settings.nas_address` 版本一起更新。模式追加在来源列表之后，旧记录按[原有来源权限](features.md#播放与隔离)还原。
 
 `account_115_identities` 以账号为主键，`user_id` 唯一并保留 1–32 位 ASCII 数字原文。扫码先在事务外核验身份，再原子保存凭据和 UID。并发新建按 UID 串行，更新检查原身份和凭据版本，重复提交同一授权会话不重复写入。
 

@@ -1,11 +1,13 @@
 //! NAS settings and managed address migration.
 use super::*;
+use vane_core::isolation::ResolverMode;
 use vane_db::repos::settings;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NasInput {
     confirmed_videos: Option<i64>,
+    resolver_mode: Option<ResolverMode>,
     resolver_sources: Option<Vec<String>>,
     resolver_port: Option<std::num::NonZeroU16>,
     #[serde(default)]
@@ -29,6 +31,7 @@ pub(super) async fn get_nas(
     Ok(Json(serde_json::json!({
         "managed_videos":videos,
         "resolver_port":nas.map_or(default_port, |n| n.resolver_port),
+        "resolver_mode": nas.map(|n|n.mode).unwrap_or_default(),
         "resolver_sources": nas.map(|n|n.sources.as_slice()).unwrap_or_default(),
         "proxy_port":state.app.cfg().proxy_listen.port(),
         "ip": nas.map(|n| n.host.as_str()),
@@ -81,7 +84,15 @@ pub(super) async fn put_nas(
     if history.len() > 32 || history.len() + startup.internal_base_aliases.len() + 2 > 128 {
         return Err(ApiError::bad_request("历史解析地址过多，请先检查旧 STRM"));
     }
+    let supplied = input.resolver_sources.is_some();
     let sources = match input.resolver_sources {
+        None if matches!(
+            input.resolver_mode,
+            Some(ResolverMode::Lan | ResolverMode::Loopback)
+        ) =>
+        {
+            Vec::new()
+        }
         None => previous.map(|n| n.sources.clone()).unwrap_or_default(),
         Some(values) if values.len() <= 64 => values
             .into_iter()
@@ -97,11 +108,24 @@ pub(super) async fn put_nas(
             .collect::<ApiResult<Vec<_>>>()?,
         _ => return Err(ApiError::bad_request("最多允许 64 个内部来源")),
     };
+    let mode = input.resolver_mode.unwrap_or_else(|| {
+        if supplied {
+            ResolverMode::from_legacy(&sources)
+        } else {
+            previous.map(|n| n.mode).unwrap_or_default()
+        }
+    });
+    if !mode.valid_sources(&sources) {
+        return Err(ApiError::bad_request(
+            "指定来源时至少填写一个 IP 或 CIDR，其他模式请勿填写来源",
+        ));
+    }
     let raw = serde_json::to_string(&(
         &host,
         history.iter().map(|b| b.as_str()).collect::<Vec<_>>(),
         port,
         sources,
+        mode,
     ))
     .map_err(|_| ApiError::internal("无法保存 NAS 地址"))?;
     if !settings::set_nas_address(&state.app.pool, input.version, (Uuid::new_v4(), raw)).await? {

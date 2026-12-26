@@ -131,7 +131,7 @@ export function PlaybackDiagnostics({servers}: {servers?: Server[]}) {
                 {!!r.steps.length && <ol className="border-l border-line pl-3">
                   {r.steps.map((s, i) => <li key={i}>+{s.elapsed_ms} ms　{labels[s.stage] ?? s.stage}</li>)}
                 </ol>}
-                {r.reason === "resolver_scope" && <p>核对媒体服务器直连 IP、内部解析白名单和转发头。</p>}
+                {r.reason === "resolver_scope" && <p>核对媒体服务器直连 IP、内部取源范围和转发头。</p>}
                 {r.action === "origin" && r.status >= 400 && <p>查看同一片源附近的内部解析记录，并核对媒体服务器日志。</p>}
                 <div className="flex flex-wrap gap-1">
                   {r.session && <Button size="sm" variant="secondary" onClick={() => setFilter(r.session ?? "")}>同一会话 · {r.session}</Button>}

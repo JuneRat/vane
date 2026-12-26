@@ -13,7 +13,7 @@ export const stages: Record<PlaybackFailureStage, { label: string; advice: strin
   scope: {
     label: "内部取源范围",
     advice:
-      "检查系统设置中允许内部取源的 IP 或 CIDR。",
+      "在「设置 → NAS 地址 → 高级设置」检查内部取源范围。",
   },
   mapping: {
     label: "文件映射",
@@ -63,7 +63,7 @@ export const reasons: Record<string, string> = {
 export function playbackAdvice(row: PlaybackFailure) {
   switch (row.reason) {
     case "resolver_scope":
-      return "在系统设置的 NAS 地址中核对媒体服务器直连 IP。多台服务器共用同一份白名单，请勿经公网反代取源。";
+      return "在「设置 → NAS 地址 → 高级设置」核对内部取源范围。多台服务器共用同一设置，请使用内网直连。";
     case "authorization_lookup":
       return "先确认客户端已登录且用户能访问该媒体库，再测试服务器连接。若测连返回 401，请核对上游地址和 API Key。";
     case "missing_token":

@@ -2635,13 +2635,20 @@ test("NAS address settings persist the resolver IP with its revision", async t =
   const page = await consolePage(t, { handle(req) {
     if (new URL(req.url()).pathname !== "/api/v1/settings/nas") return;
     if (req.method() === "PUT") {
-      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", resolver_port: 10032, resolver_sources:["192.168.1.12","172.18.0.0/24"], version: null });
+      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", resolver_port: 10032, resolver_mode:"allowlist", resolver_sources:["192.168.1.12","172.18.0.0/24"], version: null });
       saved = { ip: "192.168.1.21", version: "new", base: "http://192.168.1.21:10032" };
     }
     return { json: saved };
   }});
   await go(page, "settings/nas");
   await page.getByLabel("NAS IP").fill("192.168.1.21");
+  const advanced = page.getByText("高级设置 · 内部取源（仅限内网）");
+  await advanced.waitFor();
+  assert.equal(await page.getByLabel(/允许内部取源/).isVisible(), false);
+  await advanced.click();
+  assert.equal(await page.getByRole("radio", {name:"仅限内网"}).isChecked(), true);
+  await page.getByRole("radio", {name:"指定来源"}).check();
+  assert.equal(await page.getByRole("button",{name:"保存 NAS 地址"}).isDisabled(),true);
   await page.getByLabel(/允许内部取源/).fill("192.168.1.12\n172.18.0.0/24");
   await page.getByRole("button", { name: "保存 NAS 地址" }).click();
   await page.getByText("当前解析地址 http://192.168.1.21:10032").waitFor();
@@ -2985,6 +2992,33 @@ test("keyboard navigation preserves focus across connection pages and narrow tab
   await page.waitForFunction(() => document.activeElement?.textContent === "实时日志",null,{timeout:3000});
 });
 
+test("NAS access changes preserve address and hide inactive sources on mobile", async t => {
+  const writes = [];
+  let saved = {ip:"10.0.0.10", resolver_port:10032, version:"v1", managed_videos:4,
+    base:"http://10.0.0.10:10032", resolver_mode:"allowlist", resolver_sources:["172.18.0.3/32"]};
+  const page=await consolePage(t,{viewport:{width:390,height:844}, handle(req){
+    if(new URL(req.url()).pathname!=="/api/v1/settings/nas")return;
+    if(req.method()==="PUT"){
+      writes.push(req.postDataJSON());
+      saved={...saved,...req.postDataJSON(),version:"v2"};
+    }
+    return {json:saved};
+  }});
+  await go(page,"settings/nas");
+  await page.getByText("高级设置 · 内部取源（指定来源）").click();
+  assert.equal(await page.getByLabel(/允许内部取源/).inputValue(),"172.18.0.3/32");
+  await page.getByRole("radio",{name:"仅限本机"}).check();
+  assert.equal(await page.getByLabel(/允许内部取源/).count(),0);
+  await page.getByRole("radio",{name:"仅限内网"}).check();
+  await page.getByRole("button",{name:"保存 NAS 地址"}).click();
+  await page.getByText("NAS 地址已保存").waitFor();
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].resolver_mode,"lan");
+  assert.deepEqual(writes[0].resolver_sources,[]);
+  assert.equal(writes[0].version,"v1");
+  assert.equal(writes[0].ip,"10.0.0.10");
+});
+
 test("port-only NAS changes require acknowledgement and preserve revision", async t => {
   const writes=[];
   const page=await consolePage(t,{handle(req){
@@ -3003,12 +3037,12 @@ test("port-only NAS changes require acknowledgement and preserve revision", asyn
   await dialog.getByRole("checkbox").check();
   await confirm.click();
   await page.getByText("NAS 地址已保存").waitFor();
-  assert.deepEqual(writes,[{ip:"192.168.1.20",version:"v1",resolver_port:39798,resolver_sources:[],confirmed_videos:4}]);
+  assert.deepEqual(writes,[{ip:"192.168.1.20",version:"v1",resolver_port:39798,resolver_mode:"loopback",resolver_sources:[],confirmed_videos:4}]);
 });
 
 test("server details link to bound diagnostics and keep the internal host out of the playback URL", async t=>{
   const page=await consolePage(t,{extra:{
-    "/api/v1/settings/nas":{ip:"vane",base:"http://vane:10032",resolver_sources:[],proxy_port:10033},
+    "/api/v1/settings/nas":{ip:"vane",base:"http://vane:10032",resolver_mode:"loopback",resolver_sources:[],proxy_port:10033},
     "/api/v1/media-servers":[server("srv-1","家庭",{route_host:null,listen_port:19797})],
   }});
   await go(page,"media/servers/srv-1");
@@ -3078,7 +3112,7 @@ test("home keeps playback advice without fetching per-task refresh history", asy
     ]},
   }});
   assert.deepEqual(reads,[]);
-  await page.getByText(/多台服务器共用同一份白名单/).waitFor();
+  await page.getByText(/多台服务器共用同一设置/).waitFor();
   await page.getByRole("button",{name:"查看文件进度"}).waitFor();
   assert.equal(await page.getByRole("link",{name:"查看同类失败"}).getAttribute("href"),"#/media/diagnostics?minutes=60&stage=scope&status=404&listener=internal");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
@@ -4683,7 +4717,7 @@ test("playback diagnostics link internal failures, export filtered rows and clea
   await page.getByText("同一片源 · shared").first().click();
   await page.getByText("最新在前 · 2 条").waitFor();
   await page.locator("summary").filter({hasText: "404"}).click();
-  await page.getByText(/内部解析白名单/).waitFor();
+  await page.getByText(/内部取源范围和转发头/).waitFor();
   const download = page.waitForEvent("download");
   await page.getByText("导出脱敏记录").click();
   assert.deepEqual(JSON.parse(await readFile(await (await download).path(), "utf8")), rows.slice(1));

@@ -304,7 +304,7 @@ function TaskCreateForm({
             onChange={checked => setConfirmedBase(checked ? current.base : "")}
             description="只在取源端可访问这个地址时选择。跨容器不能使用回环地址。"
           />}
-          <p className="text-xs text-muted wrap-anywhere">请确认实际映射端口，反向代理下请手动核对。示例 {address.value.ip.trim() ? "http://" + address.value.ip.trim() + ":" + address.value.port : current.base}/p/… 。创建即确认取源地址。默认仅允许本机回环。跨容器或设备取源时，请在「设置 → NAS 地址」添加媒体服务器的直连 IP。</p>
+          <p className="text-xs text-muted wrap-anywhere">请确认实际映射端口，反向代理下请手动核对。示例 {address.value.ip.trim() ? "http://" + address.value.ip.trim() + ":" + address.value.port : current.base}/p/… 。创建即确认取源地址。默认允许内网直连取源。仅在可信网络使用，可在「设置 → NAS 地址」限制来源。</p>
         </Card> : <p className="text-xs text-muted wrap-anywhere">STRM 解析地址 {current.base} · <a href="#/settings/nas">管理地址与取源权限</a></p>}
         <Card title="输出内容" description="只下载网盘已有的附属文件，不刮削或改写原文件。可在自定义过滤中逐项调整。">
           <MetadataPreset value={v.sync_options} onChange={options => draft.set({
