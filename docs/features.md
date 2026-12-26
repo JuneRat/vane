@@ -13,7 +13,7 @@
 
 ## 账号与资源
 
-管理接口 `GET /api/v1/drivers` 列出已注册的 `driver_kind` 和 `capabilities`，账号列表及详情返回同一套能力。目录同步（`sync`）、增量（`incremental`）、账号信息（`profile`）、基础扫码（`device_login`）、一次扫码联合授权（`combined_login`）、事件（`events`）、云下载（`offline_download`）和整理（`organizer`）分别判断。能力只表示驱动支持该操作，执行仍须检查账号状态、凭据、配额和写入权限。
+管理接口 `GET /api/v1/drivers` 列出已注册的 `driver_kind` 和 `capabilities`，账号列表及详情返回同一套能力。目录同步（`sync`）、新建文件夹（`create_directory`）、增量（`incremental`）、账号信息（`profile`）、基础扫码（`device_login`）、一次扫码联合授权（`combined_login`）、事件（`events`）、云下载（`offline_download`）和整理（`organizer`）分别判断。能力只表示驱动支持该操作，执行仍须检查账号状态、凭据、配额和写入权限。
 
 新授权使用全局保存的 115 App ID，进行中的会话固定原 App ID。基础授权只使用 OpenAPI。勾选「开启事件同步」时通过 Web 登录确认同一次授权的设备码，一次扫码取得双凭据。联合授权部分完成后可重试，或取消原会话后重新扫码仅授权基础功能。仅更新基础授权保留原事件配置，单独更新事件 Cookie 仍会核对账号身份。账号按实际 UID 校验，昵称不能用于合并。新账号须取得有效 OpenAPI 凭据，同账号双凭据分别加密并原子保存。凭据及扫码票据不入日志或浏览器存储。
 
@@ -199,6 +199,7 @@
 - 从实时预览进入执行核对时，固定收件箱向 `/plan` 传入 `{rule_hash, entries, edits}`，手动选择向 `/selection` 的 `review` 字段传入相同内容。浏览器列表仅用于发现变化，执行和恢复依赖服务端快照。
 - `/plan` 和 `/selection` 返回 `draft: true`、临时 `run_id` 和内容摘要 `plan_hash`。用当前摘要向 `POST /api/v1/organizer/runs/{id}/naming` 提交修正或重试 AI，返回同一 ID 和重算后的摘要。已保存的历史记录不能修改。隔离草稿中的待处理来源时同时传入草稿摘要。
 - `POST /api/v1/organizer/runs/{id}/execute` 只接受当前摘要、明确的 `selected_item_ids` 和需要时的回收确认数量。过期或已变化的草稿不能执行。提交结果不明时先查看执行历史或通过原 ID 查询 `GET /api/v1/organizer/runs/{id}`，不要重新提交网盘操作。
+- 目录页的 `can_create_directory` 表示驱动支持新建文件夹。管理员显式提交 `POST /api/v1/accounts/{id}/directories`，传字符串 `parent_id`、浏览时的 `parent_path` 和单段 `name`。服务端复核账号、父路径和维护状态，使用共享网盘写入通道，成功返回字符串 ID、名称和路径。显式创建允许根目录，整理命令的非根目录约束保持不变。上游结果不明时不自动重发。
 - `GET /api/v1/accounts/{id}/directories?include_files=true` 在目录页增加 `files`，只提供字符串 ID、名称和字节数，不返回取链凭据。分页游标涵盖文件和目录。
 - `POST /api/v1/organizer/rules` 创建手动策略时传 `manual: true`，不指定来源。默认 `KEEP`。管理入口沿用现有规则的编辑、停用、退役和历史。
 - `POST /api/v1/organizer/rules/{id}/selection` 接收 `account_id`、`rule_hash`、`parent_id`、`parent_path` 与所选直属条目的字符串 `ids`。服务端重新读取目录，拒绝缺失、重复和非直属 ID。改选目标时成对提交字符串 `target_dir_id`、`target_dir_path`。返回的草稿包含 `source_path`，改选时还包含 `target_path`。任务锁、执行、恢复、最终核验和入库使用本次实际目标。普通规则仍使用 `/plan`。

@@ -551,7 +551,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         )
         .route(
             "/api/v1/accounts/{id}/directories",
-            get(directories::browse),
+            get(directories::browse).post(directories::create),
         )
         .route(
             "/api/v1/accounts/{id}/events",

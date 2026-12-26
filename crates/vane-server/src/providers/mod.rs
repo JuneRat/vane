@@ -36,6 +36,7 @@ pub(crate) struct Capabilities {
     pub events: bool,
     pub offline_download: bool,
     pub organizer: bool,
+    pub create_directory: bool,
 }
 
 impl Provider<'_> {
@@ -52,6 +53,7 @@ impl Provider<'_> {
             events: self.events.is_some(),
             offline_download: self.downloads.is_some(),
             organizer: self.organizer.is_some(),
+            create_directory: self.organizer.is_some(),
         }
     }
 }

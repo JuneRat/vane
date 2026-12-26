@@ -17,6 +17,7 @@ export type RegisteredDriver = {
     combined_login: boolean;
     events: boolean;
     offline_download: boolean;
+    create_directory?: boolean;
     organizer: boolean;
   };
 };
@@ -385,6 +386,7 @@ export type OfflineAddResult = {
   info_hash: string | null;
 };
 export type DirectoryPage = {
+  can_create_directory?: boolean;
   current: Directory;
   breadcrumbs: Directory[];
   directories: Directory[];

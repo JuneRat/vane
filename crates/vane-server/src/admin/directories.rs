@@ -35,6 +35,7 @@ struct BrowserFile {
 
 #[derive(Serialize)]
 pub(super) struct Page {
+    can_create_directory: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<Vec<BrowserFile>>,
     current: Directory,
@@ -70,6 +71,82 @@ impl From<DirectoryError> for ApiError {
             }
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Create {
+    parent_id: String,
+    parent_path: String,
+    name: String,
+}
+
+fn valid_folder(name: &str) -> bool {
+    segment(name)
+        && name.len() <= 255
+        && name.trim() == name
+        && !name.ends_with('.')
+        && !name.contains([':', '*', '?', '"', '<', '>', '|'])
+        && !name.chars().any(char::is_control)
+}
+
+pub(super) async fn create(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Create>,
+) -> ApiResult<Json<Directory>> {
+    if !valid_folder(&body.name) {
+        return Err(ApiError::bad_request("请填写一个有效的文件夹名称"));
+    }
+    let parent =
+        FileId::new(&body.parent_id).map_err(|_| ApiError::bad_request("invalid parent_id"))?;
+    let account = AccountId::from_uuid(id);
+    let app = &state.app;
+    let info = PgAccountDirectory::new(app.pool.clone())
+        .info(account)
+        .await?;
+    let provider = app.provider(info.driver_kind().as_str());
+    let adapter = provider
+        .organizer
+        .ok_or_else(|| ApiError::bad_request("当前网盘不支持新建目录"))?;
+    let chain = resolve(app, account, &parent).await?;
+    let current = chain.last().ok_or_else(upstream)?;
+    if current.path != body.parent_path || chain.len() >= 128 {
+        return Err(ApiError::conflict("父目录已变化或目录层级过深，请刷新核对"));
+    }
+    let request = adapter.create_directory(parent, body.name.clone());
+    let receipt = app
+        .upstream
+        .mutate(
+            &info,
+            Channel::List,
+            QuotaClass::Incremental,
+            Duration::from_secs(3),
+            Duration::from_secs(30),
+            |creds| {
+                let request = request.clone();
+                async move {
+                    request
+                        .send(&creds, || async {
+                            vane_db::repos::recovery::require(&app.pool)
+                                .await
+                                .map_err(|_| DriverError::AdmissionDenied)
+                        })
+                        .await
+                }
+            },
+        )
+        .await
+        .map_err(super::upstream_call_error)?;
+    let id = receipt.created_id.ok_or_else(upstream)?;
+    if chain.iter().any(|d| d.id == id.as_str()) {
+        return Err(upstream());
+    }
+    Ok(Json(Directory {
+        id: id.as_str().into(),
+        path: format!("{}/{}", current.path.trim_end_matches('/'), body.name),
+        name: body.name,
+    }))
 }
 
 pub(super) async fn browse(
@@ -180,6 +257,11 @@ pub(super) async fn browse(
         });
     }
     Ok(Json(Page {
+        can_create_directory: state
+            .app
+            .provider(info.driver_kind().as_str())
+            .capabilities()
+            .create_directory,
         files: q.include_files.then_some(files),
         current: Directory {
             id: current.id.clone(),
@@ -195,6 +277,26 @@ pub(super) async fn browse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn creation_is_limited_to_a_single_safe_segment() {
+        for invalid in [
+            "",
+            "..",
+            ".",
+            "/",
+            "a/b",
+            "a\\b",
+            " x",
+            "x.",
+            "a:b",
+            "x\n",
+            &"长".repeat(86),
+        ] {
+            assert!(!valid_folder(invalid));
+        }
+        assert!(valid_folder("电影 2026"));
+    }
+
     #[test]
     fn only_complete_safe_chains_become_paths() {
         let node = |id: &str, name: &str| PathNode {

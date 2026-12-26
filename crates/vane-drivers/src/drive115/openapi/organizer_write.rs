@@ -6,12 +6,34 @@ use vane_core::{ids::FileId, path::validate_relative_path};
 
 #[derive(Debug, Clone)]
 pub enum OrganizerWrite {
-    CreateDirectory { parent: FileId, name: String },
-    Recycle { id: FileId, parent: FileId },
-    RecycleBatch { ids: Vec<FileId>, parent: FileId },
-    MoveBatch { ids: Vec<FileId>, parent: FileId },
-    MoveFile { id: FileId, parent: FileId },
-    RenameFile { id: FileId, name: String },
+    /// The explicit browser action may create one folder at the drive root.
+    CreateRootDirectory {
+        name: String,
+    },
+    CreateDirectory {
+        parent: FileId,
+        name: String,
+    },
+    Recycle {
+        id: FileId,
+        parent: FileId,
+    },
+    RecycleBatch {
+        ids: Vec<FileId>,
+        parent: FileId,
+    },
+    MoveBatch {
+        ids: Vec<FileId>,
+        parent: FileId,
+    },
+    MoveFile {
+        id: FileId,
+        parent: FileId,
+    },
+    RenameFile {
+        id: FileId,
+        name: String,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteReceipt {
@@ -83,6 +105,10 @@ where
     Fut: Future<Output = Result<(), DriverError>>,
 {
     let (path, fields) = match request {
+        OrganizerWrite::CreateRootDirectory { name: n } => (
+            "/open/folder/add",
+            vec![("pid", "0".into()), ("file_name", name(n)?)],
+        ),
         OrganizerWrite::CreateDirectory { parent, name: n } => (
             "/open/folder/add",
             vec![("pid", decimal(parent)?), ("file_name", name(n)?)],
@@ -138,7 +164,10 @@ where
         ));
     }
     error::check(status, &body).map_err(sanitized)?;
-    let created_id = if let OrganizerWrite::CreateDirectory { parent, .. } = request {
+    let created_id = if matches!(
+        request,
+        OrganizerWrite::CreateDirectory { .. } | OrganizerWrite::CreateRootDirectory { .. }
+    ) {
         let value: serde_json::Value = serde_json::from_slice(&body)
             .map_err(|_| DriverError::Protocol("invalid organizer create response".into()))?;
         let id = match value.get("data").and_then(|v| v.get("file_id")) {
@@ -152,7 +181,7 @@ where
         let id = FileId::new(&id)
             .map_err(|_| DriverError::Protocol("invalid organizer created ID".into()))?;
         decimal(&id)?;
-        if &id == parent {
+        if matches!(request, OrganizerWrite::CreateDirectory { parent, .. } if &id == parent) {
             return Err(DriverError::Protocol(
                 "organizer create reused parent ID".into(),
             ));

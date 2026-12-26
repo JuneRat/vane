@@ -18,6 +18,18 @@ pub(crate) struct PreparedWrite {
 }
 
 impl OrganizerAdapter<'_> {
+    pub fn create_directory(self, parent: FileId, name: String) -> PreparedWrite {
+        let request = if parent.as_str() == "0" {
+            OrganizerWrite::CreateRootDirectory { name }
+        } else {
+            OrganizerWrite::CreateDirectory { parent, name }
+        };
+        PreparedWrite {
+            driver: self.0.clone(),
+            request,
+        }
+    }
+
     pub fn prepare(self, journal: &ExecutionJournal) -> Result<PreparedWrite, ExecutionError> {
         Ok(PreparedWrite {
             driver: self.0.clone(),

@@ -544,3 +544,65 @@ async fn repeated_stop_requests_do_not_pin_database_connections_waiting_for_task
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn drive_folder_creation_validates_parent_and_does_not_replay_uncertain_results() {
+    with_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let app = &fx.app;
+        let account = create_account(app, &format!("mkdir-{}", fx.tag)).await;
+        let uri = format!("/api/v1/accounts/{account}/directories");
+        let body = json!({"parent_id":"0","parent_path":"/","name":"旅行"});
+        assert_eq!(
+            admin_call(app.clone(), "POST", &uri, None, Some(body.clone()))
+                .await
+                .0,
+            401
+        );
+        for (field, value, code) in [
+            ("name", "..", 400),
+            ("name", "a/b", 400),
+            ("parent_path", "/changed", 409),
+        ] {
+            let mut invalid = body.clone();
+            invalid[field] = json!(value);
+            assert_eq!(
+                admin_call(app.clone(), "POST", &uri, Some(TOKEN), Some(invalid))
+                    .await
+                    .0,
+                code
+            );
+        }
+        Mock::given(method("POST"))
+            .and(path("/open/folder/add"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"state":true,"data":{"file_id":"9007199254740997"}})),
+            )
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&wire)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/open/folder/add"))
+            .respond_with(ResponseTemplate::new(502).set_body_string("private-provider-details"))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        let (status, folder) =
+            admin_call(app.clone(), "POST", &uri, Some(TOKEN), Some(body.clone())).await;
+        assert_eq!(status, 200, "{folder}");
+        assert_eq!(
+            folder,
+            json!({"id":"9007199254740997","name":"旅行","path":"/旅行"})
+        );
+        let (status, problem) =
+            admin_call(app.clone(), "POST", &uri, Some(TOKEN), Some(body)).await;
+        assert_eq!(status, 502);
+        assert!(!problem.to_string().contains("private-provider-details"));
+        wire.verify().await;
+        app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

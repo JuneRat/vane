@@ -1,3 +1,4 @@
+import { NewDriveFolder } from "./NewDriveFolder";
 import { formatError } from "../../lib/format";
 import { Select, Input, Field } from "../ui/FormControls";
 import { Button } from "../ui/Button";
@@ -85,7 +86,8 @@ export function DirectoryBrowser({
       className="space-y-3 rounded-xl border border-line bg-subtle/30 p-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {page && !rootConstraint && <NewDriveFolder key={accountId + ":" + page.current.id} accountId={accountId} page={page} enter={id => void browse(id)} />}
           <Button
             variant="secondary"
             size="sm"

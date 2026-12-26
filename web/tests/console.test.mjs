@@ -5972,3 +5972,38 @@ test("new account defaults use the original version and never patch existing acc
   assert.deepEqual(writes, [null,"v2"].map((version,i) =>
     ["PUT",path,{version,limits:{...account("acct","主 115").limits,list_qps:i ? 0.75 : 0.5}}]));
 });
+
+test("drive folder creation is explicit, preserves large IDs and never replays uncertain writes", async t => {
+  const root = {id:"0", path:"/", name:"网盘根目录"};
+  const folder = {id:"9007199254740997", path:"/旅行", name:"旅行"};
+  const created = [];
+  const page = await consolePage(t,{viewport:{width:390,height:844},handle(req) {
+    const url = new URL(req.url());
+    if (!url.pathname.endsWith("/directories")) return;
+    if (req.method() === "POST") {
+      created.push(req.postDataJSON());
+      return created.length === 1 ? {json:folder} : {status:502,body:"unknown"};
+    }
+    const current = url.searchParams.get("parent_id") === "0" ? root : folder;
+    return {json:{current, breadcrumbs:current === root ? [root] : [root,folder], can_create_directory:true,
+      directories:[],files:[],next_offset:null}};
+  }});
+  await go(page,"storage/files");
+  const create = page.getByRole("button",{name:"新建文件夹",exact:true});
+  const modal = page.getByRole("dialog",{name:"新建网盘文件夹"});
+  await create.click();
+  await modal.getByLabel("文件夹名称").fill("旅行");
+  assert.deepEqual(created,[]);
+  const confirm = modal.getByRole("button",{name:"创建并进入"});
+  await confirm.evaluate(button => { button.click(); button.click(); });
+  await page.getByRole("navigation",{name:"网盘路径"}).getByText("旅行").waitFor();
+  await create.click();
+  await modal.getByLabel("文件夹名称").fill("第二站");
+  await confirm.click();
+  await modal.getByRole("alert").filter({hasText:"刷新目录核对"}).waitFor();
+  assert.ok(await confirm.isDisabled());
+  assert.deepEqual(created,[
+    {parent_id:"0",parent_path:"/",name:"旅行"},
+    {parent_id:folder.id,parent_path:folder.path,name:"第二站"},
+  ]);
+});

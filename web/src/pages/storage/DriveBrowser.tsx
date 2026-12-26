@@ -1,3 +1,4 @@
+import { NewDriveFolder } from "../../components/domain/NewDriveFolder";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, File, Folder, RefreshCw } from "lucide-react";
 import { DirectoryBrowser } from "../../components/domain/DirectoryBrowser";
@@ -112,6 +113,8 @@ function DirectoryContents({account, tasks, rules, busy, create, preview}: Props
       </nav>
       <div className="flex min-w-0 items-center gap-2">
         <Input type="search" aria-label="搜索当前目录" placeholder="搜索已加载的文件和文件夹" value={search} onChange={e => setSearch(e.target.value)} />
+        {page && <NewDriveFolder key={parent} accountId={account.id} page={page}
+          disabled={busy || loading || !!picked.length} enter={id => void open(id)} />}
         <Button size="icon" variant="secondary" aria-label="刷新网盘目录" disabled={busy || loading} onClick={() => void open(parent)}><RefreshCw size={15}/></Button>
       </div>
     </div>
