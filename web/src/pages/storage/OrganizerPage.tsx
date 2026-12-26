@@ -31,8 +31,8 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
   const manual = editor === "manual" || !!existing?.manual;
   const available = (accounts.data ?? []).filter(supportsOrganizer);
   const [plan, setPlan] = useState<OrganizerPlan | null>(null);
-  const showDestinations = editor || plan || rules.data?.rules.some(r =>
-    !r.retired_at && (browser ? r.manual && r.enabled !== false && r.auto_trigger_sync : r.config.auto_execute));
+  const showDestinations = browser || editor || plan || rules.data?.rules.some(r =>
+    !r.retired_at && r.config.auto_execute);
   const tasks = usePollingQuery<Task[]>(call, showDestinations ? "/api/v1/sync-tasks" : null);
   const destinations = tasks.error ? undefined : tasks.data;
   const [inbox, setInbox] = useState(false);

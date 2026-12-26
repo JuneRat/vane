@@ -9,7 +9,8 @@ import type {
   DirectoryPage,
   Task,
 } from "../../api";
-import { driverOf } from "../../lib/drivers";
+import { href } from "../../lib/router";
+import { driverOf, supportsOrganizer } from "../../lib/drivers";
 import { useConsole } from "../../lib/console";
 import { bytes, date } from "../../lib/format";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -420,6 +421,8 @@ export function OfflineTasks({
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted">
                             <span className="wrap-anywhere">{submittedPath ? "提交目录" : "保存目录"} · {destination(t)}</span>
+                            {active && id && t.status === "COMPLETED" && supportsOrganizer(account) &&
+                              <a className="text-accent hover:underline" href={href("storage/files", {account_id:account.id, parent_id:id})}>在网盘中打开</a>}
                             {id && !known.has(id) ? (
                               <button disabled={!!resolving} className="cursor-pointer text-accent hover:underline"
                                 onClick={() => void resolvePath(id)}>

@@ -6007,3 +6007,37 @@ test("drive folder creation is explicit, preserves large IDs and never replays u
     {parent_id:folder.id,parent_path:folder.path,name:"第二站"},
   ]);
 });
+
+test("completed download opens its exact directory and drive selection stays local", async t => {
+  const id = "9007199254740993111";
+  const current = {id,name:"保存位置",path:"/保存位置"};
+  const reads = [];
+  const page = await consolePage(t,{handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname.endsWith("/offline-tasks")) return {json:offlinePage([offlineTask(1,"电影",{status:"COMPLETED",wp_path_id:id})],1)};
+    if (url.pathname.endsWith("/directories")) {
+      reads.push(url.searchParams.get("parent_id"));
+      return {json:{current,breadcrumbs:[current],directories:[],files:["甲","乙","丙","丁"].map((name,i)=>({name,id:String(i+1),size_bytes:"10"})),next_offset:null}};
+    }
+  }});
+  await go(page,"storage/downloads");
+  await page.getByRole("link",{name:"在网盘中打开"}).click();
+  const row = name => page.getByText(name,{exact:true});
+  const count = n => page.getByText("已选 "+n+" / 200 项",{exact:true}).waitFor();
+  await row("甲").click();
+  await row("乙").click({modifiers:["Meta"]});
+  await count(2);
+  await row("丙").click({modifiers:["Shift"]});
+  await count(3);
+  await page.keyboard.press("Control+a");
+  await count(4);
+  await page.keyboard.press("Escape");
+  await count(0);
+  await row("乙").click({button:"right"});
+  await page.getByRole("group",{name:"更多操作 乙"}).getByText("应用策略整理").click();
+  await count(1);
+  assert.equal(await page.getByLabel("选择 乙").isChecked(),true);
+  await page.getByRole("button",{name:"下载到此处",exact:true}).click();
+  await page.getByRole("dialog").getByText("/保存位置",{exact:true}).first().waitFor();
+  assert.deepEqual(reads,[id]);
+});

@@ -284,7 +284,7 @@ export function AppShell({
     return out;
   }, [quickAccounts.data, quickServers.data, quickTasks.data]);
 
-  const [downloadAccount, openDownload] = useState<string | null>(null);
+  const [downloadAccount, openDownload] = useState<import("./lib/console").DownloadTarget | null>(null);
   const downloadReceipt = useRef<((receipt: import("./lib/console").DownloadReceipt) => boolean) | null>(null);
   const context = useMemo(
     () => ({

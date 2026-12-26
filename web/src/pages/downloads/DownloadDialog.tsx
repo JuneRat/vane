@@ -77,14 +77,15 @@ function outcome(account: Account, directory: Directory, rules?: OrganizerRules,
   return (events ? "事件发现后 · " : "事件不可用，需手动同步 · ") + sync;
 }
 
-type Props = { requested: string | null; onClose: () => void };
+type Props = { requested: import("../../lib/console").DownloadTarget | null; onClose: () => void };
 export function DownloadDialog({ requested, onClose }: Props) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [last, setLast] = useState("");
   if (requested === null) return null;
   return (
     <Composer
-      initial={requested || last || remembered("vane_download_account")}
+      initial={typeof requested === "string" ? requested || last || remembered("vane_download_account") : requested.accountId}
+      target={typeof requested === "string" ? undefined : requested.directory}
       drafts={drafts}
       save={(id, draft) => setDrafts((old) => ({ ...old, [id]: draft }))}
       close={(id) => {
@@ -96,12 +97,13 @@ export function DownloadDialog({ requested, onClose }: Props) {
 }
 
 function Composer({
-  initial,
+  initial, target,
   drafts,
   save,
   close,
 }: {
   initial: string;
+  target?: Directory;
   drafts: Record<string, Draft>;
   save: (id: string, draft: Draft) => void;
   close: (id: string) => void;
@@ -127,9 +129,15 @@ function Composer({
   const [browser, setBrowser] = useState(false);
   const [busy, setBusy] = useState(false);
   const locked = useRef(false);
-  const current = drafts[id] ?? {};
+  const [preset, setPreset] = useState(target);
+  const saved = drafts[id];
+  const current = id === initial && preset && !saved?.text && !saved?.uncertain
+    ? { ...saved, directory: preset } : saved ?? {};
   const { text: draft = "", uncertain, failed = [], error } = current;
-  const update = (patch: Draft) => save(id, { ...current, ...patch });
+  const update = (patch: Draft) => {
+    if (id === initial) setPreset(undefined);
+    save(id, { ...current, ...patch });
+  };
   const rememberedId = useMemo(() => remembered("vane_download_dir_" + id), [id]);
   const verify = account && !current.directory && rememberedId && rememberedId !== "0";
   const check = usePollingQuery<DirectoryPage>(
