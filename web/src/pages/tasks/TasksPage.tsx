@@ -509,11 +509,13 @@ function TaskFilesAndApprovals({
   revision: number;
   seconds: number;
 }) {
-  const [sub, setSub] = useState<"files" | "approvals">(
+  const [selected, setSub] = useState<"files" | "approvals">(
     task.summary && task.summary.pending_delete_count !== "0"
       ? "approvals"
       : "files",
   );
+  const hasPending = Number(task.summary?.pending_delete_count) > 0;
+  const sub = hasPending ? selected : "files";
   const pending = usePollingQuery<Pending[]>(
     call,
     sub === "approvals"
@@ -523,21 +525,15 @@ function TaskFilesAndApprovals({
   );
   return (
     <div className="space-y-4">
-      <SegmentedControl
+      {hasPending && <SegmentedControl
         label="同步目录文件视图"
         value={sub}
         onChange={(v) => setSub(v as "files" | "approvals")}
         items={[
           ["files", "托管文件"],
-          [
-            "approvals",
-            "删除审批",
-            task.summary && task.summary.pending_delete_count !== "0" ? (
-              <Badge tone="warn">{task.summary.pending_delete_count}</Badge>
-            ) : null,
-          ],
+          ["approvals", "删除审批", <Badge tone="warn">{task.summary?.pending_delete_count}</Badge>],
         ]}
-      />
+      />}
       {sub === "files" ? (
         <ManagedFiles
           call={call}

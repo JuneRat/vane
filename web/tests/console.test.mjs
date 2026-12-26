@@ -310,6 +310,7 @@ async function consolePage(
       summary: { failures: 0, affected_nodes: 0, affected_servers: 0, affected_tasks: 0, by_stage: {}, by_status: {}, latest_at: null },
     },
     "/api/v1/logs": { items: [], next_before: null, scope: "recent_memory", sources: [] },
+    "/api/v1/overview/metrics": {videos:"42",accounts:[{id:"acct",name:"主 115",active:true,events:true}],redirects:"8",transcodes:"2"},
     "/api/v1/overview/recent": {videos:[], downloads:[], organizing:[]},
     "/api/v1/media-files": { items: [], next: null },
     "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: null }],
@@ -1155,6 +1156,7 @@ test("all workspaces and storage destinations fit 390px and 1440px in light and 
   const conflict = managedFile("f1", { status: "CONFLICT_CREATE", remote_rel_path: "电影/示例影片.mkv" });
   const page = await consolePage(t, {
     extra: {
+      "/api/v1/overview/recent":{videos:[{id:"v2",task_id:"a",path:"示例影片.strm",library:"电影",created_at:"2026-12-06T03:50:01Z"}],downloads:[],organizing:[]},
       "/api/v1/media-files": { items: [conflict], next: null },
       "/api/v1/accounts/acct/directories": {
         current: root, breadcrumbs: [root], directories: [{ id: "10", name: "示例目录", path: "/示例目录" }],
@@ -1168,7 +1170,7 @@ test("all workspaces and storage destinations fit 390px and 1440px in light and 
     }],
   });
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
-  const routes = ["overview", "tasks", "tasks/new", "tasks/a/sync", "tasks/a/media", "storage/files", "activity/files", "media/diagnostics", "storage/sources", "storage/downloads", "storage/organizer", "storage/drivers", "media/servers", "activity/runs", "settings/notifications"];
+  const routes = ["overview", "tasks", "tasks/new", "tasks/a/sync", "tasks/a/media", "storage/files", "activity/files", "media/diagnostics", "storage/sources", "storage/downloads", "storage/organizer", "storage/drivers", "media/servers", "activity", "activity/logs", "activity/runs", "settings/notifications"];
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     for (const theme of ["light", "dark"]) {
@@ -1182,7 +1184,7 @@ test("all workspaces and storage destinations fit 390px and 1440px in light and 
         if (route === "storage/files") await page.getByRole("button", { name: "示例目录", exact: true }).waitFor();
         if (route === "activity/files") await page.locator("tr").filter({ hasText: conflict.remote_rel_path }).waitFor();
         if (["tasks", "tasks/new", "settings/notifications", "storage/files", "storage/sources",
-          "storage/organizer", "activity/files", "media/diagnostics"].includes(route)) {
+          "storage/organizer", "activity", "activity/logs", "media/servers", "activity/files", "media/diagnostics"].includes(route)) {
           await page.screenshot({ path: new URL(`../../target/web-console-review/${route.replace("/", "-")}-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
         }
         assert.equal(
@@ -2544,10 +2546,12 @@ test("home uses cached downloads and organizing without scanning or joining by n
     if (/offline-tasks|offline-quota|media-refresh|playback-failures|organizer\/rules/.test(req.url())) unexpected.push(req.url());
   }});
   await page.getByRole("heading",{name:"正在进行"}).waitFor();
+  await page.getByRole("tab",{name:"下载",exact:true}).click();
   assert.equal(await page.getByText("同名",{exact:true}).count(),2);
   assert.equal(await page.getByRole("progressbar").getAttribute("value"),"23");
   assert.equal(await page.getByRole("link",{name:/同名.*23%/}).getAttribute("href"),"#/storage/downloads?account_id=acct");
   assert.equal(await page.getByRole("link",{name:/整理 · 收件箱/}).getAttribute("href"),"#/storage/organizer?execution_id=ex1");
+  await page.getByRole("tab",{name:"整理",exact:true}).click();
   assert.equal(await page.getByRole("link",{name:/整理 · 手动整理/}).getAttribute("href"),"#/storage/organizer?execution_id=ex2");
   assert.equal(await page.getByText(/需要处理|已入库|创建第一个同步目录/).count(),0);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),360);
@@ -3051,8 +3055,8 @@ test("keyboard navigation preserves focus across maintenance pages and narrow ta
   await go(page,"activity/runs");
   const views = page.getByRole("tablist",{name:"活动记录视图"});
   await views.getByRole("tab",{name:"运行记录"}).press("End");
-  await views.getByRole("tab",{name:"实时日志",selected:true}).waitFor({timeout:3000});
-  await page.waitForFunction(() => document.activeElement?.textContent === "实时日志",null,{timeout:3000});
+  await views.getByRole("tab",{name:"底层日志",selected:true}).waitFor({timeout:3000});
+  await page.waitForFunction(() => document.activeElement?.textContent === "底层日志",null,{timeout:3000});
 });
 
 test("NAS access changes preserve address and hide inactive sources on mobile", async t => {
@@ -3994,7 +3998,7 @@ test("foreground idle pauses the overview, wakes once and respects manual pause"
   await page.mouse.move(40,40);
   await page.getByText("自动 30s", {exact:true}).waitFor();
   await page.waitForLoadState("networkidle");
-  assert.deepEqual(reads.sort(), ["overview","overview/recent","playback-failures","sync-tasks"].map(path => "/api/v1/"+path));
+  assert.deepEqual(reads.sort(), ["overview","overview/metrics","overview/recent","playback-failures","sync-tasks"].map(path => "/api/v1/"+path));
   await page.getByRole("button",{name:/自动刷新设置/}).click();
   await page.getByRole("button",{name:"暂停自动刷新"}).click();
   await page.getByText("已暂停", {exact:true}).waitFor();
@@ -4019,7 +4023,7 @@ test("idle home refreshes only the unfinished organizer summary until completion
   reads.length=0;
   item.status="COMPLETED";
   await page.clock.runFor(10000);
-  await page.getByText("最近整理",{exact:true}).waitFor();
+  await page.getByText(/测试收件箱 · 已完成/).waitFor();
   await page.clock.runFor(60000);
   assert.deepEqual(reads,["/api/v1/overview/recent"]);
   assert.equal(await page.getByText("正在进行").count(),0);
@@ -4109,6 +4113,8 @@ for (const scenario of ["empty","idle","running"]) {
     t.diagnostic(JSON.stringify({scenario,counts,peak,failures}));
     assert.equal(failures,0);
     assert.equal(counts["/api/v1/overview"],rounds);
+    assert.equal(counts["/api/v1/overview/metrics"] ?? 0, scenario==="empty" ? 0 : 1);
+    assert.deepEqual(Object.keys(counts).filter(path=>/offline-|directories|profile|quota/.test(path)), []);
     for (const config of ["settings/nas","settings/115","media-servers"])
       assert.equal(counts["/api/v1/"+config] ?? 0,0);
     await Promise.all([
@@ -4713,6 +4719,10 @@ test("server playback address respects Host routing and disabled servers", async
     server("srv-1","主服",{route_host:"emby.local",listen_port:10033}),
     server("srv-2","停用",{enabled:false,listen_port:10034}),
   ]}});
+  await go(page,"media/servers");
+  await page.getByText("http://emby.local:10033",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"复制播放入口"}).count(),1);
+  assert.match(await page.getByRole("link",{name:"链路自检",exact:true}).getAttribute("href"),/media_server_id=srv-1/);
   await go(page,"media/servers/srv-1");
   await page.getByText("http://emby.local:10033",{exact:true}).waitFor();
   await go(page,"media/servers/srv-2");
@@ -6103,4 +6113,46 @@ test("sampled task prompts full scan without starting one on selection", async t
   await page.getByRole("button",{name:"扫描整个同步目录"}).click();
   await page.waitForURL("**/#/tasks/a/sync?request_id=full");
   assert.deepEqual(writes.map(r=>[r.mode,r.directory]),[["FULL","/"]]);
+});
+
+test("dashboard opens filtered human activity without provider reads or technical fields", async t=>{
+  const remote=[];
+  const at="2026-12-06T04:00:00Z";
+  const page=await consolePage(t,{viewport:{width:390,height:844},extra:{
+    "/api/v1/overview/recent":{videos:[{id:"f1",task_id:"a",path:"Test.strm",library:"电影",created_at:at}],downloads:[],organizing:[]},
+    "/api/v1/logs":{items:[{kind:"playback",at,message:"raw-internal-field",fields:{status:"302",file:"f1",task_id:"a"}}]},
+    "/api/v1/media-files/f1":{file:managedFile("f1"),task:{id:"a",name:"电影",local_root:"/media",remote_root_path:"/Movies"},local:{state:"MATCHES",checked_at:at}},
+  },handle(req){if(/offline-tasks|offline-quota|\/browse|\/profile|\/media-refresh/.test(req.url())) remote.push(req.url());}});
+  await page.getByText("42 部").waitFor();
+  await page.getByText("直放 8 · 转码回源 2").waitFor();
+  await page.getByRole("link",{name:"查看全部活动"}).click();
+  await page.getByRole("button",{name:/已登记 · Test/}).waitFor();
+  await page.getByRole("tab",{name:"播放",exact:true}).click();
+  assert.equal(await page.getByText(/已登记 · Test|raw-internal-field|删除审批/).count(),0);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+  await page.getByRole("button",{name:/已返回直放地址/}).click();
+  await page.getByText(/代理请求记录无法确认/).waitFor();
+  assert.deepEqual(remote,[]);
+  await page.getByRole("button",{name:"查看文件进度"}).click();
+  await page.getByRole("dialog",{name:"文件详情与进度"}).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog",{name:"活动详情"}).waitFor();
+});
+
+test("delete approvals only appear for a task with pending files", async t=>{
+  const reads=[];
+  const source=task("a","电影");
+  source.summary.pending_delete_count="1";
+  const page=await consolePage(t,{extra:{"/api/v1/sync-tasks/a":source},handle(req){
+    const url=new URL(req.url());
+    if(url.pathname==="/api/v1/pending-deletes") reads.push(url.searchParams.get("task_id"));
+  }});
+  await go(page,"tasks/b/files");
+  await page.getByRole("heading",{name:"托管文件管理"}).waitFor();
+  assert.equal(await page.getByRole("tab",{name:/删除审批/}).count(),0);
+  assert.deepEqual(reads,[]);
+  await go(page,"tasks/a/files");
+  await page.getByRole("tab",{name:/删除审批/,selected:true}).waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(reads,["a"]);
 });

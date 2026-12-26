@@ -231,7 +231,7 @@ export function AppShell({
     if (section === "tasks" && positive("conflict_files")) {
       return { value: c.conflict_files, label: `文件冲突 ${c.conflict_files}`, tone: "danger" };
     }
-    if (section === "activity" && positive("pending_deletes")) {
+    if (section === "tasks" && positive("pending_deletes")) {
       return { value: c.pending_deletes, label: `待审批 ${c.pending_deletes}`, tone: "warn" };
     }
   };

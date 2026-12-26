@@ -27,7 +27,7 @@ type LogEntry = {
   omitted_fields: number;
 };
 
-type LogPage = {
+export type LogPage = {
   items: LogEntry[];
   next_before: string | null;
   scope: "recent_memory" | "local_archive";

@@ -1,3 +1,4 @@
+import { ActivityFeed } from "./ActivityFeed";
 import { Button } from "../components/ui/Button";
 import { Badge } from "../components/ui/Badge";
 import { SegmentedControl } from "../components/ui/Tabs";
@@ -18,41 +19,27 @@ export function ActivityPage() {
   const { overview } = useConsole();
   const route = useRoute();
   const sub = resolveRoute(route).sub;
-  const counts = overview?.counts;
-  const pos = (k: string) => counts?.[k] && counts[k] !== "0";
-
+  if (sub === "approvals") return <ApprovalsPage />;
+  const technical = sub === "logs" || sub === "diagnostics";
   return (
     <div className="space-y-5">
       <SegmentedControl
         label="活动记录视图"
-        value={sub}
-        onChange={(next) => navigate(next === "diagnostics" ? "media/diagnostics" : `activity/${next}`)}
+        value={technical ? "logs" : sub}
+        onChange={next => navigate(next === "feed" ? "activity" : "activity/" + next)}
         items={[
-          [
-            "runs",
-            "运行记录",
-            pos("active_runs") ? <Badge tone="info">{counts!.active_runs}</Badge> : null,
-          ],
-          ["diagnostics", "播放诊断"],
-          [
-            "approvals",
-            "删除审批",
-            pos("pending_deletes") ? (
-              <Badge tone="warn">{counts!.pending_deletes}</Badge>
-            ) : null,
-          ],
-          ["logs", "实时日志"],
+          ["feed","近期活动"],
+          ["runs","运行记录", Number(overview?.counts.active_runs) > 0 ? <Badge tone="info">{overview?.counts.active_runs}</Badge> : null],
+          ["logs","底层日志"],
         ]}
       />
-      {sub === "diagnostics" ? (
-        <MediaPage />
-      ) : sub === "approvals" ? (
-        <ApprovalsPage />
-      ) : sub === "logs" ? (
-        <LogsPage key={route.key} />
-      ) : (
-        <RunsPage key={route.key} />
-      )}
+      {technical && <SegmentedControl label="排障工具" value={sub}
+        onChange={next=>navigate(next === "logs" ? "activity/logs" : "media/diagnostics")}
+        items={[["logs","实时日志"],["diagnostics","播放诊断"]]} />}
+      {sub === "feed" ? <ActivityFeed key={route.key} initial={route.query.get("kind")} />
+        : sub === "diagnostics" ? <MediaPage />
+        : sub === "logs" ? <LogsPage key={route.key} />
+        : <RunsPage key={route.key} />}
     </div>
   );
 }

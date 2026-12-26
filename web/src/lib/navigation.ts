@@ -129,7 +129,7 @@ export function resolveRoute(route: {
       const sub =
         route.id && ["runs", "files", "approvals", "logs"].includes(route.id)
           ? route.id
-          : "runs";
+          : "feed";
       return { nav: "activity", sub };
     }
     case "settings": {

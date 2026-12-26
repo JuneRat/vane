@@ -1,3 +1,5 @@
+import { ActivitySummary } from "./ActivityFeed";
+import { SegmentedControl } from "../components/ui/Tabs";
 import { Skeleton } from "../components/ui/Feedback";
 import { initialScanLabel } from "../lib/initialScan";
 import { useState } from "react";
@@ -53,7 +55,7 @@ function attentionLink(kind: string, id: string, account: boolean) {
   }
 }
 
-function Attention({ overview, tasks }: { overview: Overview; tasks: Task[] }) {
+function attentionRows(overview: Overview, tasks: Task[]) {
   const reauth = new Set(overview.alerts.filter(a => a.kind === "reauth_required").map(a => a.entity_id));
   type Row = { kind: string; action: string; id: string; name: string; count: string; account: boolean };
   const rows = attentionKinds.flatMap<Row>(([kind, key, action]) => {
@@ -76,8 +78,12 @@ function Attention({ overview, tasks }: { overview: Overview; tasks: Task[] }) {
     if (affected.length) row.name += " · " + affected.slice(0, 3).map(t => t.name).join("、") +
       (affected.length > 3 ? ` 等 ${affected.length} 个目录` : "");
   }
+  return rows;
+}
+
+function Attention({ rows }: {rows:ReturnType<typeof attentionRows>}) {
   if (!rows.length) return null;
-  const render = ({ kind, action, id, name, count, account }: Row) => (
+  const render = ({ kind, action, id, name, count, account }: (typeof rows)[number]) => (
     <a key={`${kind}-${id}`} href={attentionLink(kind, id, account)}
       className="group flex items-center gap-3 px-4 py-3 text-ink hover:bg-subtle hover:no-underline md:px-5">
       <div className="min-w-0 flex-1">
@@ -110,7 +116,7 @@ type Download = Pick<OfflineTask, "name" | "status" | "percent_done" | "added_at
   account_id: string; observed_at: string;
 };
 type Organizing = Pick<OrganizerExecution, "status"> & { id: string; rule: string; updated_at: string };
-type Recent = {
+export type Recent = {
   videos: { id: string; task_id: string; library: string; path: string; created_at: string }[];
   downloads: Download[];
   organizing: Organizing[];
@@ -129,11 +135,66 @@ function Shortcuts({ accounts }: { accounts: Account[] }) {
   });
   return <Card title="常用操作">
     <div className="flex flex-wrap gap-2">
+      {active.some(supportsSync) && <ButtonLink variant="primary" href={href("tasks/new",params(supportsSync))}>新建同步目录</ButtonLink>}
       {active.some(supportsOrganizer) && <ButtonLink href={href("storage/files",params(supportsOrganizer))}><FolderOpen size={15}/>浏览网盘</ButtonLink>}
       {active.some(supportsOfflineDownload) && <Button variant="secondary" onClick={() => openDownload("")}>添加下载</Button>}
-      {active.some(supportsSync) && <ButtonLink variant="secondary" href={href("tasks/new",params(supportsSync))}>新建同步目录</ButtonLink>}
     </div>
   </Card>;
+}
+
+type Metrics = {
+  videos:string;
+  accounts:{id:string;name:string;active:boolean;events:boolean}[];
+  redirects:string;
+  transcodes:string;
+};
+
+function Indicators({overview,tasks,metrics,pending,failures}:{
+  overview: Overview; tasks:Task[]; metrics?:Metrics; pending:number; failures?:number;
+}) {
+  const accounts = metrics?.accounts.filter(a=>a.active);
+  const uptime = Math.max(0,Math.floor(overview.health.uptime_secs / 60));
+  const healthy = overview.health.status === "ok" && ["ok","up"].includes(overview.health.database);
+  const style = "min-w-0 rounded-xl border border-line bg-surface p-3 text-left text-xs text-secondary shadow-panel hover:bg-subtle hover:no-underline";
+  const value = "my-1 block text-base font-semibold text-ink wrap-anywhere";
+  return <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+    <a className={style} href={href("tasks")}>受管影片 · STRM
+      <span className={value}>{metrics?.videos ?? "—"} 部</span>{tasks.length} 个同步目录
+    </a>
+    <a className={style} href={href("storage/sources")}>网盘与事件
+      <span className={value}>{accounts?.length ?? "—"} 个账号可用</span>
+      {accounts?.filter(a=>a.events).length ?? "—"} 个已开启自动发现
+    </a>
+    {Number(overview.counts.servers_total) > 0 ?
+      <a className={style} href={href("media/diagnostics")}>播放分流 · 本次运行
+        <span className={value}>直放 {metrics?.redirects ?? "—"} · 转码回源 {metrics?.transcodes ?? "—"}</span>
+        近一小时失败 {failures ?? "—"} 次
+      </a> :
+      <a className={style} href={href("activity/runs")}>同步概况
+        <span className={value}>{tasks.filter(t=>t.enabled).length} 个目录已启用</span>
+        {overview.counts.active_runs || "0"} 个正在同步
+      </a>}
+    <button className={style+" cursor-pointer"} onClick={()=>pending ?
+      document.getElementById("attention")?.querySelector("a")?.focus() : document.getElementById("quick-status")?.scrollIntoView()}>
+      系统与待办
+      <span className={"my-1 block text-base font-semibold "+(pending || !healthy ? "text-warn" : "text-good")}>
+        {pending ? pending+" 项待处理" : healthy ? "运行正常" : "请检查服务"}
+      </span>已运行 {Math.floor(uptime/60)} 小时 {uptime%60} 分
+    </button>
+  </div>;
+}
+
+function QuickStatus({metrics,tasks}:{metrics?:Metrics;tasks:Task[]}) {
+  return <div id="quick-status"><Card title="网盘与同步快览" flush>
+    <div className="divide-y divide-line">
+      {metrics?.accounts.slice(0,4).map(a=><a key={a.id} className="flex justify-between gap-2 px-4 py-3 text-sm hover:bg-subtle" href={href("storage/sources/"+a.id)}>
+        <span className="truncate">{a.name}</span><span className="shrink-0 text-xs text-secondary">{!a.active ? "检查授权" : a.events ? "自动发现已开启" : "可用"}</span>
+      </a>)}
+      {tasks.filter(t=>!initialScanLabel(t)).slice(0,4).map(t=><a aria-label={"同步目录 · "+t.name} key={t.id} className="flex justify-between gap-2 px-4 py-3 text-sm hover:bg-subtle" href={href("tasks/"+t.id+"/sync")}>
+        <span className="truncate">{t.name}</span><span className="shrink-0 text-xs text-secondary">{!t.enabled ? "已停用" : t.summary?.active_run ? "同步中" : "已启用"}</span>
+      </a>)}
+    </div>
+  </Card></div>;
 }
 
 export function OverviewPage() {
@@ -148,14 +209,21 @@ export function OverviewPage() {
   const showRecent = !held && (hasTasks || !!accounts.data?.length);
   const recent = usePollingQuery<Recent>(call, showRecent ? "/api/v1/overview/recent" : null,
     data => seconds || (idlePaused && data?.organizing.some(organizingNow) ? 10 : 0));
+  const metrics = usePollingQuery<Metrics>(call, !held && hasTasks ? "/api/v1/overview/metrics" : null, seconds ? 60 : 0);
+  const failures = usePollingQuery<PlaybackFailurePage>(call, !held && hasTasks && overview?.counts.servers_total !== "0" ?
+    "/api/v1/playback-failures?minutes=60&limit=1" : null, seconds);
   const { act } = usePageAction(tasks.reload);
   if (!overview) return <Skeleton label="正在加载首页…" />;
   if (overview.recovery?.held) return <RecoveryAdmission mode={overview.recovery.mode} />;
   const first = list.filter(t => initialScanLabel(t) && t.enabled &&
     !overview.alerts.some(a => a.kind === "reauth_required" && a.entity_id === t.account_id));
+  const rows = attentionRows(overview,list);
   const failed = overview.recent_runs.some(run => run.status === "ABORTED_ERROR");
   return <div className="space-y-4">
-    <Attention overview={overview} tasks={list} />
+    {hasTasks && <Indicators overview={overview} tasks={list} metrics={metrics.data} pending={rows.length}
+      failures={failures.error ? undefined : failures.data?.summary.failures} />}
+    {metrics.error && <p role="alert">概况统计暂时无法刷新。</p>}
+    {!!rows.length && <div id="attention"><Attention rows={rows} /></div>}
     {tasks.error && <p role="alert">任务信息读取失败，刷新后重试。{tasks.error}</p>}
     {accounts.error && <p role="alert">无法读取网盘账号，请刷新重试。{accounts.error}</p>}
     {!hasTasks && !accounts.data && !tasks.error && !accounts.error && <p role="status">正在读取网盘账号…</p>}
@@ -165,9 +233,15 @@ export function OverviewPage() {
         <ButtonLink key={t.id} href={href(`tasks/${t.id}/sync`)}>{t.name}{t.has_records && ` · ${initialScanLabel(t)}`}<ArrowUpRight size={14}/></ButtonLink>)}</div>
     </Card>}
     <InProgress tasks={list} count={Number(overview.counts.active_runs || 0)} recent={recent.data} />
-    {showRecent && <RecentVideos onOpen={openFile} data={recent.data} error={recent.error} hasTasks={hasTasks} />}
+    {hasTasks && <PlaybackIssue failures={failures} onOpen={openFile} />}
+    {showRecent && <div className={hasTasks ? "grid items-start gap-4 lg:grid-cols-[minmax(0,1.85fr)_minmax(0,1fr)]" : ""}>
+      <RecentVideos onOpen={openFile} data={recent.data} error={recent.error} hasTasks={hasTasks} />
+      {hasTasks && <div className="min-w-0 space-y-4">
+        <QuickStatus metrics={metrics.data} tasks={list} />
+        <ActivitySummary runs={overview.recent_runs} tasks={list} recent={recent.data} />
+      </div>}
+    </div>}
     {file && <FileDrawer target={file} tasks={list} onClose={() => openFile(null)} />}
-    {hasTasks && overview.counts.servers_total !== "0" && <PlaybackIssue onOpen={openFile} />}
     {!!overview.recent_runs.length && <div className="flex flex-wrap items-start gap-3 text-sm">
       {failed && <ButtonLink variant="secondary" size="sm" href={href("activity/runs", {status:"ABORTED_ERROR"})}>查看异常中止</ButtonLink>}
       <details className="min-w-0 flex-auto">
@@ -180,9 +254,7 @@ export function OverviewPage() {
   </div>;
 }
 
-function PlaybackIssue({onOpen}: {onOpen:(target: FileTarget) => void}) {
-  const { call, seconds } = useConsole();
-  const failures = usePollingQuery<PlaybackFailurePage>(call, "/api/v1/playback-failures?minutes=60&limit=1", seconds);
+function PlaybackIssue({onOpen,failures}: {onOpen:(target: FileTarget) => void; failures:ReturnType<typeof usePollingQuery<PlaybackFailurePage>>}) {
   const count = failures.data?.summary.failures;
   const latest = failures.error ? undefined : failures.data?.items[0];
   if (!count && !failures.error) return null;
@@ -257,11 +329,20 @@ function RecentVideos({data, error, hasTasks, onOpen}: {onOpen:(target:FileTarge
   const downloads = data?.downloads.filter(d => !downloading(d)) ?? [];
   const organizing = data?.organizing.filter(o => !organizingNow(o) && o.status !== "NEEDS_REVIEW") ?? [];
   const videos = data?.videos ?? [];
-  return <div className="space-y-4">
+  const [tab,change] = useState("影片");
+  return <div className="min-w-0 space-y-4">
     {error && <p role="alert" className="text-sm text-warn">最近记录读取失败，{data ? "保留上次快照。" : "请刷新后重试。"}</p>}
-    {(hasTasks || videos.length > 0 || downloads.length > 0) && <Card title="最近影片" flush>
+    {(hasTasks || videos.length > 0 || downloads.length > 0 || organizing.length > 0) && <Card title={"最近"+tab} flush
+      actions={<SegmentedControl label="最近记录" items={[["影片","影片"],["下载","下载"],["整理","整理"]]} value={tab} onChange={change} />}>
+      {tab === "整理" ? <div className="divide-y divide-line">
+        {organizing.map(item => <OrganizerRow key={item.id} item={item}/>)}
+        {!organizing.length && <p className="p-4 text-sm text-muted">暂无已结束的整理记录</p>}
+      </div> : tab === "下载" ? <div className="divide-y divide-line">
+        <p className="p-4 text-xs text-secondary">{downloads.length ? "以网盘上次返回的状态为准" : "暂无已结束的下载快照"}</p>
+        {downloads.map((item,i) => <DownloadRow key={i} item={item} />)}
+      </div> :
       <div className="divide-y divide-line">
-        {!videos.length && !downloads.length && !error && (data
+        {!videos.length && !error && (data
           ? <EmptyState icon={FileVideo} title="暂无已登记的视频。"
               description="查看同步目录的扫描进度，或从网盘选择需要整理的文件。"
               action={<><ButtonLink size="sm" href={href("tasks")}>查看同步目录</ButtonLink>
@@ -280,12 +361,7 @@ function RecentVideos({data, error, hasTasks, onOpen}: {onOpen:(target:FileTarge
             <Badge tone="good">已登记</Badge><ArrowUpRight size={14} className="shrink-0"/>
           </button>;
         })}
-        {downloads.length > 0 && <p className="bg-subtle px-5 py-2 text-xs text-secondary">最近下载 · 以网盘上次返回的状态为准</p>}
-        {downloads.map((item,i) => <DownloadRow key={i} item={item} />)}
-      </div>
-    </Card>}
-    {organizing.length > 0 && <Card title="最近整理" flush>
-      <div className="divide-y divide-line">{organizing.map(item => <OrganizerRow key={item.id} item={item}/>)}</div>
+      </div>}
     </Card>}
   </div>;
 }

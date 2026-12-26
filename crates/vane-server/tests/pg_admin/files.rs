@@ -92,6 +92,18 @@ async fn managed_catalog_filters_literal_paths_paginates_and_reports_local_facts
         );
         let (status, recent) = admin_call(app.clone(), "GET", recent_uri, Some(TOKEN), None).await;
         assert_eq!(status, 200);
+        let metrics = "/api/v1/overview/metrics";
+        assert_eq!(
+            admin_call(app.clone(), "GET", metrics, None, None).await.0,
+            401
+        );
+        let (status, summary) = admin_call(app.clone(), "GET", metrics, Some(TOKEN), None).await;
+        assert_eq!(status, 200);
+        assert_eq!(summary["videos"], "3");
+        assert_eq!(summary["redirects"], "0");
+        assert_eq!(summary["transcodes"], "0");
+        assert_eq!(summary["accounts"][0].as_object().unwrap().len(), 4);
+        assert_eq!(summary["accounts"][0]["active"], true);
         let home = "/api/v1/overview/recent";
         assert_eq!(
             admin_call(app.clone(), "GET", home, None, None).await.0,

@@ -347,6 +347,22 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
   });
   if (!played) return;
 
+  await t.test("dashboard and activity open the registered output without claiming client playback", async () => {
+    await go(page, "overview");
+    await page.getByText(/^\d+ 部$/).waitFor();
+    await page.getByRole("link",{name:"查看全部活动"}).click();
+    await page.getByRole("tab",{name:"同步入库",exact:true}).click();
+    await page.getByRole("button",{name:/已登记 · .*BrowserMovie/}).first().click();
+    await page.getByRole("button",{name:"查看文件进度"}).click();
+    const drawer = page.getByRole("dialog",{name:"文件详情与进度"});
+    await drawer.getByText(/需在客户端确认实际播放/).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog",{name:"活动详情"}).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("tab",{name:"底层日志"}).click();
+    await page.getByRole("tab",{name:"播放诊断",exact:true}).waitFor();
+  });
+
   await t.test("warm caches still reject missing, unprivileged and invalid identities while unbinding preserves authorized playback", async () => {
     for (const [token, status] of [[undefined, 401], ["denied-client", 404], ["invalid-client", 401]]) {
       const url = playbackUrl(token);

@@ -60,6 +60,19 @@ impl Usage {
         };
         *counter = counter.saturating_add(1);
     }
+    /// Process lifetime counters across all retained routes.
+    pub fn playback_totals(&self) -> (u128, u128) {
+        self.rows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .fold((0, 0), |(redirects, transcodes), row| {
+                (
+                    redirects + u128::from(row.redirects),
+                    transcodes + u128::from(row.transcodes),
+                )
+            })
+    }
     pub fn rows(&self) -> Vec<Row> {
         self.rows
             .lock()
@@ -116,6 +129,8 @@ mod tests {
         assert_eq!(row.redirects, "1");
         assert_eq!(row.origins, "1");
         assert!(row.valid());
+        usage.record(server, None, Action::Transcode);
+        assert_eq!(usage.playback_totals(), (1, 1));
         let raw = serde_json::to_string(&row).unwrap();
         assert!(!raw.contains("http") && !raw.contains("token"));
         for _ in 0..1100 {

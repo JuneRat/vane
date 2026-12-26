@@ -1,3 +1,4 @@
+import { PlaybackAddress } from "../../components/domain/PlaybackAddress";
 import { Button } from "../../components/ui/Button";
 import { useConsole, usePageAction } from "../../lib/console";
 import { href, navigate, useRoute } from "../../lib/router";
@@ -31,6 +32,12 @@ function EffectiveRoutingPreview({ servers }: { servers: Server[] }) {
       description="按 Vane 真实匹配顺序展示：先精确匹配 Host，未命中才回退到同端口兜底"
     >
       <div className="space-y-3">
+        {active.map(s => <div key={s.id} className="flex flex-wrap items-center gap-3 border-b border-line pb-3 text-sm">
+          <strong className="wrap-anywhere">{s.name}</strong>
+          <PlaybackAddress server={s} peers={servers} />
+          <a href={href("settings/diagnostics",{media_server_id:s.id,task_id:s.bound_tasks?.[0] || ""})}>链路自检</a>
+        </div>)}
+        <p className="text-xs text-muted">反向代理或端口映射请使用实际对外地址。自检后仍需用客户端试播。</p>
         <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
           {hostRoutes.map((s) => (
             <div

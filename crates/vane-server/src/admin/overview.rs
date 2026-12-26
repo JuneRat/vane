@@ -11,7 +11,15 @@ pub(super) async fn overview(
     Ok(Json(view))
 }
 
-/// Only the home page needs these details. Never refresh a provider on a read.
+pub(super) async fn home_metrics(State(state): State<Arc<AdminState>>) -> ApiResult<Response> {
+    let mut metrics = vane_db::repos::console::home_metrics(&state.app.pool).await?;
+    let (redirects, transcodes) = state.app.proxy.usage().playback_totals();
+    metrics["redirects"] = redirects.to_string().into();
+    metrics["transcodes"] = transcodes.to_string().into();
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(metrics)).into_response())
+}
+
+/// Shared by the home and activity pages. Never refresh a provider on a read.
 pub(super) async fn home_recent(State(state): State<Arc<AdminState>>) -> ApiResult<Response> {
     use vane_db::repos::console;
     let app = &state.app;
