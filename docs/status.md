@@ -1,10 +1,12 @@
 # 项目状态
 
-截至 2026-12-26，`0.7.0` 为当前发布版本。上一预览版 [v0.5.0-beta.7](https://github.com/JuneRat/vane/releases/tag/v0.5.0-beta.7)（`06af459`）的 [GHCR 双架构镜像与部署包](validation/nas-postgres.md#beta-7-预发布)已核验，已有实例未切换。
+截至 2026-12-26，`0.8.0` 为当前发布版本。上一预览版 [v0.5.0-beta.7](https://github.com/JuneRat/vane/releases/tag/v0.5.0-beta.7)（`06af459`）的 [GHCR 双架构镜像与部署包](validation/nas-postgres.md#beta-7-预发布)已核验，已有实例未切换。
 
 ## 交付范围（发布版）
 
-- [安装](deployment.md)支持独立 PostgreSQL 18（零必填环境变量）或单一 `VANE_DATABASE_URL` 接入已有 PostgreSQL 15+，默认仅需 2 个端口（`10032` Web 管理与局域网 `/p/` 解析 + `10033` 播放代理）、支持标准 `PUID`/`PGID`/`UMASK` 与启动自动迁移，并保留加固双角色模式。全新项目和空库起步，v0.6.0 及更早版本的库无直接升级路径。
+- v0.8.0 更新[控制台](guide.md#管理页面)，网盘先显示账号卡片，按需查询目录与空间。整理按收件箱单独授权，预览过期后可恢复仍匹配的草稿。首页、活动记录和文件详情提供关联入口。
+
+- [安装](deployment.md)支持独立 PostgreSQL 18（零必填环境变量）或单一 `VANE_DATABASE_URL` 接入已有 PostgreSQL 15+，默认仅需 2 个端口（`10032` Web 管理与局域网 `/p/` 解析 + `10033` 播放代理）、支持标准 `PUID`/`PGID`/`UMASK` 与启动自动迁移，并保留加固双角色模式。全新项目和空库起步，v0.7.0 及更早版本请按[独立安装说明](deployment.md)切换。
 - 新增[输出目录自检](features.md#输出目录自检)与[受管 STRM 地址迁移](features.md#受管-strm-地址迁移)，支持绑定前原子替换自检以及变更 NAS IP/端口后的一键预览与原子批量改写。
 - [入库与整理](features.md)覆盖手动、CLI、周期增量和外部触发（含免脚本生态兼容 Webhook `/api/v1/library/webhook`），支持独立输出与 `/media` 安全新建子目录、收件箱预演、授权归档（`KEEP`、`MOVE_TO_TRASH_DIR` 和手动策略确认后移入 115 回收站、单剧与整库多季 `Season XX` 自动追加、后到独立字幕自动归位）、规则优先与可选 AI 命名，并支持可选日常入库/整理完成通知。最近实机记录中整理写入关闭，AI 未配置。
 - [播放与控制台](features.md#播放与隔离)支持 Emby、Jellyfin、全局内部解析白名单、按方言校验的用户策略、直放 302 与转码回源；Web 控制台已覆盖分域持久化 API 密钥、Webhook 凭据、日常维护暂停/继续与备份恢复确认分离以及在线改密（含宿主机 `vane reset-password`）。

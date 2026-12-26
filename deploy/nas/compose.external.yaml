@@ -14,8 +14,8 @@ services:
       VANE_DATABASE_URL: ${VANE_DATABASE_URL:?请配置外部 PostgreSQL 连接地址}
 
   vane:
-    # 默认使用 v0.7.0 双架构镜像；本地自构建可在 .env 设置 VANE_IMAGE=vane:nas-local
-    image: ${VANE_IMAGE:-ghcr.io/junerat/vane:v0.7.0}
+    # 默认使用 v0.8.0 双架构镜像；本地自构建可在 .env 设置 VANE_IMAGE=vane:nas-local
+    image: ${VANE_IMAGE:-ghcr.io/junerat/vane:v0.8.0}
     init: true
     restart: unless-stopped
     stop_grace_period: 90s

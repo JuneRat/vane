@@ -2,12 +2,12 @@
 
 已有项目先用 `docker compose config --services` 确认模式。NAS 单文件模板默认由应用在启动时自动迁移数据库；仓库根目录的高级加固模板提供独立 `migrate` 服务和双数据库角色分离，见[其他模板](#其他模板)。旧单容器和 0.4 的数据不能直接导入。
 
-**从 v0.6.0 切换到 v0.7.0**  请先停写、核对未决操作并保留旧库和旧目录。另建专用空库和独立空输出目录，使用同一构建的服务与备份工具，重新扫码并同步，验证收录和播放后再切换。旧库、旧备份和缺少 UID 的 STRM 无法直接沿用。不要修改迁移记录或删除旧卷。
+**从 v0.7.0 或更早版本切换到 v0.8.0**  请先停写、核对未决操作并保留旧库和旧目录。另建专用空库和独立空输出目录，使用同一构建的服务与备份工具，重新扫码并同步，验证收录和播放后再切换。请勿直接复用旧库、旧备份和旧媒体输出。新版按收件箱单独授权，启用自动整理前需重新核对存量与目标。不要修改迁移记录或删除旧卷。
 
 ## 单文件 Compose
 
 <!-- repository-install -->
-[deploy/nas](../deploy/nas) 下的两份默认模板均使用 `ghcr.io/junerat/vane:v0.7.0` 双架构镜像，也可直接从 [GitHub Releases](https://github.com/JuneRat/vane/releases/tag/v0.7.0) 下载发布包。从源码自行构建时，在仓库根运行 `docker build -t vane:nas-local .` 并在 `.env` 设置 `VANE_IMAGE=vane:nas-local` 即可。旧版 Beta 5 三端口模板归档于 `deploy/nas/beta4/`。首次安装请使用新项目、空媒体目录和空库。
+[deploy/nas](../deploy/nas) 下的两份默认模板均使用 `ghcr.io/junerat/vane:v0.8.0` 双架构镜像，也可直接从 [GitHub Releases](https://github.com/JuneRat/vane/releases/tag/v0.8.0) 下载发布包。从源码自行构建时，在仓库根运行 `docker build -t vane:nas-local .` 并在 `.env` 设置 `VANE_IMAGE=vane:nas-local` 即可。旧版 Beta 5 三端口模板归档于 `deploy/nas/beta4/`。首次安装请使用新项目、空媒体目录和空库。
 
 <!-- /repository-install -->
 

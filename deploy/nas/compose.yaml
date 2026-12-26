@@ -13,7 +13,7 @@ services:
     networks: [backend]
 
   vane:
-    image: ${VANE_IMAGE:-ghcr.io/junerat/vane:v0.7.0}
+    image: ${VANE_IMAGE:-ghcr.io/junerat/vane:v0.8.0}
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
