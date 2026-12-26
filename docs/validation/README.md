@@ -11,7 +11,11 @@
 | 媒体协议 | 2026-12-23 [VidHub 实机续播](../api/emby.md#vidhub-实机续播对照) · [10 部随机分组](../api/emby.md#vidhub-随机分组续播试验) · [115 分段对照](../api/115.md#缓存直链短时拒绝对照) · 真实 115 直放 [Emby](../api/emby.md#真实-115-直放与续播) · [Jellyfin](../api/jellyfin.md#真实-115-直放与续播) · 模拟片源续播对照 [Emby](../api/emby.md#41030-续播对照) · [Jellyfin](../api/jellyfin.md#1240-续播对照) · [Emby 与双端预热](../api/emby.md) · [Jellyfin](../api/jellyfin.md) |
 | 目录核对 | [轮转](library-rotation-verification-2026-12-11.md) · [子树](library-subtree-reconciliation-2026-12-10.md) · [清理门控](library-cleanup-unification-2026-12-11.md) · [子树恢复](recovery-library-subtree-candidate-2026-12-10.md) · [清理恢复](recovery-library-cleanup-candidate-2026-12-11.md) |
 | 整理 | [真实 KEEP](organizer-live-handoff-2026-12-12.md) · [多视频与字幕](organizer-multi-video-handoff-2026-12-12.md) · [双媒体刷新](organizer-library-media-handoff-2026-12-12.md) · [AI 命名](organizer-ai-naming-2026-12-12.md) · [兼容修复](organizer-ai-compatibility-2026-12-12.md) |
-| 容量 | [基线与失败样本](capacity-baseline.md) · [当前架构](capacity-current-2026-12-12.md) · [物化准备](materialization-performance-2026-12-12.md) · [吞吐](materialization-throughput-2026-12-12.md) · [查询与短窗](backend-queries-2026-12-14.md) · [调度复测](scheduled-playback-2026-12-14.md) · [原始 JSON](evidence) |
+| 容量 | [首页计数](#首页计数) · [基线与失败样本](capacity-baseline.md) · [当前架构](capacity-current-2026-12-12.md) · [物化准备](materialization-performance-2026-12-12.md) · [吞吐](materialization-throughput-2026-12-12.md) · [查询与短窗](backend-queries-2026-12-14.md) · [调度复测](scheduled-playback-2026-12-14.md) · [原始 JSON](evidence) |
+
+## 首页计数
+
+P10 在本机隔离的 PostgreSQL 18 容器用无索引临时表生成 50 万行，40 万行满足有效视频登记条件，其余为字幕。执行 `ANALYZE` 后以首页相同条件执行两次 `EXPLAIN (ANALYZE, BUFFERS)`，均顺序扫描 18,560 个数据页，耗时分别为 101.050 和 92.536 毫秒。此样本用于评估重复计数成本，未测量 NAS 生产库或端到端提速。
 
 ## 下载至播放整体验收
 

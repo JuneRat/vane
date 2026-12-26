@@ -1,3 +1,4 @@
+import { Pagination } from "../components/ui/ListControls";
 import { FileDrawer, useFileRepair } from "../components/domain/FileDrawer";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { useConsole } from "../lib/console";
@@ -373,30 +374,18 @@ export function ManagedFiles({
           {cursors.length > 1 ? "（翻页期间暂停自动刷新）" : ""}
         </span>
         <div className="flex items-center gap-1.5">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={loading || cursors.length === 1}
-            onClick={() => {
+          <Pagination
+            previous={loading || cursors.length === 1 ? undefined : () => {
               setOpenFile(null);
               setSelected({});
-              setCursors((v) => v.slice(0, -1));
+              setCursors(v => v.slice(0, -1));
             }}
-          >
-            上一页
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={loading || !!error || !page?.next}
-            onClick={() => {
+            next={loading || error || !page?.next ? undefined : () => {
               setOpenFile(null);
               setSelected({});
-              setCursors((v) => [...v, page?.next ?? null]);
+              setCursors(v => [...v, page.next ?? null]);
             }}
-          >
-            下一页
-          </Button>
+          />
         </div>
       </div>
 

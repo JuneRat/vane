@@ -1,3 +1,4 @@
+import { Pagination } from "../components/ui/ListControls";
 import { FileDrawer, type FileTarget } from "../components/domain/FileDrawer";
 import { useState } from "react";
 import { useConsole } from "../lib/console";
@@ -277,25 +278,13 @@ export function LogsPage() {
               : `每 ${seconds}s 自动刷新`}
         </span>
         <div className="flex items-center gap-1.5">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={cursors.length === 1}
-            onClick={() => setCursors((v) => v.slice(0, -1))}
-          >
-            上一页
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!query.data?.next_before || query.loading}
-            onClick={() => {
-              if (query.data?.next_before)
-                setCursors((v) => [...v, query.data!.next_before!]);
+          <Pagination nextLabel="更早日志"
+            previous={cursors.length === 1 ? undefined : () => setCursors(v => v.slice(0,-1))}
+            next={!query.data?.next_before || query.loading ? undefined : () => {
+              const cursor = query.data?.next_before;
+              if (cursor) setCursors(v => [...v,cursor]);
             }}
-          >
-            更早日志
-          </Button>
+          />
           {cursors.length > 1 && (
             <Button variant="ghost" size="sm" onClick={() => setCursors([""])}>
               回到最新

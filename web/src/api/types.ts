@@ -425,6 +425,8 @@ export type PlaybackFailurePage = {
   as_of: string;
   window_start: string;
   summary: {
+    redirects?: number;
+    transcodes?: number;
     failures: number;
     affected_nodes: number;
     affected_servers: number;

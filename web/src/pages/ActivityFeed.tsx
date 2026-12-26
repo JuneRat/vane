@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { date, type Run, type Task } from "../api";
 import { FileDrawer, type FileTarget } from "../components/domain/FileDrawer";
+import { FilterBar, PathChip } from "../components/ui/ListControls";
+import { Input } from "../components/ui/FormControls";
 import { Card } from "../components/ui/Card";
 import { Drawer } from "../components/ui/Drawer";
 import { Skeleton } from "../components/ui/Feedback";
@@ -19,6 +21,7 @@ type Entry = {
   title: string;
   details: string;
   link: string;
+  path?: string;
   file?: FileTarget;
 };
 
@@ -31,7 +34,7 @@ function entries(runs: Run[], tasks: Task[], recent?: Recent, logs?: LogPage) {
     link: href("activity/runs", {task_id:r.task_id, run_id:r.id}),
   });
   for (const v of recent?.videos ?? []) rows.push({
-    kind: "同步入库", at: v.created_at, title: "已登记 · " + v.path.split("/").pop()?.replace(/\.strm$/i, ""),
+    kind: "同步入库", at: v.created_at, path:v.path, title: "已登记 · " + v.path.split("/").pop()?.replace(/\.strm$/i, ""),
     details: v.library + " · 已登记播放文件，媒体库收录和客户端播放需分别核对。",
     link: href("tasks/" + v.task_id + "/sync"), file:{id:v.id,taskId:v.task_id},
   });
@@ -75,6 +78,8 @@ export function ActivityFeed({initial}:{initial:string|null}) {
   const {call,seconds,overview} = useConsole();
   const types = ["全部","同步入库","整理归档","播放","云下载"];
   const [filter,setFilter] = useState(initial && types.includes(initial) ? initial : "全部");
+  const [search,setSearch] = useState("");
+  const term = search.trim().toLowerCase();
   const [selected,select] = useState<Entry>();
   const [file,open] = useState<FileTarget>();
   const tasks = usePollingQuery<Task[]>(call,"/api/v1/sync-tasks",seconds);
@@ -82,10 +87,14 @@ export function ActivityFeed({initial}:{initial:string|null}) {
   const playback = filter === "全部" || filter === "播放";
   const logs = usePollingQuery<LogPage>(call,playback ? "/api/v1/logs?category=playback&limit=30" : null,seconds);
   const rows = entries(overview?.recent_runs ?? [],tasks.data ?? [],recent.data,logs.data)
-    .filter(row => filter === "全部" || filter === row.kind);
+    .filter(row => filter === "全部" || filter === row.kind)
+    .filter(row => [row.title,row.details,row.path].some(value=>value?.toLowerCase().includes(term)));
   const failed = tasks.error || recent.error || (playback && logs.error);
   return <Card title="近期活动" description="按各类最近记录的时间排序。下载显示上次查询时的状态。">
-    <SegmentedControl label="活动类型" items={types.map(t=>[t,t])} value={filter} onChange={setFilter} />
+    <FilterBar>
+      <SegmentedControl label="活动类型" items={types.map(t=>[t,t])} value={filter} onChange={setFilter} />
+      <div className="max-w-full"><Input type="search" aria-label="搜索近期活动" placeholder="搜索近期活动" value={search} onChange={e=>setSearch(e.target.value)} /></div>
+    </FilterBar>
     {failed && <p role="alert" className="text-sm text-warn">部分记录读取失败，请刷新重试。</p>}
     <div className="mt-3 divide-y divide-line">
       {rows.map((row,i) => <button type="button" key={i} onClick={()=>select(row)}
@@ -94,13 +103,14 @@ export function ActivityFeed({initial}:{initial:string|null}) {
         <span className="min-w-32 flex-1 wrap-anywhere">{row.title}</span>
         <span className="text-xs text-muted">{date(row.at)}</span>
       </button>)}
-      {!rows.length && !failed && (!recent.data || (playback && !logs.data) ? <Skeleton label="正在读取活动…" /> : <p className="py-6 text-sm text-muted">暂无相关活动</p>)}
+      {!rows.length && !failed && (!recent.data || (playback && !logs.data) ? <Skeleton label="正在读取活动…" embedded /> : <p className="py-6 text-sm text-muted">暂无相关活动</p>)}
     </div>
     {selected && <Drawer title="活动详情" onClose={()=>select(undefined)}>
       <div className="space-y-4 text-sm wrap-anywhere">
         <p className="text-muted">{selected.kind} · {date(selected.at)}</p>
         <p className="font-medium">{selected.title}</p>
         <p>{selected.details}</p>
+        {selected.path && <PathChip path={selected.path} />}
         {selected.file && <button className="block cursor-pointer text-accent" onClick={()=>open(selected.file)}>查看文件进度</button>}
         <a href={selected.link}>查看相关记录</a>
       </div>

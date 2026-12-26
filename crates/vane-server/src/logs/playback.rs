@@ -64,11 +64,11 @@ struct Failure {
 
 impl Failure {
     fn from_entry(node_id: &NodeId, entry: &Entry) -> Option<Self> {
-        if entry.kind != Kind::Playback || !entry.valid() {
+        if entry.kind != Kind::Playback {
             return None;
         }
         let status = entry.fields.get("status")?.parse::<u16>().ok()?;
-        if !(400..=599).contains(&status) {
+        if !(400..=599).contains(&status) || !entry.valid() {
             return None;
         }
         let reason = entry.fields.get("reason").cloned();
@@ -127,10 +127,8 @@ impl Failure {
         })
     }
 
-    fn matches(&self, query: &Query, start: OffsetDateTime, end: OffsetDateTime) -> bool {
-        self.at >= start
-            && self.at <= end
-            && query.node_id.as_ref().is_none_or(|n| n == &self.node_id)
+    fn matches(&self, query: &Query) -> bool {
+        query.node_id.as_ref().is_none_or(|n| n == &self.node_id)
             && query.server_id.is_none_or(|v| Some(v) == self.server_id)
             && query.task_id.is_none_or(|v| Some(v) == self.task_id)
             && query.stage.is_none_or(|v| v == self.stage)
@@ -141,6 +139,10 @@ impl Failure {
 
 #[derive(Default, Serialize)]
 struct Summary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    redirects: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transcodes: Option<usize>,
     failures: usize,
     affected_nodes: usize,
     affected_servers: usize,
@@ -172,14 +174,33 @@ impl LogStore {
     fn failures_at(&self, query: &Query, as_of: OffsetDateTime) -> Page {
         let minutes = query.minutes.unwrap_or(60).clamp(1, 1440);
         let window_start = as_of - time::Duration::minutes(i64::from(minutes));
-        let matches = |row: &Failure| row.matches(query, window_start, as_of);
+        let unfiltered = query.node_id.is_none()
+            && query.server_id.is_none()
+            && query.task_id.is_none()
+            && query.stage.is_none()
+            && query.listener.is_none()
+            && query.status.is_none();
+        let (mut redirects, mut transcodes) = (0, 0);
         let mut rows: Vec<_> = self
             .local
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
+            .filter(|e| (window_start..=as_of).contains(&e.at))
+            .inspect(|e| {
+                if unfiltered && e.kind == Kind::Playback {
+                    match (
+                        e.fields.get("action").map(String::as_str),
+                        e.fields.get("status").and_then(|s| s.parse::<u16>().ok()),
+                    ) {
+                        (Some("redirect"), Some(302)) if e.valid() => redirects += 1,
+                        (Some("transcode"), Some(200..=299)) if e.valid() => transcodes += 1,
+                        _ => {}
+                    }
+                }
+            })
             .filter_map(|e| Failure::from_entry(&self.node, e))
-            .filter(matches)
+            .filter(|row| row.matches(query))
             .collect();
         let sources = vec![Source {
             node_id: self.node.clone(),
@@ -189,6 +210,8 @@ impl LogStore {
             last_report_at: None,
         }];
         let mut summary = Summary {
+            redirects: unfiltered.then_some(redirects),
+            transcodes: unfiltered.then_some(transcodes),
             failures: rows.len(),
             ..Summary::default()
         };

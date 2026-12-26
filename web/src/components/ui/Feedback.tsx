@@ -10,9 +10,9 @@ export function Alert({ children }: { children: ReactNode }) {
   );
 }
 
-export function Skeleton({ label }: { label: string }) {
+export function Skeleton({ label, embedded=false }: { label: string; embedded?:boolean }) {
   return (
-    <div role="status" className="space-y-4 rounded-2xl border border-line bg-surface p-5">
+    <div role="status" className={embedded ? "space-y-4 p-4" : "space-y-4 rounded-2xl border border-line bg-surface p-5"}>
       <span className="text-sm text-muted">{label}</span>
       <div aria-hidden="true" className="space-y-3 motion-safe:animate-pulse">
         <div className="h-4 w-2/3 rounded bg-subtle" />

@@ -128,11 +128,19 @@ pub async fn overview(pool: &PgPool) -> Result<serde_json::Value> {
 }
 
 /// Keep the exact catalog count out of the fast, application-wide overview poll.
+pub async fn video_count(pool: &PgPool) -> Result<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*)::text FROM media_files WHERE file_category='VIDEO'
+                       AND status='ACTIVE' AND local_rel_path IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Read current account availability even when the catalog count is cached.
 pub async fn home_metrics(pool: &PgPool) -> Result<serde_json::Value> {
     Ok(sqlx::query_scalar(
         "SELECT jsonb_build_object(
-           'videos',(SELECT COUNT(*)::text FROM media_files WHERE file_category='VIDEO'
-                       AND status='ACTIVE' AND local_rel_path IS NOT NULL),
            'accounts',COALESCE(jsonb_agg(jsonb_build_object(
              'id',a.id,'name',a.name,'active',a.status='ACTIVE',
              'events',COALESCE(s.enabled,false)) ORDER BY a.name,a.id),'[]'::jsonb))

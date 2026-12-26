@@ -149,8 +149,8 @@ type Metrics = {
   transcodes:string;
 };
 
-function Indicators({overview,tasks,metrics,pending,failures}:{
-  overview: Overview; tasks:Task[]; metrics?:Metrics; pending:number; failures?:number;
+function Indicators({overview,tasks,metrics,pending,playback}:{
+  overview: Overview; tasks:Task[]; metrics?:Metrics; pending:number; playback?:PlaybackFailurePage["summary"];
 }) {
   const accounts = metrics?.accounts.filter(a=>a.active);
   const uptime = Math.max(0,Math.floor(overview.health.uptime_secs / 60));
@@ -166,9 +166,9 @@ function Indicators({overview,tasks,metrics,pending,failures}:{
       {accounts?.filter(a=>a.events).length ?? "—"} 个已开启自动发现
     </a>
     {Number(overview.counts.servers_total) > 0 ?
-      <a className={style} href={href("media/diagnostics")}>播放分流 · 本次运行
-        <span className={value}>直放 {metrics?.redirects ?? "—"} · 转码回源 {metrics?.transcodes ?? "—"}</span>
-        近一小时失败 {failures ?? "—"} 次
+      <a className={style} href={href("media/diagnostics")}>播放分流 · 近一小时缓存
+        <span className={value}>直放 {playback?.redirects ?? "—"} · 转码回源 {playback?.transcodes ?? "—"}</span>
+        失败 {playback?.failures ?? "—"} 次
       </a> :
       <a className={style} href={href("activity/runs")}>同步概况
         <span className={value}>{tasks.filter(t=>t.enabled).length} 个目录已启用</span>
@@ -178,7 +178,7 @@ function Indicators({overview,tasks,metrics,pending,failures}:{
       document.getElementById("attention")?.querySelector("a")?.focus() : document.getElementById("quick-status")?.scrollIntoView()}>
       系统与待办
       <span className={"my-1 block text-base font-semibold "+(pending || !healthy ? "text-warn" : "text-good")}>
-        {pending ? pending+" 项待处理" : healthy ? "运行正常" : "请检查服务"}
+        {pending ? pending+" 组待处理" : healthy ? "运行正常" : "请检查服务"}
       </span>已运行 {Math.floor(uptime/60)} 小时 {uptime%60} 分
     </button>
   </div>;
@@ -221,12 +221,12 @@ export function OverviewPage() {
   const failed = overview.recent_runs.some(run => run.status === "ABORTED_ERROR");
   return <div className="space-y-4">
     {hasTasks && <Indicators overview={overview} tasks={list} metrics={metrics.data} pending={rows.length}
-      failures={failures.error ? undefined : failures.data?.summary.failures} />}
+      playback={failures.error ? undefined : failures.data?.summary} />}
     {metrics.error && <p role="alert">概况统计暂时无法刷新。</p>}
     {!!rows.length && <div id="attention"><Attention rows={rows} /></div>}
     {tasks.error && <p role="alert">任务信息读取失败，刷新后重试。{tasks.error}</p>}
     {accounts.error && <p role="alert">无法读取网盘账号，请刷新重试。{accounts.error}</p>}
-    {!hasTasks && !accounts.data && !tasks.error && !accounts.error && <p role="status">正在读取网盘账号…</p>}
+    {!hasTasks && !accounts.data && !tasks.error && !accounts.error && <Skeleton label="正在读取网盘账号…" />}
     {accounts.data && <Shortcuts accounts={accounts.data} />}
     {!!first.length && <Card title="开始首次同步" description="打开目录，核对输出位置后再确认扫描。">
       <div className="flex flex-wrap gap-2">{first.map(t =>
@@ -347,7 +347,7 @@ function RecentVideos({data, error, hasTasks, onOpen}: {onOpen:(target:FileTarge
               description="查看同步目录的扫描进度，或从网盘选择需要整理的文件。"
               action={<><ButtonLink size="sm" href={href("tasks")}>查看同步目录</ButtonLink>
                 <ButtonLink size="sm" variant="secondary" href={href("storage/files")}>浏览网盘</ButtonLink></>} />
-          : <p className="p-4 text-sm text-muted">正在读取影片…</p>)}
+          : <Skeleton label="正在读取影片…" embedded />)}
         {videos.map(video => {
           const parts = video.path.split("/");
           const title = parts.pop()?.replace(/\.strm$/i,"") || video.path;

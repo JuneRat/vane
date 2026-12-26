@@ -23,16 +23,21 @@ export function ActivityPage() {
   const technical = sub === "logs" || sub === "diagnostics";
   return (
     <div className="space-y-5">
-      <SegmentedControl
-        label="活动记录视图"
-        value={technical ? "logs" : sub}
-        onChange={next => navigate(next === "feed" ? "activity" : "activity/" + next)}
-        items={[
-          ["feed","近期活动"],
-          ["runs","运行记录", Number(overview?.counts.active_runs) > 0 ? <Badge tone="info">{overview?.counts.active_runs}</Badge> : null],
-          ["logs","底层日志"],
-        ]}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl
+          label="活动记录视图"
+          value={technical ? "logs" : "feed"}
+          onChange={next => navigate(next === "feed" ? "activity" : "activity/" + next)}
+          items={[
+            ["feed","近期活动"],
+            ["logs","底层日志"],
+          ]}
+        />
+        {!technical && <Button variant="secondary" size="sm" onClick={()=>navigate(sub === "runs" ? "activity" : "activity/runs")}>
+          {sub === "runs" ? "返回近期活动" : "运行记录"}
+          {sub !== "runs" && Number(overview?.counts.active_runs) > 0 && <Badge tone="info">{overview?.counts.active_runs}</Badge>}
+        </Button>}
+      </div>
       {technical && <SegmentedControl label="排障工具" value={sub}
         onChange={next=>navigate(next === "logs" ? "activity/logs" : "media/diagnostics")}
         items={[["logs","实时日志"],["diagnostics","播放诊断"]]} />}

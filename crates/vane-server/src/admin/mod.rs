@@ -77,6 +77,7 @@ pub(crate) mod settings;
 
 /// Shared handler state.
 pub struct AdminState {
+    video_count: overview::VideoCount,
     http: reqwest::Client,
     diagnostics: tokio::sync::Semaphore,
     file_inspections: Arc<tokio::sync::Semaphore>,
@@ -343,6 +344,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
     });
     let p_routes = app.proxy.p_routes_embedded();
     let state = Arc::new(AdminState {
+        video_count: Default::default(),
         http: app.admin_http.clone(),
         diagnostics: tokio::sync::Semaphore::new(2),
         file_inspections: Arc::new(tokio::sync::Semaphore::new(2)),

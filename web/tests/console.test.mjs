@@ -307,10 +307,10 @@ async function consolePage(
       scope: "recent_memory",
       as_of: "2026-12-06T04:00:00Z",
       window_start: "2026-12-06T03:00:00Z",
-      summary: { failures: 0, affected_nodes: 0, affected_servers: 0, affected_tasks: 0, by_stage: {}, by_status: {}, latest_at: null },
+      summary: { redirects: 8, transcodes: 2, failures: 0, affected_nodes: 0, affected_servers: 0, affected_tasks: 0, by_stage: {}, by_status: {}, latest_at: null },
     },
     "/api/v1/logs": { items: [], next_before: null, scope: "recent_memory", sources: [] },
-    "/api/v1/overview/metrics": {videos:"42",accounts:[{id:"acct",name:"主 115",active:true,events:true}],redirects:"8",transcodes:"2"},
+    "/api/v1/overview/metrics": {videos:"42",accounts:[{id:"acct",name:"主 115",active:true,events:true}],redirects:"85",transcodes:"21"},
     "/api/v1/overview/recent": {videos:[], downloads:[], organizing:[]},
     "/api/v1/media-files": { items: [], next: null },
     "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: null }],
@@ -3054,7 +3054,8 @@ test("keyboard navigation preserves focus across maintenance pages and narrow ta
   }
   await go(page,"activity/runs");
   const views = page.getByRole("tablist",{name:"活动记录视图"});
-  await views.getByRole("tab",{name:"运行记录"}).press("End");
+  assert.equal(await views.getByRole("tab").count(),2);
+  await views.getByRole("tab",{name:"近期活动"}).press("End");
   await views.getByRole("tab",{name:"底层日志",selected:true}).waitFor({timeout:3000});
   await page.waitForFunction(() => document.activeElement?.textContent === "底层日志",null,{timeout:3000});
 });
@@ -5933,6 +5934,16 @@ test("both themes keep normal text legible on panels and solid buttons", async t
     check(colors["primary-fg"], colors["primary-hover"]);
     check("#ffffff", colors["danger-solid"]);
     check(colors.accent, colors["accent-soft"]);
+    const button = page.getByRole("button",{name:"进入控制台",exact:true});
+    await button.hover();
+    const [fg,bg] = await button.evaluate(async el => {
+      await Promise.all(el.getAnimations().map(a=>a.finished));
+      const style = getComputedStyle(el);
+      const hex = color => "#" + color.match(/\d+/g).map(c=>Number(c).toString(16).padStart(2,"0")).join("");
+      return [hex(style.color),hex(style.backgroundColor)];
+    });
+    assert.equal(bg,colors["primary-hover"].toLowerCase());
+    check(fg,bg);
   }
 });
 
@@ -6132,7 +6143,15 @@ test("dashboard opens filtered human activity without provider reads or technica
   await page.getByText("42 部").waitFor();
   await page.getByText("直放 8 · 转码回源 2").waitFor();
   await page.getByRole("link",{name:"查看全部活动"}).click();
-  await page.getByRole("button",{name:/已登记 · Test/}).waitFor();
+  const search = page.getByRole("searchbox",{name:"搜索近期活动"});
+  await page.getByRole("button",{name:"运行记录",exact:true}).click();
+  await page.getByRole("button",{name:"返回近期活动"}).click();
+  await search.fill("test.strm");
+  await page.getByRole("button",{name:/已登记 · Test/}).click();
+  await page.getByText("Test.strm",{exact:true}).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByText("已返回直放地址").count(),0);
+  await search.fill("");
   await page.getByRole("tab",{name:"播放",exact:true}).click();
   assert.equal(await page.getByText(/已登记 · Test|raw-internal-field|删除审批/).count(),0);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);

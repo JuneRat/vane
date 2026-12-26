@@ -238,3 +238,33 @@ async fn failure_api_uses_live_admin_auth_and_fixed_nonreflecting_filter_errors(
         .unwrap();
     assert_eq!(response.status().as_u16(), 401);
 }
+
+#[test]
+fn playback_totals_share_the_unfiltered_failure_window() {
+    let logs = store("core");
+    for (action, status, age) in [
+        ("redirect", 302, 60),
+        ("redirect", 302, 61),
+        ("transcode", 206, 2),
+        ("transcode", 502, 3),
+        ("redirect", 302, -1),
+    ] {
+        let mut item = entry(status, "direct_play");
+        item.fields.insert("action".into(), action.into());
+        item.at -= time::Duration::minutes(age);
+        logs.push(item);
+    }
+    let summary = logs.failures_at(&Query::default(), at()).summary;
+    assert_eq!(
+        (summary.redirects, summary.transcodes, summary.failures),
+        (Some(1), Some(1), 1)
+    );
+    let filtered = logs.failures_at(
+        &Query {
+            status: Some(502),
+            ..Default::default()
+        },
+        at(),
+    );
+    assert_eq!(filtered.summary.redirects, None);
+}
