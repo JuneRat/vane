@@ -283,7 +283,7 @@ pub(super) async fn edit(
         return Err(ApiError::bad_request("请选择修改或重试命名失败项"));
     }
     let _permit = organizer::organizer_admission(&state.app).await?;
-    let expired = || ApiError::conflict("核对结果已过期或已执行，请重新核对");
+    let expired = || organizer::stale_preview("核对结果已过期或已执行，请重新核对");
     let (owner, _) = state
         .app
         .organizer_drafts
@@ -298,7 +298,7 @@ pub(super) async fn edit(
             .await
             .ok_or_else(expired)?;
         if plan.hash() != body.plan_hash {
-            return Err(ApiError::conflict("核对结果已变化，请重新核对"));
+            return Err(organizer::stale_preview("核对结果已变化，请重新核对"));
         }
         let rule = repo::get(&state.app.pool, owner)
             .await?

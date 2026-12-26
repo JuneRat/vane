@@ -5170,7 +5170,7 @@ test("drive browser previews a targetless policy and confirms rename without arc
   assert.equal(selection.rename_only,true);
   assert.equal(selection.target_dir_id,undefined);
   assert.equal(selection.target_dir_path,undefined);
-  await page.getByRole("region",{name:"预演结果"}).getByLabel("选择 旧片名.mkv",{exact:true}).check();
+  assert.ok(await page.getByRole("region",{name:"预演结果"}).getByLabel("选择 旧片名.mkv",{exact:true}).isChecked());
   await button("执行选中整理（1）").click();
   const dialog=page.getByRole("dialog",{name:"确认操作"});
   await dialog.getByText(/原地改名 1 项.*不移动、不清理.*仅改名 · 所在目录不在同步范围内/).waitFor();
@@ -6191,4 +6191,59 @@ test("conflict and approval badges open different scoped views",async t=>{
   await go(page,"tasks");
   await page.getByRole("link",{name:/待审删除 3/}).click();
   await page.getByRole("tab",{name:/删除审批/,selected:true}).waitFor();
+});
+
+test("expired naming restores only the unchanged draft and requires a new review",async t=>{
+  let reads=0,naming=0;
+  const source=organizerPlan.items[0].source;
+  const page=await consolePage(t,{extra:{"/api/v1/organizer/rules":{rules:[organizerRule]}},handle(req){
+    const path=new URL(req.url()).pathname;
+    if(path.endsWith("/org1/plan")){
+      reads++;
+      const videos=["A","B"].map((name,i)=>({file_id:String(100+i),name:name+".mp4",mtime:i?reads:1}));
+      return {json:{...organizerPlan,run_id:"op"+reads,cleanup_mode:"KEEP",write_enabled:true,
+        execution_supported_item_ids:["ready"],naming_groups:[{...source,videos}]}};
+    }
+    if(path.endsWith("/naming")){
+      naming++;
+      return {status:409,json:{error:{code:"organizer_preview_stale",message:"draft unavailable"}}};
+    }
+  }});
+  await go(page,"storage/organizer");
+  await page.getByRole("button",{name:"直接核对执行计划"}).click();
+  const select=page.getByLabel("选择 "+source.source_name,{exact:true});
+  await select.check();
+  const stem=n=>page.getByLabel("视频基名 "+n+".mp4",{exact:true});
+  await stem("A").fill("保留名称");
+  await stem("B").fill("已换源");
+  await page.getByRole("button",{name:"应用命名修改"}).click();
+  await page.getByRole("button",{name:"重新预览",exact:true}).click();
+  await page.getByText(/1 个命名修改因来源或策略变化未恢复/).waitFor();
+  assert.equal(await stem("A").inputValue(),"保留名称");
+  assert.notEqual(await stem("B").inputValue(),"已换源");
+  assert.ok(await select.isChecked());
+  assert.ok(await page.getByRole("button",{name:"执行选中整理（1）"}).isDisabled());
+  assert.equal(naming,1);
+});
+
+test("task retry keeps saved NAS and created output across partial failures",async t=>{
+  const writes=[];
+  const page=await consolePage(t,{extra:{"/api/v1/settings/nas":{host:null,resolver_port:10032,version:"initial"}},handle(req){
+    if(req.method()==="GET")return;
+    const path=new URL(req.url()).pathname;
+    writes.push(path);
+    if(path.endsWith("/nas"))return {json:{host:"nas",base:"http://nas:10032",version:"saved"}};
+    if(path.endsWith("/output-directories") && writes.length>2)return {json:{path:"/media/Movies"}};
+    return {status:409,json:{error:{message:"请核对创建参数"}}};
+  }});
+  await go(page,"tasks/new");
+  await selectMovieDirectory(page);
+  await page.getByLabel("NAS IP").fill("nas");
+  const submit=page.getByRole("button",{name:"创建同步目录"});
+  for(let i=0;i<3;i++){
+    await submit.click();
+    await page.getByText(/同步目录尚未创建/).waitFor();
+    if(i)await page.getByText(/已新建输出目录/).waitFor();
+  }
+  assert.deepEqual(writes.map(path=>path.split("/").pop()),["nas","output-directories","output-directories","sync-tasks","sync-tasks"]);
 });

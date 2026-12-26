@@ -14,9 +14,9 @@ import { useConsole } from "../../lib/console";
 import { navigate, useRoute } from "../../lib/router";
 import { Tabs } from "../../components/ui/Tabs";
 import { OrganizerEditor } from "./OrganizerEditor";
-import { carrySelection, OrganizerPlanView } from "./OrganizerPlanView";
+import { carrySelection, restoreDraft, selectedSources, OrganizerPlanView } from "./OrganizerPlanView";
 import { OrganizerExecutionView } from "./OrganizerExecutionView";
-import { archiveSummary, renameSummary, recycleSummary, cleanupLabels, executionStatuses, type OrganizerExecution, type OrganizerPlan, type OrganizerRule, type OrganizerRules } from "./organizer";
+import { archiveSummary, renameSummary, recycleSummary, cleanupLabels, executionStatuses, type NamingEdit, type OrganizerExecution, type OrganizerPlan, type OrganizerRule, type OrganizerRules } from "./organizer";
 
 export function OrganizerPage({browser = false}: {browser?: boolean}) {
   const { call, overview } = useConsole();
@@ -26,6 +26,8 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
   const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts");
   const [policies, setPolicies] = useState(()=>location.hash.includes("tab=policies"));
   const [expired, setExpired] = useState<OrganizerPlan>();
+  const selectionRequest = useRef<object | undefined>(undefined);
+  const retryDraft = useRef<{ids:string[];edits:NamingEdit[]}>({ids:[],edits:[]});
   const [editor, setEditor] = useState<OrganizerRule | "new" | "manual" | null>(null);
   const [preferred, setPreferred] = useState("");
   const existing = typeof editor === "object" ? editor : null;
@@ -115,13 +117,19 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         <DriveBrowser tasks={destinations} accounts={available} rules={rules.data?.rules ?? []} busy={!!busy}
           create={id => { setPreferred(id); setEditor("manual"); }}
           preview={(rule, page, ids, addon_order, target, review, rename_only) => void work(rule.id, async signal => {
-            const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/selection`, "POST", {
+            const request = {
               account_id: rule.account_id, rule_hash: rule.rule_hash, parent_id: page.current.id,
               parent_path: page.current.path, ids, addon_order, rename_only,
               target_dir_id: target?.id, target_dir_path: target?.path,
-              review: review && {...review, rule_hash:rule.rule_hash},
+            };
+            const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/selection`, "POST", {
+              ...request,review: review && {...review, rule_hash:rule.rule_hash},
             }, signal);
-            if (!signal.aborted) setPlan(result);
+            if (!signal.aborted) {
+              selectionRequest.current = request;
+              setCarry({plan:result,result:selectedSources(result,ids)});
+              setPlan(result);
+            }
           })} />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-secondary">
@@ -202,11 +210,16 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       {showRetired && <div className="flex gap-2 mt-3"><Button variant="ghost" size="sm" disabled={!after} onClick={() => setAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!rules.data?.next} onClick={() => setAfter(rules.data!.next!)}>下一页</Button></div>}
     </Card>}
     {plan && <div ref={planPanel} tabIndex={-1} role="region" aria-label="预演结果" className="scroll-mt-20">
-      {expired===plan && <p role="alert" className="text-sm text-warn">本次计划已失效，请保留需要的名称并重新核对。
-        <Button size="sm" disabled={!!busy} onClick={async ()=>{
-          if (browser) { if(await confirmDiscard()) setPlan(null); }
-          else if(active) await loadPlan(active,true,false);
-        }}>{browser ? "回到预览" : "重新预览"}</Button></p>}
+      {expired===plan && <p role="alert" className="text-sm text-warn">计划已失效。重新核对后会保留未变化的选择，恢复的名称需再次应用。
+        <Button size="sm" disabled={!!busy || !!stale || !active} onClick={()=>active && void work("recheck",async signal=>{
+          const next = await call<OrganizerPlan>(`/api/v1/organizer/rules/${active.id}/${browser ? "selection" : "plan"}`, "POST",
+            browser ? selectionRequest.current : undefined,signal);
+          if (signal.aborted) return;
+          const {ids,edits} = retryDraft.current;
+          setCarry({plan:next,result:restoreDraft(plan,next,ids,edits)});
+          setExpired(undefined);
+          setPlan(next);
+        })}>重新预览</Button></p>}
       {stale && <p role="alert" className="text-sm text-warn">规则或目标已变化，旧预演仅供查看。请核对规则并重新预演。</p>}
       {inbox && active && !showRetired && !stale ? <Card title="待处理中心" description={active.name} actions={<Button size="sm" disabled={!!busy} onClick={() => setInbox(false)}>查看完整预演</Button>}>
         <OrganizerInbox filters={filters} setFilters={setFilters} key={plan.run_id + ":" + plan.plan_hash} plan={plan} rule={active} busy={!!busy} onScan={() => void loadPlan(active, true, true)} onIsolation={(ids, hold) => void isolate(ids, hold)} onEdit={id => {
@@ -230,6 +243,12 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
             setCarry({plan:next,result:carrySelection(plan,next,selected)});
             setPlan(next);
           }
+        } catch (error) {
+          if (!controller.signal.aborted && error instanceof ApiError && error.code==="organizer_preview_stale") {
+            retryDraft.current={ids:selected,edits};
+            setExpired(plan);
+          }
+          throw error;
         } finally {
           if (!controller.signal.aborted) setBusy(null);
           pending.current = null;
@@ -256,8 +275,10 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
           setPlan({...plan, draft:false,execution:result});
           await rules.reload();
         } catch (error) {
-          if (!signal.aborted && error instanceof ApiError && error.status===409 &&
-            /过期|变化|替代|重新核对/.test(error.message)) setExpired(plan);
+          if (!signal.aborted && error instanceof ApiError && error.code==="organizer_preview_stale") {
+            retryDraft.current={ids,edits:[]};
+            setExpired(plan);
+          }
           throw error;
         }
       });

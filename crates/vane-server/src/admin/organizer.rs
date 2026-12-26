@@ -501,7 +501,7 @@ pub(super) async fn patch(
                 let (owner, plan) =
                     if let Some((owner, draft)) = state.app.organizer_drafts.get(&run).await {
                         if change.plan_hash.as_deref() != Some(draft.hash()) {
-                            return Err(ApiError::conflict("核对结果已变化，请重新核对"));
+                            return Err(stale_preview("核对结果已变化，请重新核对"));
                         }
                         (owner, draft)
                     } else {
@@ -927,6 +927,10 @@ pub(super) struct Execute {
     plan_hash: String,
     selected_item_ids: Vec<String>,
 }
+pub(super) fn stale_preview(message: &str) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "organizer_preview_stale", message)
+}
+
 pub(super) async fn execute(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
@@ -941,18 +945,18 @@ pub(super) async fn execute(
         plan
     } else {
         if !repo::scoped_preview(&state.app.pool, id).await? {
-            return Err(ApiError::conflict("核对结果已过期，请重新核对"));
+            return Err(stale_preview("核对结果已过期，请重新核对"));
         }
         if repo::superseded_by(&state.app.pool, id).await?.is_some() {
-            return Err(ApiError::conflict("此预演已被修改替代，请读取当前计划"));
+            return Err(stale_preview("此预演已被修改替代，请读取当前计划"));
         }
         let (_, plan) = repo::get_plan(&state.app.pool, id)
             .await?
-            .ok_or_else(|| ApiError::conflict("核对结果已过期，请重新核对"))?;
+            .ok_or_else(|| stale_preview("核对结果已过期，请重新核对"))?;
         Arc::new(plan)
     };
     if body.plan_hash != plan.hash() {
-        return Err(ApiError::conflict("核对结果已变化，请重新核对"));
+        return Err(stale_preview("核对结果已变化，请重新核对"));
     }
     let mut ids = std::collections::HashSet::new();
     let ready: std::collections::HashSet<_> = plan

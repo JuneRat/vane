@@ -40,12 +40,38 @@ function ComparePaths({items,rename}: {items: OrganizerItem[];rename?:boolean}) 
   </div>;
 }
 
-type Carry = { selected: string[]; removed: number; changed: boolean };
+type Carry = { selected: string[]; removed: number; changed: boolean; edits?: Record<string,NamingEdit>; dropped?:number };
+
+export function selectedSources(plan: OrganizerPlan, sources: string[]): Carry {
+  const eligible = new Set(plan.execution_supported_item_ids);
+  const selected = plan.items.filter(item => sources.includes(item.source.source_id) &&
+    item.status === "READY" && eligible.has(item.item_id)).map(item=>item.item_id);
+  return {selected,removed:0,changed:false};
+}
+
+// Restore only in the editor. Even a previously applied name needs a fresh preview.
+export function restoreDraft(before: OrganizerPlan, after: OrganizerPlan, ids: string[], pending: NamingEdit[]): Carry {
+  const carry = carrySelection(before,after,ids);
+  const edits: Record<string,NamingEdit> = {};
+  const manual = before.naming_candidates?.filter(c=>c.origin==="manual") ?? [];
+  const wanted = new Map([...manual,...pending].map(e=>[e.file_id,e]));
+  const facts = (plan:OrganizerPlan) => new Map(plan.naming_groups?.flatMap(g=>g.videos.map(v=>[
+    v.file_id, JSON.stringify([g.source_id,v.parent_id,v.relative_path,v.name,v.size_bytes,v.sha1,v.mtime])
+  ] as const)));
+  if (before.rule_id===after.rule_id && before.rule_hash===after.rule_hash && before.source_path===after.source_path) {
+    const old = facts(before);
+    for (const [id,identity] of facts(after)) {
+      const e = wanted.get(id);
+      if (e && old.get(id)===identity) edits[id]={file_id:id,folder_name:e.folder_name,file_stem:e.file_stem};
+    }
+  }
+  return {...carry,edits,dropped:wanted.size-Object.keys(edits).length};
+}
 
 export function carrySelection(before: OrganizerPlan, after: OrganizerPlan, ids: string[]): Carry {
   const identity = (item: OrganizerItem) => JSON.stringify([
-    item.source.source_id, item.source.is_dir,
-    item.files.map(f => JSON.stringify([f.source.file_id, f.source.parent_id, f.source.size_bytes, f.source.sha1, f.source.mtime])).sort(),
+    item.source.source_id, item.source.source_name, item.source.is_dir,
+    item.files.map(f => JSON.stringify([f.source.file_id, f.source.parent_id, f.source.relative_path, f.source.size_bytes, f.source.sha1, f.source.mtime])).sort(),
   ]);
   const previous = new Map(before.items.filter(i=>ids.includes(i.item_id)).map(i=>[identity(i),i]));
   const selected: string[] = [];
@@ -66,7 +92,7 @@ export function carrySelection(before: OrganizerPlan, after: OrganizerPlan, ids:
 export function OrganizerPlanView({ plan, carry, selection = false, busy = false, onExecute, onNaming, onCorrect }: { plan: Omit<OrganizerPlan,"plan_hash">; carry?:Carry; onCorrect?: (value:NamingEdit) => void; selection?: boolean; busy?: boolean; onExecute?: (ids: string[]) => void; onNaming?: (edits: NamingEdit[], retry: boolean, selected:string[]) => Promise<void> }) {
   const [compare, setCompare] = useState(selection);
   const [selected, setSelected] = useState<string[]>(carry?.selected ?? []);
-  const [namingDirty, setNamingDirty] = useState(false);
+  const [namingDirty, setNamingDirty] = useState(!!Object.keys(carry?.edits ?? {}).length);
   const [detail, setDetail] = useState<OrganizerItem | null>(null);
   const groups = new Map(plan.naming_groups?.map(group => [group.source_id, group.videos]));
   const ready = plan.items.filter((i) => i.status === "READY");
@@ -83,8 +109,9 @@ export function OrganizerPlanView({ plan, carry, selection = false, busy = false
     <div className="space-y-3" aria-label="整理计划明细">
       <p className="text-xs text-muted">共 {plan.items.length} 项，预演就绪 {ready.length} 项，跳过 {plan.items.length - ready.length} 项。{selection && `满足执行条件 ${selectable.length} 项。`}</p>
       {!!plan.addon_order?.length && <p className="text-sm text-ink wrap-anywhere">执行顺序 · 主策略 → {plan.addon_order.join(" → ")}</p>}
-      {onNaming && <OrganizerNamingView plan={plan} busy={busy} onNaming={(edits,retry)=>onNaming(edits,retry,selected)} onDirtyChange={setNamingDirty} />}
+      {onNaming && <OrganizerNamingView initial={carry?.edits} plan={plan} busy={busy} onNaming={(edits,retry)=>onNaming(edits,retry,selected)} onDirtyChange={setNamingDirty} />}
       {!plan.items.length && <p className="py-4 text-sm text-muted">收件箱中没有可整理的视频或下载目录。</p>}
+      {!!carry?.dropped && <p role="alert">有 {carry.dropped} 个命名修改因来源或策略变化未恢复。</p>}
       {!!carry?.removed && <p role="status">有 {carry.removed} 项已变化或不可执行，已取消勾选。新增项目请手动选择。</p>}
       {carry?.changed && <p role="alert" className="text-warn">目标名称、去向或清理清单已变化，请在执行前重新核对。</p>}
       {selection && <div className="flex flex-wrap items-center gap-2">

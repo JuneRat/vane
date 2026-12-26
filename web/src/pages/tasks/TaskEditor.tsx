@@ -151,6 +151,7 @@ function TaskCreateForm({
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
 
   const nas = usePollingQuery<Nas>(call, "/api/v1/settings/nas");
+  const [createdRoot, setCreatedRoot] = useState("");
   const [savedNas, setSavedNas] = useState<Nas>();
   const current = savedNas ?? nas.data;
   const firstAddress = current && !current.host && !current.ip && !current.managed_videos;
@@ -212,6 +213,7 @@ function TaskCreateForm({
         await call("/api/v1/output-directories", "POST", {
           parent: "", name: local_root.slice("/media/".length),
         });
+        setCreatedRoot(local_root);
         setOutputEdited(true);
       }
       const saved = await call<Task>(`${base}/sync-tasks`, "POST", {
@@ -275,6 +277,11 @@ function TaskCreateForm({
         </div>
 
       </div>
+      {(savedNas || createdRoot) && <div role="status" className="rounded-xl border border-line bg-subtle p-3 text-sm wrap-anywhere">
+        {savedNas && <p>已保存 NAS 地址 {savedNas.base}</p>}
+        {createdRoot && <p>已新建输出目录 {createdRoot}</p>}
+        {!busy && <p>同步目录尚未创建。核对后可继续提交，已完成的步骤不会重复执行。取消不会撤销以上变更。</p>}
+      </div>}
       <form onInvalidCapture={reveal} onSubmit={(e) => void submit(e)}>
         <fieldset disabled={busy} className="min-w-0 space-y-4">
         {tabs}

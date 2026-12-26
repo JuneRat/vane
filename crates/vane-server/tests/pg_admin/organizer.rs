@@ -128,6 +128,14 @@ async fn organizer_drafts_are_ephemeral_and_respect_maintenance() {
         let run=plan["run_id"].as_str().unwrap();
         let (status,saved)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/organizer/runs/{run}"),Some(TOKEN),None).await;
         assert_eq!(status,200);assert_eq!(saved,plan);
+        for (action,body) in [
+            ("execute",json!({"plan_hash":"stale","selected_item_ids":[plan["items"][0]["item_id"]]})),
+            ("naming",json!({"plan_hash":"stale","edits":[],"retry_ai":true}))
+        ] {
+            let (status,error)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/runs/{run}/{action}"),Some(TOKEN),Some(body)).await;
+            assert_eq!(status,409,"{error}");
+            assert_eq!(error["error"]["code"],"organizer_preview_stale");
+        }
         let (_,rules)=admin_call(fx.app.clone(),"GET","/api/v1/organizer/rules",Some(TOKEN),None).await;
         assert!(plan["rule_hash"].is_string());
         assert_eq!(plan["rule_hash"], rules["rules"][0]["rule_hash"]);
