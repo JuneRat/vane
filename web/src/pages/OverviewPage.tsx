@@ -46,7 +46,7 @@ function attentionLink(kind: string, id: string, account: boolean) {
     case "pending_deletes":
       return href("activity/approvals", { task_id: id });
     case "conflict_files":
-      return href("activity/files", { task_id: id, status: "CONFLICT_CREATE,CONFLICT_MOVE" });
+      return href(id ? `tasks/${id}/files` : "activity/files", { status: "CONFLICT_CREATE,CONFLICT_MOVE" });
     case "events_needs_review":
       return href(id ? `tasks/${id}/sync` : "tasks");
     default:

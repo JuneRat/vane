@@ -5,6 +5,7 @@ import { NasSettings } from "./settings/NasSettings";
 import { PasswordSection } from "./settings/PasswordSection";
 import { ResourceSection } from "./settings/ResourceSettings";
 import { WebhookClients } from "../components/domain/WebhookClients";
+import { confirmDiscard } from "../hooks/useUnsavedChanges";
 import { useState } from "react";
 import { client, type Task, type LibraryRequest } from "../api";
 import { useConsole, usePageAction } from "../lib/console";
@@ -119,7 +120,7 @@ function WebhookTab({
               <span>选择管理凭据的同步目录</span>
               <Select
                 value={current.id}
-                onChange={(e) => setSelectedId(e.target.value)}
+                onChange={async e => { const id = e.target.value; if (await confirmDiscard()) setSelectedId(id); }}
               >
                 {activeTasks.map((t) => (
                   <option key={t.id} value={t.id}>

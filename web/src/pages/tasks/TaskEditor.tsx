@@ -437,7 +437,7 @@ function TaskEditForm({
   const v = draft.value;
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   const multiOutput = task.summary?.multi_output || !!task.source_task_id;
-  const {tab,tabs,reveal,visitedMedia} = useTaskTabs(showMedia ? "media" : "core", changes(v,draft.baseline));
+  const {tab,tabs,reveal,visitedMedia,visitedAdvanced} = useTaskTabs(showMedia ? "media" : "core", changes(v,draft.baseline));
   const canMove = !multiOutput && task.has_records === false;
 
   return (
@@ -554,7 +554,7 @@ function TaskEditForm({
 
       {visitedMedia && <div hidden={tab !== "media"}>{mediaPanel}</div>}
       <div hidden={tab !== "advanced"} className="space-y-5">
-      {tab === "advanced" && <WebhookClients taskId={task.id} taskName={task.name}/>}
+      {(visitedAdvanced || tab === "advanced") && <WebhookClients taskId={task.id} taskName={task.name}/>}
       <Card
         title="危险操作"
         description="删除配置、索引和入库凭据，释放同步目录。保留本地文件和网盘源文件，已有 STRM 仍可播放。"

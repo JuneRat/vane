@@ -1,3 +1,4 @@
+import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { useState } from "react";
 import { Copy, KeyRound, Trash2 } from "lucide-react";
 import type { WebhookClient, WebhookClientCreated } from "../../api";
@@ -36,6 +37,7 @@ export function WebhookClients({
   const [busy, setBusy] = useState(false);
   const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
 
+  useUnsavedChanges(!!issued || busy || !!name.trim());
   const clients = query.data || [];
 
   return (
@@ -106,7 +108,7 @@ export function WebhookClients({
           onSubmit={async (e) => {
             e.preventDefault();
             const trimmed = name.trim();
-            if (!trimmed || busy) return;
+            if (!trimmed || busy || issued) return;
             setBusy(true);
             void act(async () => {
               try {
@@ -133,7 +135,7 @@ export function WebhookClients({
               onChange={(e) => setName(e.target.value)}
             />
           </Field>
-          <Button loading={busy}>
+          <Button loading={busy} disabled={!!issued}>
             <KeyRound size={14} />
             签发凭据
           </Button>

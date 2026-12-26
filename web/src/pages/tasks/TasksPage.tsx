@@ -300,7 +300,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
               </div>
                 }/>
             ) : section === "files" ? (
-              <TaskFilesAndApprovals
+              <TaskFilesAndApprovals key={route.key}
                 task={task}
                 call={call}
                 act={act}
@@ -396,7 +396,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                             )}
                             {conflicts > 0 && (
                               <a
-                                href={href(`tasks/${t.id}/files`)}
+                                href={href(`tasks/${t.id}/files`, {status:"CONFLICT_CREATE,CONFLICT_MOVE"})}
                                 className="hover:no-underline"
                               >
                                 <Badge tone="danger" dot>
@@ -406,7 +406,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                             )}
                             {pendingDeletes > 0 && (
                               <a
-                                href={href(`tasks/${t.id}/files`)}
+                                href={href(`tasks/${t.id}/files`, {view:"approvals"})}
                                 className="hover:no-underline"
                               >
                                 <Badge tone="warn" dot>
@@ -509,8 +509,9 @@ function TaskFilesAndApprovals({
   revision: number;
   seconds: number;
 }) {
+  const {query} = useRoute();
   const [selected, setSub] = useState<"files" | "approvals">(
-    task.summary && task.summary.pending_delete_count !== "0"
+    query.get("view") === "approvals"
       ? "approvals"
       : "files",
   );

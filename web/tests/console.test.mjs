@@ -5512,7 +5512,7 @@ test("suggested output creates one child only on save and refuses an existing en
 });
 
 test("disabled inbox requires new inventory before authorization", async t => {
-  const rule = {...organizerRule, enabled:false, config:{...organizerRule.config, auto_execute:true}};
+  const rule = {...organizerRule, updated_at:"2026-12-26T01:00:00Z", enabled:false, config:{...organizerRule.config, cleanup_mode:"KEEP", auto_execute:true}};
   const writes = [];
   const page = await consolePage(t, {handle(req) {
     const path = new URL(req.url()).pathname;
@@ -5528,7 +5528,7 @@ test("disabled inbox requires new inventory before authorization", async t => {
   assert.deepEqual(writes,[]);
   await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
   await page.getByText(/已保护 3 项存量/).waitFor();
-  assert.deepEqual(writes,[{enabled:true}]);
+  assert.deepEqual(writes,[{enabled:true,expected_updated_at:rule.updated_at}]);
 });
 
 test("organizer previews the longest matching primary, each output and the refresh destination", async t => {
@@ -6151,8 +6151,44 @@ test("delete approvals only appear for a task with pending files", async t=>{
   await page.getByRole("heading",{name:"托管文件管理"}).waitFor();
   assert.equal(await page.getByRole("tab",{name:/删除审批/}).count(),0);
   assert.deepEqual(reads,[]);
-  await go(page,"tasks/a/files");
+  await go(page,"tasks/a/files?view=approvals");
   await page.getByRole("tab",{name:/删除审批/,selected:true}).waitFor();
   await page.waitForLoadState("networkidle");
   assert.deepEqual(reads,["a"]);
+});
+
+test("task tabs preserve the issued secret until acknowledged",async t=>{
+  const page=await consolePage(t,{handle(req){
+    if(req.url().endsWith("/a/webhook-clients") && req.method()==="POST") return {status:201,json:{token:"fixture-once"}};
+  }});
+  await go(page,"tasks/a/settings");
+  const tab=name=>page.getByRole("tab",{name,exact:true}).click();
+  await tab("同步与高级");
+  await page.getByLabel("凭据名称").fill("Demo");
+  await page.getByRole("button",{name:"签发凭据"}).click();
+  const once=page.getByText("fixture-once",{exact:true});
+  await once.waitFor();
+  await tab("核心配置");
+  await tab("同步与高级");
+  await once.waitFor();
+  await go(page,"tasks");
+  await page.getByRole("dialog").getByRole("button",{name:"取消"}).click();
+  await once.waitFor();
+  await page.getByRole("button",{name:"我已保存，关闭提示"}).click();
+  await once.waitFor({state:"detached"});
+});
+
+test("conflict and approval badges open different scoped views",async t=>{
+  const a=task("a","电影");
+  Object.assign(a.summary,{pending_delete_count:"3",conflict_count:"2"});
+  const page=await consolePage(t,{extra:{"/api/v1/sync-tasks":[a]}});
+  await go(page,"tasks");
+  const query=page.waitForRequest(r=>r.url().includes("/media-files?"));
+  await page.getByRole("link",{name:/冲突 2/}).click();
+  const params=new URL((await query).url()).searchParams;
+  assert.equal(params.get("task_id"),"a");
+  assert.equal(params.get("status"),"CONFLICT_CREATE,CONFLICT_MOVE");
+  await go(page,"tasks");
+  await page.getByRole("link",{name:/待审删除 3/}).click();
+  await page.getByRole("tab",{name:/删除审批/,selected:true}).waitFor();
 });

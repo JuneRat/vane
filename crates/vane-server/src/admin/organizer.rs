@@ -121,6 +121,7 @@ fn enabled() -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Patch {
+    expected_updated_at: Option<String>,
     #[serde(default, deserialize_with = "nullable")]
     policy_id: Option<Option<Uuid>>,
     isolation: Option<IsolationEdit>,
@@ -249,7 +250,7 @@ pub(super) async fn list(
 async fn save_bindings(
     conn: &mut sqlx::PgConnection,
     rule: &OrganizerRule,
-    create: bool,
+    previous: Option<time::OffsetDateTime>,
     policy_id: Option<Uuid>,
 ) -> ApiResult<()> {
     let id = Uuid::parse_str(&rule.params().id).map_err(|_| ApiError::internal("规则 ID 无效"))?;
@@ -265,10 +266,13 @@ async fn save_bindings(
             return Err(ApiError::conflict("共享策略已变化，请刷新后重新选择"));
         }
     }
-    if !create {
+    if let Some(version) = previous {
         let current = repo::get_for_share(conn, id)
             .await?
             .ok_or_else(|| ApiError::not_found("rule"))?;
+        if current.updated_at != version {
+            return Err(ApiError::conflict("整理配置已变化，请刷新后重新核对"));
+        }
         let old = current.rule()?;
         if old.params() != rule.params() && repo::unresolved_in(conn, id).await? {
             return Err(ApiError::conflict("请先处理未完成的整理执行"));
@@ -293,7 +297,7 @@ async fn save_bindings(
             }
         }
     }
-    repo::save_binding(conn, rule, create, policy_id).await?;
+    repo::save_binding(conn, rule, previous.is_none(), policy_id).await?;
     Ok(())
 }
 
@@ -355,7 +359,7 @@ async fn protect_stock(
 async fn save(
     app: &App,
     rule: OrganizerRule,
-    create: bool,
+    previous: Option<time::OffsetDateTime>,
     policy_id: Option<Uuid>,
 ) -> ApiResult<Value> {
     let p = rule.params();
@@ -381,7 +385,7 @@ async fn save(
         .await
         .map_err(DbError::from)?;
     check.verify(&mut tx).await?;
-    if create {
+    if previous.is_none() {
         let count: i64 =
             sqlx::query_scalar("SELECT count(*) FROM organizer_rules WHERE retired_at IS NULL")
                 .fetch_one(&mut *tx)
@@ -391,7 +395,7 @@ async fn save(
             return Err(ApiError::conflict("最多保存 512 条整理规则"));
         }
     }
-    save_bindings(&mut tx, &rule, create, policy_id).await?;
+    save_bindings(&mut tx, &rule, previous, policy_id).await?;
     tx.commit().await.map_err(DbError::from)?;
     let id = Uuid::parse_str(&p.id).map_err(|_| ApiError::internal("规则 ID 无效"))?;
     let row = repo::get(&app.pool, id)
@@ -427,7 +431,7 @@ pub(super) async fn create(
         body.config = Some(policy_config(&state.app, policy).await?);
     }
     let rule = body.rule(id)?;
-    let value = locked(&state.app, id, save(&state.app, rule, true, policy_id)).await?;
+    let value = locked(&state.app, id, save(&state.app, rule, None, policy_id)).await?;
     Ok((StatusCode::CREATED, Json(value)))
 }
 
@@ -447,6 +451,21 @@ pub(super) async fn patch(
                 "organizer_retired",
                 "规则已退役，不能修改或重新启用",
             ));
+        }
+        // A disabled inbox may have changed since the operator saw its destination.
+        let auto = body
+            .config
+            .as_ref()
+            .map_or(row.rule()?.params().config.auto_execute, |c| c.auto_execute);
+        let granting = body.isolation.is_none() && auto && body.enabled.unwrap_or(row.enabled);
+        if granting || body.expected_updated_at.is_some() {
+            let version = row
+                .updated_at
+                .format(&time::format_description::well_known::Rfc3339)
+                .map_err(|_| ApiError::internal("时间编码失败"))?;
+            if body.expected_updated_at.as_deref() != Some(version.as_str()) {
+                return Err(ApiError::conflict("整理配置已变化，请刷新后重新核对"));
+            }
         }
         if let Some(change) = body.isolation {
             if body.policy_id.is_some()
@@ -530,7 +549,9 @@ pub(super) async fn patch(
             params.config.isolation_revision = Some(Uuid::now_v7());
             let rule = OrganizerRule::restore_lifecycle(params, row.enabled, None)
                 .map_err(|e| ApiError::bad_request(e.to_string()))?;
-            return save(&state.app, rule, false, row.policy_id).await.map(Json);
+            return save(&state.app, rule, Some(row.updated_at), row.policy_id)
+                .await
+                .map(Json);
         }
         if let Some(enabled) = body.enabled
             && body.policy_id.is_none()
@@ -549,7 +570,7 @@ pub(super) async fn patch(
             if enabled && current.params().config.auto_execute {
                 let active = OrganizerRule::restore_lifecycle(current.params().clone(), true, None)
                     .map_err(|e| ApiError::bad_request(e.to_string()))?;
-                return save(&state.app, active, false, row.policy_id)
+                return save(&state.app, active, Some(row.updated_at), row.policy_id)
                     .await
                     .map(Json);
             }
@@ -619,7 +640,7 @@ pub(super) async fn patch(
         save(
             &state.app,
             rule,
-            false,
+            Some(row.updated_at),
             body.policy_id.unwrap_or(row.policy_id),
         )
         .await

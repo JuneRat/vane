@@ -1735,6 +1735,16 @@ async fn organizer_waiting_is_bounded_times_out_and_cancellation_releases_capaci
     }).await;
 }
 
+async fn inbox_version(fx: &Fixture, rule: Uuid) -> String {
+    vane_db::repos::organizer::get(&fx.app.pool, rule)
+        .await
+        .unwrap()
+        .unwrap()
+        .updated_at
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap()
+}
+
 async fn authorize_with_stock(fx: &Fixture, rule: Uuid, wire: &MockServer) {
     Mock::given(path("/open/offline/get_task_list"))
         .respond_with(ResponseTemplate::new(200).set_body_json(
@@ -1749,7 +1759,7 @@ async fn authorize_with_stock(fx: &Fixture, rule: Uuid, wire: &MockServer) {
         "PATCH",
         &format!("/api/v1/organizer/rules/{rule}"),
         Some(TOKEN),
-        Some(json!({"enabled":true})),
+        Some(json!({"enabled":true,"expected_updated_at":inbox_version(fx,rule).await})),
     )
     .await;
     assert_eq!(status, 200, "{body}");
@@ -2159,11 +2169,14 @@ async fn organizer_inbox_reactivation_rotates_authorization_and_protects_new_sto
             .unwrap()
             .config_json;
         config["auto_execute"] = json!(true);
-        let (status, first) = patch(json!({"config":config})).await;
+        let (status, first) =
+            patch(json!({"config":config,"expected_updated_at":inbox_version(&fx,rule).await}))
+                .await;
         assert_eq!(status, 200, "{first}");
         assert!(first["baseline_revision"].is_string());
         assert_eq!(first["protected_count"], 3);
-        let (status, renamed) = patch(json!({"name":"renamed"})).await;
+        let (status, renamed) =
+            patch(json!({"name":"renamed","expected_updated_at":first["updated_at"]})).await;
         assert_eq!(status, 200, "{renamed}");
         assert_eq!(renamed["baseline_revision"], first["baseline_revision"]);
         let (status, paused) = patch(json!({"enabled":false})).await;
@@ -2171,7 +2184,19 @@ async fn organizer_inbox_reactivation_rotates_authorization_and_protects_new_sto
         assert!(paused.get("baseline_revision").is_none());
         assert!(!organizer::set_enabled(&pool, rule, true).await.unwrap());
         set_dir(&fx.storage, "10", vec![hashed("401", "NEW-401.mp4")]);
-        let (status, next) = patch(json!({"enabled":true})).await;
+        assert_eq!(patch(json!({"enabled":true})).await.0, 409);
+        let (status, changed) =
+            patch(json!({"name":"new inbox","expected_updated_at":paused["updated_at"]})).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            patch(json!({"enabled":true,"expected_updated_at":paused["updated_at"]}))
+                .await
+                .0,
+            409
+        );
+        assert!(!organizer::get(&pool, rule).await.unwrap().unwrap().enabled);
+        let (status, next) =
+            patch(json!({"enabled":true,"expected_updated_at":changed["updated_at"]})).await;
         assert_eq!(status, 200, "{next}");
         assert_ne!(next["baseline_revision"], first["baseline_revision"]);
         assert_eq!(next["protected_count"], 1);

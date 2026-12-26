@@ -171,7 +171,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         {rule.config.auto_execute && <p className="mt-2 text-xs text-secondary">自动归档 · {rule.enabled !== false && rule.baseline_revision ? `已保护 ${rule.protected_count} 项存量，仅处理新增资源` :
             <>已暂停，请先核对存量。<Button size="sm" disabled={!!busy || overview?.recovery?.held || !!rule.retired_at} onClick={async () => {
               if (await confirmAction(`只读核对当前顶层文件和目录，全部保留。以后新增的资源将自动归档到 ${rule.target_dir_path}，旧目录内新增的文件需手动处理。${archiveSummary(destinations,rule)}`)) {
-                await work(rule.id,async signal => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled:true},signal); await rules.reload(); });
+                await work(rule.id,async signal => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled:true, expected_updated_at:rule.updated_at},signal); await rules.reload(); });
               }
             }}>核对存量并启用</Button></>}</p>}
         {rule.latest_run && <p className="mt-2 text-xs text-muted">最近预演就绪 {rule.latest_run.stats.ready} / {rule.latest_run.stats.items} 项</p>}
@@ -193,7 +193,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="ghost" disabled={!!busy} onClick={async () => {
                 if (rule.enabled === false && rule.config.auto_execute && !await confirmAction(`核对存量并自动归档新增资源至 ${rule.target_dir_path}？${archiveSummary(destinations,rule)}`)) return;
-                void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled: rule.enabled === false}, signal); await rules.reload(); }); }}>{rule.enabled === false ? "启用规则" : "停用规则"}</Button>
+                void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled: rule.enabled === false, expected_updated_at:rule.updated_at}, signal); await rules.reload(); }); }}>{rule.enabled === false ? "启用规则" : "停用规则"}</Button>
               <Button size="sm" variant="ghost" disabled={!!busy || !!rule.retired_at} onClick={async () => { if (!await confirmAction(`永久退役规则“${rule.name}”？保留所有计划、执行与占用依据，不能重新启用。`)) return; void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "DELETE", undefined, signal); setPlan(null); await rules.reload(); }); }}>退役规则</Button>
             </div>
           </details>}
@@ -276,7 +276,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       accounts={manual && browser ? available.filter(a => a.id === preferred) : available}
       call={call} onClose={() => setEditor(null)} save={async draft => {
         await call("/api/v1/organizer/rules" + (existing ? "/" + existing.id : ""), existing ? "PATCH" : "POST",
-          manual && !existing ? {...draft, manual:true} : draft);
+          existing ? {...draft,expected_updated_at:existing.updated_at} : manual ? {...draft, manual:true} : draft);
         setPlan(null);
         await rules.reload();
       }} />}

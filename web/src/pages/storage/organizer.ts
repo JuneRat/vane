@@ -105,6 +105,7 @@ export type OrganizerDraft = {
   auto_trigger_sync: boolean;
 };
 export type OrganizerRule = OrganizerDraft & {
+  updated_at?: string;
   manual?: boolean;
   enabled?: boolean;
   retired_at?: string | null;

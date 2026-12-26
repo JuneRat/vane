@@ -8,6 +8,7 @@ const labels = {core:"核心配置", content:"同步内容", media:"媒体库", 
 export function useTaskTabs(initial: keyof typeof labels, changed: Record<keyof typeof labels, boolean>) {
   const [tab, setTab] = useState<string>(initial);
   const [visitedMedia, visit] = useState(initial === "media");
+  const [visitedAdvanced, visitAdvanced] = useState(false);
   const items = Object.entries(labels).map(([id, label]): TabItem => [id, label,
     id !== tab && changed[id as keyof typeof labels] ?
       <span aria-hidden title="已修改" className="size-1.5 rounded-full bg-accent"/> : null]);
@@ -20,9 +21,10 @@ export function useTaskTabs(initial: keyof typeof labels, changed: Record<keyof 
   }
   const tabs = <Tabs label="目录配置" items={items} value={tab} onChange={id=>{
     if (id === "media") visit(true);
+    if (id === "advanced") visitAdvanced(true);
     setTab(id);
   }}/>;
-  return {tab,tabs,reveal,visitedMedia,setTab};
+  return {tab,tabs,reveal,visitedMedia,visitedAdvanced,setTab};
 }
 
 export function EventReadiness({account}: {account?: Account}) {
