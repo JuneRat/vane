@@ -136,10 +136,10 @@ export function CommandPalette({
 
   const listId = useId();
   const bounded = Math.max(0, items.findIndex(item => item.id === active));
-  const selectedId = items.length ? listId + "-" + bounded : undefined;
+  const selectedId = items.length ? listId + "-" + items[bounded].id : undefined;
   useEffect(() => {
     if (open && selectedId) document.getElementById(selectedId)?.scrollIntoView({ block: "nearest" });
-  }, [open, selectedId]);
+  }, [open, selectedId, bounded]);
 
   if (!open) return null;
   return (
@@ -213,7 +213,7 @@ export function CommandPalette({
                   type="button"
                   role="option"
                   tabIndex={-1}
-                  id={listId + "-" + idx}
+                  id={listId + "-" + item.id}
                   aria-selected={selected}
                   onMouseMove={() => setActive(item.id)}
                   onClick={item.run}

@@ -155,12 +155,14 @@ export function EventAuthorization({
 }
 
 export function TaskEventScan({
+  output,
   events,
   task,
   call,
   act,
   revision,
 }: {
+  output?: React.ReactNode;
   events: boolean;
   task: Task;
   call: Call;
@@ -170,7 +172,7 @@ export function TaskEventScan({
   const [directory, setDirectory] = useState("");
   return (
     <div className="space-y-4">
-      <ScopedScan
+      <ScopedScan output={output}
         task={task}
         call={call}
         act={act}
@@ -194,6 +196,7 @@ export function TaskEventScan({
 }
 
 export function ScopedScan({
+  output,
   task,
   call,
   act: after,
@@ -204,6 +207,7 @@ export function ScopedScan({
   call: Call;
   act: Action;
   directory: string;
+  output?: React.ReactNode;
   setDirectory: (value: string) => void;
 }) {
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
@@ -233,16 +237,17 @@ export function ScopedScan({
     <Card
       title={
         <span className="inline-flex items-center gap-1.5">
-          手动目录扫描
+          {firstScan ? "首次同步" : "手动目录扫描"}
           <HelpTip text="递归扫描选中目录，新增、更新与安全物化文件；当前不推进缺失计数或自动删除。首次入库建议先选一个测试子目录，/ 代表整个任务根目录。" />
         </span>
       }
       description={firstScan
-        ? `${firstScan}。建议先选一个子目录试扫，会实际生成文件。选择 / 会扫描整个同步目录。`
+        ? task.summary?.initial_scan === "sampled" ? "试扫完成，继续扫描整个目录。" : `${firstScan}。建议先选一个子目录试扫，会实际生成文件。选择 / 会扫描整个同步目录。`
         : undefined}
     >
+      {output}
       <form
-        className="flex flex-wrap items-end gap-2.5 sm:flex-nowrap"
+        className="mt-3 flex flex-wrap items-end gap-2.5 sm:flex-nowrap"
         onSubmit={e => {
           e.preventDefault();
           void scan(directory);
@@ -269,7 +274,7 @@ export function ScopedScan({
         </Button>
         {!directory ? (
           <Button key="select-root" type="button" variant="secondary" onClick={() => setDirectory("/")}>
-            选用任务根目录
+            {firstScan ? "选用任务根目录（全扫）" : "选用任务根目录"}
           </Button>
         ) : (
           <Button key="submit" type="submit" disabled={busy} loading={busy}>

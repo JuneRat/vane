@@ -229,9 +229,9 @@ export function DirectoryPicker({
   const change = (patch: Partial<RootSelection>) =>
     onChange({ ...value, ...patch });
   return (
-    <div className="space-y-3.5 md:col-span-2">
-      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
-        <Field>
+    <div className="min-w-0">
+      <div className="grid gap-3.5">
+        {accounts.length !== 1 && <Field>
           <span>网盘账号</span>
           <Select
             aria-label="账号"
@@ -254,7 +254,7 @@ export function DirectoryPicker({
               </option>
             ))}
           </Select>
-        </Field>
+        </Field>}
         <Field>
           <span>远端根路径</span>
           <div className="flex w-full items-center gap-2">
@@ -273,7 +273,7 @@ export function DirectoryPicker({
       </div>
       {open && (
         <Modal
-          title="选择 115 网盘根目录"
+          title="选择网盘根目录"
           description="选择同步目录的网盘来源目录"
           size="md"
           onClose={() => setOpen(false)}

@@ -246,6 +246,7 @@ export function SyncFilterFields({
           min={0}
           max={1048576}
           step="any"
+          aria-label="最小视频体积（MiB）"
           value={value.min_video_bytes}
           onChange={(e) =>
             onChange({ ...value, min_video_bytes: e.target.value })
@@ -424,11 +425,6 @@ export function TaskSettings({
 }) {
   return (
     <div className="space-y-4">
-      <SyncFilterFields
-        value={value.sync_options}
-        onChange={(sync_options) => onChange({ ...value, sync_options })}
-      />
-
       <details
         className="rounded-xl border border-line bg-subtle/25 p-4"
         onInvalidCapture={(e) => {

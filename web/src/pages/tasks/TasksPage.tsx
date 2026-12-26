@@ -15,7 +15,6 @@ import { MediaRefreshStatus } from "./MediaRefreshStatus";
 import { ScopedScan, TaskEventScan } from "../../components/domain/EventSync";
 import { submitManual } from "../../api/manual";
 import { LibraryRequests } from "../../components/domain/LibraryRequests";
-import { WebhookClients } from "../../components/domain/WebhookClients";
 import { runTones } from "../../lib/labels";
 import { runStatuses } from "../../lib/labels";
 import { RunStop } from "../../components/domain/RunDetailPanel";
@@ -127,7 +126,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
   const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts"),
     servers = usePollingQuery<Server[]>(
       call,
-      creating || (route.id && section === "media")
+      creating || (route.id && (section === "media" || section === "settings"))
         ? "/api/v1/media-servers"
         : null,
     );
@@ -230,10 +229,6 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
               <p role="alert" className="text-sm text-warn">同步目录已创建，绑定未保存。请在下方选择服务器并保存，无需重复创建。</p>}
             {section === "sync" && task.summary?.initial_scan === "failed" && !task.summary.active_run &&
               <ButtonLink size="sm" href={href("activity/runs", { task_id: task.id })}>查看扫描失败记录</ButtonLink>}
-            {section === "sync" && initialScanLabel(task) &&
-              <OutputRow key={JSON.stringify([task.id,task.local_root])} task={task} current call={call}
-                onRetry={() => setProbe(undefined)}
-                initialCheck={probe?.id === task.id && probe.root === task.local_root ? probe.check : undefined} />}
             {initialScanLabel(task) &&
               section !== "sync" && (
                 <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>{task.has_records ? "继续扫描" : "前往首次扫描"}</ButtonLink>
@@ -243,22 +238,15 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
               items={[
                 [
                   "sync",
-                  "同步与事件",
+                  "同步与进度",
                   task.summary?.events_needs_review &&
                   task.summary.events_needs_review !== "0" ? (
                     <Badge tone="warn">{task.summary.events_needs_review}</Badge>
                   ) : null,
                 ],
                 [
-                  "media",
-                  "输出与绑定",
-                  task.summary?.server_count === "0" ? (
-                    <Badge tone="warn">未绑定</Badge>
-                  ) : null,
-                ],
-                [
                   "files",
-                  "文件与审批",
+                  "托管文件",
                   Number(task.summary?.conflict_count || 0) +
                     Number(task.summary?.pending_delete_count || 0) >
                   0 ? (
@@ -268,28 +256,15 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                     </Badge>
                   ) : null,
                 ],
-                ["settings", "规则与设置"],
+                ["settings", "配置"],
               ]}
-              value={section}
+              value={section === "media" ? "settings" : section}
               onChange={(s) => navigate(`tasks/${task.id}/${s}`)}
             />
 
-            {section === "settings" ? (
-              <div className="space-y-5">
-                <TaskEditor
-                  key={task.id}
-                  task={task}
-                  accounts={syncAccounts}
-                  call={call}
-                  act={act}
-                />
-                <WebhookClients
-                  key={`${task.id}-webhooks`}
-                  taskId={task.id}
-                  taskName={task.name}
-                />
-              </div>
-            ) : section === "media" ? (
+            {section === "settings" || section === "media" ? (
+              <TaskEditor key={task.id + section} task={task} accounts={syncAccounts}
+                call={call} act={act} showMedia={section === "media"} mediaPanel={
               <div className="space-y-5">
                 <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
                   {servers.error && <p role="alert">媒体服务器读取失败。{servers.error}</p>}
@@ -299,12 +274,12 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                     call={call}
                     act={act}
                   />
-                  <Prewarm key={task.id}
+                  {task.summary?.server_count !== "0" && <Prewarm key={task.id}
                     taskId={task.id}
                     call={call}
                     act={act}
                     revision={revision}
-                  />
+                  />}
                 </div>
                 <OutputTargets key={task.id} task={task} call={call} />
                 <MediaRefreshStatus key={task.id} taskId={task.id} call={call} seconds={seconds} revision={revision} />
@@ -323,6 +298,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                   )}
                 </details>
               </div>
+                }/>
             ) : section === "files" ? (
               <TaskFilesAndApprovals
                 task={task}
@@ -335,7 +311,10 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
               <>
               {!accounts.data ? <p>{accounts.error || "正在读取账号能力…"}</p> : !capabilities.sync ?
                 <p role="alert">当前驱动不支持目录同步，请检查账号配置。</p> :
-              <TaskEventScan events={capabilities.events} key={task.id + "-scan"}
+              <TaskEventScan output={initialScanLabel(task) && <OutputRow key={JSON.stringify([task.id,task.local_root])} task={task} current call={call}
+                onRetry={() => setProbe(undefined)}
+                initialCheck={probe?.id === task.id && probe.root === task.local_root ? probe.check : undefined} />}
+                events={capabilities.events} key={task.id + "-scan"}
                 task={task}
                 call={call}
                 act={act}
@@ -360,7 +339,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
             <div className="divide-y divide-line">
               {Array.from(groups, ([source, outputs]) => (
                 <section key={source} aria-label={outputs[0].name} className="min-w-0">
-                  {<div className="flex flex-wrap items-center gap-2 bg-subtle/50 px-5 py-3 text-xs text-secondary">
+                  {outputs.length > 1 && <div className="flex flex-wrap items-center gap-2 bg-subtle/50 px-5 py-3 text-xs text-secondary">
                     <FolderSync size={15} className="text-accent"/>
                     <span className="min-w-0 wrap-anywhere">{accounts.data?.find(a => a.id === outputs[0].account_id)?.name || "网盘"} · {outputs[0].remote_root_path}</span>
                     <span className="ml-auto">{outputs.length} 个输出目录</span>
@@ -400,6 +379,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                           </div>
 
                           <div className="text-xs text-secondary wrap-anywhere">
+                            {outputs.length === 1 && <span>{accounts.data?.find(a=>a.id===t.account_id)?.name || "网盘"} · {t.remote_root_path} → </span>}
                             {t.source_task_id ? "独立输出" : outputs.length > 1 ? "主输出" : "STRM 输出"} · <code>{t.local_root}</code>
                           </div>
                           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -411,7 +391,7 @@ function TaskView({ probe, setProbe }: { probe?: CreationProbe; setProbe: (probe
                           <div className="flex flex-wrap items-center gap-1.5">
                             {t.summary?.server_count === "0" && (
                               <a href={href(`tasks/${t.id}/media`)} className="hover:no-underline">
-                                <Badge tone="warn" dot>未绑定服务器</Badge>
+                                <Badge tone="neutral">仅生成 STRM</Badge>
                               </a>
                             )}
                             {conflicts > 0 && (

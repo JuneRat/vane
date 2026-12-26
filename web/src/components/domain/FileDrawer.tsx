@@ -1,3 +1,4 @@
+import { TimelineStep } from "../ui/Timeline";
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { base, date, type Call, type ManagedFile, type ManagedFileDetail, type MediaRefreshPage, type Task } from "../../api";
@@ -138,6 +139,16 @@ function FileDetail({target,tasks,onOutput}: {
             <h3 className="font-semibold">{file.remote_rel_path.split("/").pop()}</h3>
             <p className="mt-1 text-xs text-secondary">{detail.task.name} · 最近网盘确认 {date(file.last_seen_at)}</p>
           </div>
+          <div aria-label="影片追踪" role="region">
+          <TimelineStep title="整理来源">
+    <p>{detail.observation?.execution_id
+      ? <a href={href("storage/organizer", {execution_id: detail.observation.execution_id})}>查看触发本次扫描的归档记录</a>
+      : "最近扫描未关联归档记录"}</p>
+    <p>最近扫描 · {detail.observation
+      ? <a href={href("activity/runs",{run_id:detail.observation.run_id})}>{runStatuses[detail.observation.status] || detail.observation.status} · 查看运行详情</a>
+      : <a href={href("tasks/" + detail.task.id + "/sync")}>暂无关联运行，查看同步记录</a>}</p>
+          </TimelineStep>
+          <TimelineStep title={file.category === "VIDEO" ? "本地 STRM 核验" : "本地文件核验"}>
           <div className="rounded-xl border border-line bg-subtle/40 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -206,7 +217,6 @@ function FileDetail({target,tasks,onOutput}: {
               <RefreshCw size={12} />重新检查本地
             </Button>
           </div>
-          {file.category === "VIDEO" && <VideoTrace tasks={tasks} detail={detail} call={call} onOutput={onOutput} />}
           <DataList
             layout="wide"
             items={[
@@ -259,6 +269,9 @@ function FileDetail({target,tasks,onOutput}: {
               onClick={() => scan(current, file.remote_rel_path)}>
               {file.remote_rel_path.includes("/") ? "同步所在目录" : "同步整个根目录"}
           </Button>}
+          </TimelineStep>
+          {file.category === "VIDEO" && <VideoTrace tasks={tasks} detail={detail} call={call} onOutput={onOutput} />}
+          </div>
         </>
       )}
     </div>
@@ -266,31 +279,24 @@ function FileDetail({target,tasks,onOutput}: {
 }
 
 function VideoTrace({ detail, call, tasks, onOutput }: { tasks: Task[]; detail: ManagedFileDetail; call: Call; onOutput: (target:FileTarget) => void }) {
-  const { observation, file, task } = detail;
-  const refresh = usePollingQuery<MediaRefreshPage>(call, base + "/sync-tasks/" + task.id + "/media-refresh");
-  const bindings = href("tasks/" + task.id + "/media");
+  const { file, task } = detail;
   const current = tasks.find(t => t.id === file.task_id);
+  const bound = current?.summary?.server_count !== "0";
+  const refresh = usePollingQuery<MediaRefreshPage>(call, bound ? base + "/sync-tasks/" + task.id + "/media-refresh" : null);
+  const bindings = href("tasks/" + task.id + "/media");
+  const params = new URLSearchParams({category:"playback", q:"file="+file.id, limit:"5"});
+  const logs = usePollingQuery<{items:{at:string; summary?:string; fields:Record<string,string>}[]}>(call, base + "/logs?" + params);
+  const last = logs.data?.items.find(item=>item.fields.file===file.id);
   const siblings = current ? tasks.filter(t => t.id !== current.id &&
     t.account_id === current.account_id && (t.source_task_id || t.id) === (current.source_task_id || current.id)) : [];
-  return <section className="space-y-3 rounded-xl border border-line p-4 text-xs text-secondary" aria-label="影片追踪">
-    <h3 className="text-sm font-semibold text-ink">影片追踪</h3>
-    <p>整理 · {observation?.execution_id
-      ? <a href={href("storage/organizer", {execution_id: observation.execution_id})}>查看触发本次扫描的归档记录</a>
-      : "最近扫描未关联归档记录"}</p>
-    <p>最近扫描 · {observation
-      ? <a href={href("activity/runs",{run_id:observation.run_id})}>{runStatuses[observation.status] || observation.status} · 查看运行详情</a>
-      : <a href={href("tasks/" + task.id + "/sync")}>暂无关联运行，查看同步记录</a>}</p>
-    <div className="space-y-2">
-      <p>媒体库刷新 · <a href={bindings}>检查输出与绑定</a></p>
+  return <>
+    {bound && (refresh.error || !refresh.data || !!refresh.data.items.length) && <TimelineStep title="媒体库刷新">
+      <a href={bindings}>检查输出与绑定</a>
       {refresh.error ? <p className="text-warn">无法读取刷新记录。<Button variant="ghost" size="sm" onClick={() => void refresh.reload()}>重试读取</Button></p> : !refresh.data ? <p>正在读取刷新记录…</p>
-        : !refresh.data.items.length ? <p>仅生成 STRM，暂无媒体服务器绑定。</p>
         : refresh.data.items.map(item => <div key={item.media_server_id} className="space-y-1 border-l-2 border-line pl-3">
           <div className="flex flex-wrap items-center gap-2">
             <a className="wrap-anywhere" href={href("media/servers/" + item.media_server_id)}>{item.server_name}</a>
             <Badge tone={refreshStates[item.state].tone}>{refreshStates[item.state].label}</Badge>
-            {file.status === "ACTIVE" && file.local_rel_path && <a href={href("settings/diagnostics", {
-              task_id: task.id, media_server_id:item.media_server_id, sample_id:file.id,
-            })}>自检这部影片</a>}
           </div>
           <p>{refreshStates[item.state].help}</p>
           {item.sending_at && <p>发起于 {date(item.sending_at)}</p>}
@@ -300,7 +306,15 @@ function VideoTrace({ detail, call, tasks, onOutput }: { tasks: Task[]; detail: 
         </div>)}
       {!!refresh.data?.items.length && <p>本片收录尚未确认，刷新回执仅代表同步目录的请求状态。</p>}
       {refresh.data?.next && <a href={bindings}>查看所有实例</a>}
-    </div>
+    </TimelineStep>}
+    <TimelineStep title="播放核验">
+      <p>需在客户端确认实际播放。自检可核对媒体条目与 302 跳转。</p>
+      {bound && !refresh.error && refresh.data?.items.map(item=><div key={item.media_server_id}>
+            {file.status === "ACTIVE" && file.local_rel_path && <a href={href("settings/diagnostics", {
+              task_id: task.id, media_server_id:item.media_server_id, sample_id:file.id,
+            })}><span>{item.server_name} · </span><span>自检这部影片</span></a>}
+      </div>)}
+      <p>{logs.error ? "暂时无法读取播放日志" : !logs.data ? "正在读取播放日志…" : last ? date(last.at)+" · "+(last.summary || "有播放请求记录") : "近期未匹配到本片播放记录"}</p>
     {!!siblings.length && <section className="space-y-2">
       <h4 className="font-medium text-ink">同一网盘文件的其他输出</h4>
       {siblings.map(output => <Button key={output.id} size="sm" variant="secondary"
@@ -308,8 +322,9 @@ function VideoTrace({ detail, call, tasks, onOutput }: { tasks: Task[]; detail: 
         {output.name} · 核对该输出
       </Button>)}
     </section>}
-    <p>播放 · 需在客户端确认。自检可核对媒体条目与 302 跳转。</p>
+
     <a className="block" href={href("activity/logs",{kind:"playback",q:"file="+file.id})}>查看本片播放日志</a>
     <a className="block" href={href("media/diagnostics", {task_id:task.id})}>查看该同步目录的播放失败记录</a>
-  </section>;
+    </TimelineStep>
+  </>;
 }
