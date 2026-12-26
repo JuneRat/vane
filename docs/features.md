@@ -9,7 +9,7 @@
 - 浏览器使用 `X-Vane-Client: browser` 和仅限本主机、HttpOnly、SameSite=Strict、路径 `/api/v1` 的 Cookie，HTTPS 加 Secure。写请求核对 Origin 与 `X-Vane-CSRF`，nonce 只存内存。显式错误 Bearer 不回落 Cookie。TLS 反代须保留含端口的 Host。
 - 会话最多 256 个，绝对有效 12 小时、空闲 2 小时。GET 恢复，DELETE 注销，401 结束会话，临时网络错误允许重试。服务重启或管理令牌轮换撤销旧会话。媒体代理过滤管理 Cookie、CSRF、浏览器标记和对应响应 Cookie。普通转发双向去除固定逐跳头及所有 `Connection` 指定的字段，已验证的 WebSocket 握手单独处理。
 - Cookie 不授权指标、任务专用 Webhook。旧 `/api/v1/sync/trigger-path` 返回 410。管理响应禁止缓存。大 ID、版本和大整数计数以字符串传递。
-- 在「设置 → 安全与密码」或 `GET/POST /api/v1/api-keys`、`DELETE /api/v1/api-keys/{id}` 可签发与吊销分域持久化 API 密钥（`vane_key_<64 hex>`，数据库仅保存 BLAKE3 摘要、创建时一次性返回明文）。默认选择 [`download_push`](#受限下载推送)（仅向绑定位置提交和查询目标）。另支持 `offline_download`（添加、查询、删除和清空下载任务）、`metrics`（`/metrics` 与 `/healthz`）与 `admin`（管理 API 与 `vane admin` CLI，但不可修改管理密码或管理 API 密钥），使密码模式也能按最小权限接入油猴脚本、Prometheus 和 CLI。
+- 在「设置 → API 与集成」或 `GET/POST /api/v1/api-keys`、`DELETE /api/v1/api-keys/{id}` 可签发与吊销分域持久化 API 密钥（`vane_key_<64 hex>`，数据库仅保存 BLAKE3 摘要、创建时一次性返回明文）。默认选择 [`download_push`](#受限下载推送)（仅向绑定位置提交和查询目标）。另支持 `offline_download`（添加、查询、删除和清空下载任务）、`metrics`（`/metrics` 与 `/healthz`）与 `admin`（管理 API 与 `vane admin` CLI，但不可修改管理密码或管理 API 密钥），使密码模式也能按最小权限接入油猴脚本、Prometheus 和 CLI。
 
 ## 账号与资源
 
@@ -367,6 +367,6 @@
 
 ### 受限下载推送
 
-在「设置 → 安全与密码」单独签发 `download_push` 密钥。每把密钥固定一个账号与一个目录，可选择同步目录、收件箱或普通目录。多个位置分别签发，不能管理任务。用 Bearer 调用 `GET /api/v1/push/targets` 读取 `targets` 中的 `target`（`sync:<UUID>`、`inbox:<UUID>` 或 `dir:<目录ID>`）。向 `POST /api/v1/push/downloads` 提交 `{"target":"dir:123","urls":["https://example.org/movie"]}`。仅勾选默认位置后可省略 target。目录 ID 使用字符串，目标停用、越权或指向变更时拒绝，不自动改存根目录。
+在「设置 → API 与集成」单独签发 `download_push` 密钥。每把密钥固定一个账号与一个目录，可选择同步目录、收件箱或普通目录。多个位置分别签发，不能管理任务。用 Bearer 调用 `GET /api/v1/push/targets` 读取 `targets` 中的 `target`（`sync:<UUID>`、`inbox:<UUID>` 或 `dir:<目录ID>`）。向 `POST /api/v1/push/downloads` 提交 `{"target":"dir:123","urls":["https://example.org/movie"]}`。仅勾选默认位置后可省略 target。目录 ID 使用字符串，目标停用、越权或指向变更时拒绝，不自动改存根目录。
 
 可附带不超过 128 字节的 `Idempotency-Key`。同一密钥用相同标识和相同有序链接重试时返回原结果，内容不同返回 409。逐项查看 `results` 中的 `index` 和 `status`（accepted、failed、unknown）。处理中或响应丢失时先在云下载核对，勿换标识重发。服务不轮询下载完成情况。

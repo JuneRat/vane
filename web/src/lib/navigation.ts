@@ -1,6 +1,5 @@
 import {
   Activity,
-  Film,
   Inbox,
   DownloadCloud,
   FolderSync,
@@ -30,16 +29,15 @@ export const navGroups = [
     group: "日常使用",
     items: [
       { id: "overview", label: "首页", icon: LayoutDashboard },
-      { id: "storage/files", label: "网盘", icon: FolderOpen },
+      { id: "storage/sources", label: "网盘", icon: FolderOpen },
       { id: "storage/downloads", label: "云下载", icon: DownloadCloud },
-      { id: "activity/files", label: "媒体文件", icon: Film },
     ],
   },
   {
     group: "自动化与管理",
     items: [
-      { id: "storage/organizer", label: "整理", icon: Inbox },
       { id: "tasks", label: "同步目录", icon: FolderSync },
+      { id: "storage/organizer", label: "整理", icon: Inbox },
     ],
   },
   {
@@ -59,13 +57,14 @@ export function currentDestination({nav, sub}: ResolvedRoute) {
   let id: Destination;
   switch (nav) {
     case "storage":
-      id = sub === "files" || sub === "downloads" || sub === "organizer" ? `storage/${sub}` : "settings";
+      if (sub === "downloads" || sub === "organizer") id = `storage/${sub}`;
+      else id = sub === "drivers" ? "settings" : "storage/sources";
       break;
     case "media":
       id = sub === "diagnostics" ? "activity" : "settings";
       break;
     case "activity":
-      id = sub === "files" ? "activity/files" : "activity";
+      id = sub === "files" ? "tasks" : "activity";
       break;
     default:
       id = nav;

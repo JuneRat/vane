@@ -18,91 +18,26 @@ import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { DataList } from "../components/ui/DataList";
 import { Input, PasswordInput, Select, FieldGrid, Field } from "../components/ui/FormControls";
-import {
-  NotificationsSection,
-  RetentionSection,
-} from "./settings/PolicySettings";
-import {
-  Cloud, Server, PlayCircle, Stethoscope, Sparkles,
-  Bell,
-  Network,
-  BookOpen,
-  Clock,
-  Cpu,
-  ShieldCheck,
-  Webhook,
-} from "lucide-react";
+import { NotificationsSection } from "./settings/NotificationSettings";
+import { RetentionSection } from "./settings/PolicySettings";
+import { SettingsLayout } from "./settings/SettingsLayout";
+import { MediaPage } from "./media/MediaPage";
+import { DriversSettings } from "./settings/DriversSettings";
 
 export type { Open115Settings } from "../components/domain/Open115AppIdInline";
-
-const navItems = [
-  { id: "storage/sources", label: "网盘账号", icon: Cloud },
-  { id: "media/servers", label: "媒体服务器", icon: Server },
-  { id: "nas", label: "NAS 地址", icon: Network },
-  { id: "media/rules", label: "播放规则", icon: PlayCircle },
-  { id: "settings/diagnostics", label: "链路自检", icon: Stethoscope },
-  { id: "ai", label: "AI 服务", icon: Sparkles },
-  { id: "security", label: "安全与密码", icon: ShieldCheck },
-  { id: "notifications", label: "通知告警", icon: Bell },
-  { id: "webhook", label: "API 与集成", icon: Webhook },
-] as const;
-
-const tools = [
-  { id: "retention", label: "历史保留", icon: Clock },
-  { id: "resources", label: "并发与后台容量", icon: Cpu },
-  { id: "nodes", label: "服务状态", icon: Cpu },
-  { id: "reference", label: "运维与备份参考", icon: BookOpen },
-] as const;
 
 export function SettingsPage() {
   const { call, overview } = useConsole();
   const route = useRoute();
-  const tab = resolveRoute(route).sub;
+  const { nav, sub: tab } = resolveRoute(route);
 
   const tasks = usePollingQuery<Task[]>(
     call,
     tab === "webhook" ? "/api/v1/sync-tasks" : null,
   );
-  function renderItem(item: (typeof navItems)[number] | (typeof tools)[number]) {
-    const Icon = item.icon;
-    const active = tab === item.id;
-    return (
-      <button
-        key={item.id}
-        type="button"
-        aria-current={active ? "page" : undefined}
-        onClick={() => navigate(item.id.includes("/") ? item.id : `settings/${item.id}`)}
-        className={`inline-flex min-h-10 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-2 text-left text-sm font-medium transition-colors ${
-          active
-            ? "bg-accent-soft font-semibold text-accent"
-            : "text-muted hover:bg-subtle/60 hover:text-ink"
-        }`}
-      >
-        <Icon size={15} className={active ? "text-accent" : "text-muted"} />
-        <span>{item.label}</span>
-      </button>
-    );
-  }
-
   return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[200px_minmax(0,1fr)]">
-      <nav
-        aria-label="系统设置导航"
-        className="grid grid-cols-2 content-start gap-1 lg:grid-cols-1"
-      >
-        {navItems.map(renderItem)}
-        <details key={tab} open={tools.some(item => item.id === tab)} className="col-span-full">
-          <summary className="cursor-pointer rounded-lg px-2.5 py-2 text-sm font-medium text-secondary hover:bg-subtle">
-            运维工具
-          </summary>
-          <div className="grid grid-cols-2 gap-1 lg:grid-cols-1">
-            {tools.map(renderItem)}
-          </div>
-        </details>
-      </nav>
-
-      <div className="min-w-0 space-y-5">
-        {tab === "nas" ? (
+    <SettingsLayout>
+      {nav === "media" ? <MediaPage /> : tab === "drivers" ? <DriversSettings /> : tab === "nas" ? (
           <NasSettings />
         ) : tab === "ai" ? (
           <AiServices />
@@ -110,7 +45,7 @@ export function SettingsPage() {
           <div className="space-y-5">
             <PasswordSection />
             <OrganizerWriteAccess />
-            <ApiKeysSection />
+            <a href="#/settings/webhook" className="text-accent underline">管理分域 API 密钥</a>
           </div>
         ) : tab === "notifications" ? (
           <NotificationsSection />
@@ -152,8 +87,7 @@ export function SettingsPage() {
             <Reference />
           </div>
         )}
-      </div>
-    </div>
+    </SettingsLayout>
   );
 }
 
@@ -217,9 +151,7 @@ function WebhookTab({
 
   return (
     <div className="space-y-5">
-      <p className="text-sm text-secondary">在此管理定点入库 Webhook。其他接口的 API 密钥可在
-        <a className="text-accent underline" href="#/settings/security">安全与密码</a> 中管理。
-      </p>
+      <ApiKeysSection />
       {activeTasks.length > 0 && current && (
         <div className="space-y-3">
           {activeTasks.length > 1 && (
@@ -341,7 +273,7 @@ function Reference() {
       <>
         在{" "}
         <a href="#/storage/drivers" className="text-accent hover:underline">
-          网盘账号 → 驱动配置
+          设置 → 驱动配置
         </a>{" "}
         管理（未配置时也可在添加网盘账号弹窗内快捷补填）
       </>,

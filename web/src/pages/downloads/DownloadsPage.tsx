@@ -220,7 +220,7 @@ GM_xmlhttpRequest({
 
                 <section className="space-y-2">
                   <h3 className="font-semibold text-ink">选择受限推送目标</h3>
-                  <p>在 <a href={href("settings/security")} className="text-accent underline">设置 → 安全与密码</a> 签发「受限推送」密钥，每把密钥仅允许一个账号和保存位置。</p>
+                  <p>在 <a href={href("settings/webhook")} className="text-accent underline">设置 → API 与集成</a> 签发「受限推送」密钥，每把密钥仅允许一个账号和保存位置。</p>
                   <Select aria-label="脚本推送目标" value={grant ? keyId : ""} onChange={e => setKeyId(e.target.value)}>
                     <option value="">手动填写目标标识</option>
                     {grants.map(k => <option key={k.id} value={k.id}>{k.name} · {k.push?.target}</option>)}

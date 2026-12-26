@@ -259,8 +259,7 @@ function RecentVideos({data, error, hasTasks, onOpen}: {onOpen:(target:FileTarge
   const videos = data?.videos ?? [];
   return <div className="space-y-4">
     {error && <p role="alert" className="text-sm text-warn">最近记录读取失败，{data ? "保留上次快照。" : "请刷新后重试。"}</p>}
-    {(hasTasks || videos.length > 0 || downloads.length > 0) && <Card title="最近影片" flush
-      actions={hasTasks && <ButtonLink variant="ghost" size="sm" href={href("activity/files")}>全部媒体文件</ButtonLink>}>
+    {(hasTasks || videos.length > 0 || downloads.length > 0) && <Card title="最近影片" flush>
       <div className="divide-y divide-line">
         {!videos.length && !downloads.length && !error && (data
           ? <EmptyState icon={FileVideo} title="暂无已登记的视频。"

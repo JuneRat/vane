@@ -1,0 +1,576 @@
+import { formatError } from "./lib/format";
+import { VaneMark } from "./components/ui/VaneMark";
+import { Button } from "./components/ui/Button";
+import { Badge, type Tone } from "./components/ui/Badge";
+import { CommandPalette, type CommandItem } from "./components/ui/CommandPalette";
+import { DownloadDialog } from "./pages/downloads/DownloadDialog";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  LogOut,
+  RefreshCw,
+  Plus,
+  Ellipsis,
+  LayoutDashboard,
+  FolderOpen,
+  DownloadCloud,
+  Sun,
+  Moon,
+  Monitor,
+  Search,
+  FolderSync,
+  PlayCircle,
+  Cloud,
+  X,
+} from "lucide-react";
+import {
+  client,
+  type BrowserSession,
+  type Overview,
+  type Task,
+  type Server as MediaServer,
+  type Account,
+} from "./api";
+import { useRoute, navigate } from "./lib/router";
+import { navGroups, currentDestination, resolveRoute, type Destination } from "./lib/navigation";
+import { ConsoleContext } from "./lib/console";
+import { usePollingQuery } from "./hooks/usePollingQuery";
+import { DropdownMenu } from "./components/ui/Popover";
+import { toast } from "./components/ui/Toast";
+import { ConfirmDialog } from "./components/ui/ConfirmDialog";
+import { confirmDiscard } from "./hooks/useUnsavedChanges";
+import { OverviewPage } from "./pages/OverviewPage";
+import { StoragePage } from "./pages/storage/StoragePage";
+import { TasksPage } from "./pages/tasks/TasksPage";
+import { ActivityPage, FilesPage } from "./pages/AuditPages";
+import { SettingsPage } from "./pages/SettingsPage";
+import { driverOf } from "./lib/drivers";
+import { date } from "./lib/format";
+
+type Theme = "light" | "dark" | "system";
+
+function savedTheme(): Theme {
+  try {
+    const value = localStorage.getItem("vane_theme");
+    return value === "light" || value === "dark" ? value : "system";
+  } catch {
+    return "system";
+  }
+}
+
+function applyTheme(theme: Theme) {
+  document.documentElement.dataset.theme =
+    theme === "system"
+      ? matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light"
+      : theme;
+}
+
+applyTheme(savedTheme());
+
+const pollSteps = [null, 10, 30, 60, 0] as const;
+function autoRefresh(overview?: Overview) {
+  const counts = overview?.counts;
+  return Number(counts?.active_runs) > 0 || Number(counts?.events_pending) > 0 ? 10 : 30;
+}
+
+function useConsoleIdle() {
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    let timer: number | undefined;
+    let deadline = 0;
+    const check = () => {
+      const remaining = deadline - performance.now();
+      if (remaining > 0) {
+        timer = window.setTimeout(check, remaining);
+        return;
+      }
+      timer = undefined;
+      setIdle(true);
+    };
+    const activity = () => {
+      if (document.visibilityState !== "visible") {
+        window.clearTimeout(timer);
+        timer = undefined;
+        return;
+      }
+      // Pointer movement only advances the deadline, without restarting a timer per pixel.
+      deadline = performance.now() + 120_000;
+      if (timer !== undefined) return;
+      setIdle(false);
+      timer = window.setTimeout(check, 120_000);
+    };
+    const events = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "visibilitychange"];
+    for (const event of events)
+      document.addEventListener(event, activity, { capture: true, passive: true });
+    activity();
+    return () => {
+      window.clearTimeout(timer);
+      for (const event of events) document.removeEventListener(event, activity, true);
+    };
+  }, []);
+  return idle;
+}
+
+export function AppShell({
+  session,
+  updateSession,
+  logout,
+  expired,
+}: {
+  session: BrowserSession;
+  updateSession: (session: BrowserSession) => void;
+  logout: () => Promise<void>;
+  expired: () => void;
+}) {
+  const route = useRoute();
+  const resolved = resolveRoute(route);
+  const destination = currentDestination(resolved);
+  const [poll, setPoll] = useState<(typeof pollSteps)[number]>(null);
+  const [theme, setTheme] = useState<Theme>(savedTheme);
+  const [drawer, setDrawer] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const logoutPending = useRef(false);
+  const [controller] = useState(() => new AbortController());
+
+  const unauthorized = useCallback(() => {
+    controller.abort();
+    expired();
+  }, [controller, expired]);
+
+  const call = useMemo(
+    () => client(session, controller.signal, unauthorized),
+    [session, controller, unauthorized],
+  );
+
+  const idle = useConsoleIdle();
+  const query = usePollingQuery<Overview>(call, "/api/v1/overview", overview => {
+    if (idle && Number(overview?.counts?.active_runs ?? 0) === 0) return 0;
+    return poll ?? autoRefresh(overview);
+  });
+  // The overview follows active runs. Other pages opt in only for visible work.
+  const seconds = idle ? 0 : query.seconds;
+  const idlePaused = idle && poll !== 0;
+  const quickTasks = usePollingQuery<Task[]>(
+    call,
+    cmdOpen ? "/api/v1/sync-tasks" : null,
+  );
+  const quickServers = usePollingQuery<MediaServer[]>(
+    call,
+    cmdOpen ? "/api/v1/media-servers" : null,
+  );
+  const quickAccounts = usePollingQuery<Account[]>(
+    call,
+    cmdOpen ? "/api/v1/accounts" : null,
+  );
+
+  useEffect(() => () => controller.abort(), [controller]);
+
+  useEffect(() => {
+    applyTheme(theme);
+    try {
+      localStorage.setItem("vane_theme", theme);
+    } catch {
+      /* appearance preference may be blocked */
+    }
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const change = () => applyTheme(theme);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, [theme]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCmdOpen((v) => !v);
+      } else if (event.key === "Escape" && drawer) {
+        setDrawer(false);
+      }
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, [drawer]);
+
+  const indicator = (
+    section: Destination,
+  ): { value: string; label: string; tone: Tone } | undefined => {
+    const c = query.data?.counts;
+    if (!c) return;
+    const positive = (key: string) => c[key] !== undefined && c[key] !== "0";
+    if (section === "storage/organizer" && positive("organizer_needs_review")) {
+      const value = c.organizer_needs_review;
+      return { value, label: `整理写入待核验 ${value}`, tone: "warn" };
+    }
+    if (section === "storage/sources") {
+      const notices = [
+        ["accounts_reauth_required", "需重新授权"],
+        ["accounts_expiring_soon", "授权即将到期"],
+        ["events_coverage_gap", "事件覆盖缺口"],
+      ]
+        .filter(([key]) => positive(key))
+        .map(([key, label]) => `${label} ${c[key]}`);
+      if (notices.length)
+        return {
+          value: "!",
+          label: notices.join("，"),
+          tone: positive("accounts_reauth_required") ? "danger" : "warn",
+        };
+    }
+    if (section === "tasks") {
+      if (positive("active_runs"))
+        return { value: c.active_runs, label: `活动运行 ${c.active_runs}`, tone: "info" };
+      if (positive("events_needs_review"))
+        return {
+          value: c.events_needs_review,
+          label: `待核对事件 ${c.events_needs_review}`,
+          tone: "warn",
+        };
+    }
+    if (section === "tasks" && positive("conflict_files")) {
+      return { value: c.conflict_files, label: `文件冲突 ${c.conflict_files}`, tone: "danger" };
+    }
+    if (section === "activity" && positive("pending_deletes")) {
+      return { value: c.pending_deletes, label: `待审批 ${c.pending_deletes}`, tone: "warn" };
+    }
+  };
+
+  const extraCommands = useMemo<CommandItem[]>(() => {
+    const out: CommandItem[] = [];
+    for (const t of quickTasks.data || []) {
+      out.push({
+        id: `task-${t.id}`,
+        group: "同步目录",
+        label: t.name,
+        hint: `${t.remote_root_path} → ${t.local_root}`,
+        keywords: `task ${t.remote_root_path} ${t.local_root}`,
+        icon: FolderSync,
+        run: () => {
+          setCmdOpen(false);
+          navigate(`tasks/${t.id}/sync`);
+        },
+      });
+    }
+    for (const s of quickServers.data || []) {
+      out.push({
+        id: `server-${s.id}`,
+        group: "媒体服务器",
+        label: s.name,
+        hint: `${s.server_kind} · ${s.upstream_url}`,
+        keywords: `server ${s.server_kind} ${s.route_host || ""}`,
+        icon: PlayCircle,
+        run: () => {
+          setCmdOpen(false);
+          navigate(`media/servers/${s.id}`);
+        },
+      });
+    }
+    for (const a of quickAccounts.data || []) {
+      const drv = driverOf(a);
+      out.push({
+        id: `account-${a.id}`,
+        group: "网盘账号",
+        label: a.name,
+        hint: `${drv.name} · ${a.status}`,
+        keywords: `storage account ${drv.id} ${drv.name}`,
+        icon: Cloud,
+        run: () => {
+          setCmdOpen(false);
+          navigate(`storage/sources/${a.id}`);
+        },
+      });
+    }
+    return out;
+  }, [quickAccounts.data, quickServers.data, quickTasks.data]);
+
+  const [downloadAccount, openDownload] = useState<string | null>(null);
+  const downloadReceipt = useRef<((receipt: import("./lib/console").DownloadReceipt) => boolean) | null>(null);
+  const context = useMemo(
+    () => ({
+      call,
+      session,
+      updateSession,
+      openDownload,
+      downloadReceipt,
+      signal: controller.signal,
+      seconds,
+      idlePaused,
+      overview: query.data,
+      refresh: query.reload,
+    }),
+    [call, session, updateSession, controller, seconds, idlePaused, query.data, query.reload],
+  );
+
+  const downloadBlocked = query.data?.recovery?.held;
+  const addDownload = () => {
+    const account = destination?.id === "storage/downloads"
+      ? route.query.get("account_id") || resolved.itemId : "";
+    openDownload(account || "");
+    setDrawer(false);
+  };
+
+  const refreshStatus = idlePaused ? (query.seconds ? "仅更新进度" : "空闲暂停")
+    : poll === null ? `自动 ${seconds}s` : seconds > 0 ? `${seconds}s` : "已暂停";
+  return (
+    <ConsoleContext.Provider value={context}>
+      <ConfirmDialog />
+      <CommandPalette
+        call={call}
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        onTheme={setTheme}
+        extra={extraCommands}
+      />
+
+      <div className="min-h-screen md:grid md:grid-cols-[224px_minmax(0,1fr)]">
+        {drawer && (
+          <button
+            aria-label="收起导航遮罩"
+            className="fixed inset-x-0 top-14 bottom-0 z-20 bg-black/40 backdrop-blur-[2px] md:hidden"
+            onClick={() => setDrawer(false)}
+          />
+        )}
+
+        {/* Sidebar */}
+        <aside
+          id="console-navigation"
+          className={
+            "fixed top-14 bottom-0 left-0 z-30 w-[min(280px,calc(100%-48px))] flex-col overflow-y-auto border-r border-line bg-sidebar p-3 shadow-float md:sticky md:top-0 md:bottom-auto md:z-auto md:h-screen md:w-auto md:px-3 md:py-4 md:shadow-none " +
+            (drawer ? "flex" : "hidden md:flex")
+          }
+        >
+          <div className="mb-6 flex items-center justify-between px-2">
+            <a
+              href="#/overview"
+              className="flex items-center gap-2.5 text-xl font-semibold tracking-[-0.03em] text-ink hover:no-underline"
+            >
+              <VaneMark />
+              <span>Vane</span>
+            </a>
+            <Button variant="ghost" size="icon" className="md:hidden" aria-label="关闭导航" onClick={() => setDrawer(false)}><X size={18} /></Button>
+            <span className="hidden md:inline font-mono text-[10px] text-muted">
+              {query.data?.health.version || ""}
+            </span>
+          </div>
+
+          <nav aria-label="主导航" className="flex-1 space-y-5">
+            {navGroups.map((group) => (
+              <div key={group.group}>
+                <div className="mb-1.5 px-2.5 text-[11px] font-medium text-muted">
+                  {group.group}
+                </div>
+                <div className="space-y-0.5">
+                  {group.items.map(({ id, label, icon: Icon }) => {
+                    const badge = indicator(id);
+                    const active = destination?.id === id;
+                    return (
+                      <button
+                        type="button"
+                        key={id}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => {
+                          navigate(id);
+                          setDrawer(false);
+                        }}
+                        className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                          active
+                            ? "bg-accent-soft font-semibold text-accent"
+                            : "text-secondary hover:bg-subtle hover:text-ink"
+                        }`}
+                      >
+                        <Icon
+                          size={16}
+                          className={active ? "text-accent" : "text-muted"}
+                        />
+                        <span className="truncate">{label}</span>
+                        {badge && (
+                          <span
+                            className="ml-auto"
+                            title={badge.label}
+                            aria-label={badge.label}
+                          >
+                            <Badge tone={badge.tone}>{badge.value}</Badge>
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </nav>
+
+          {/* Sidebar Footer */}
+          <div className="mt-4 space-y-2.5 border-t border-line pt-3">
+            <div
+              role="group"
+              aria-label="外观切换"
+              className="grid grid-cols-3 gap-0.5 rounded-lg border border-line bg-surface p-0.5"
+            >
+              {(
+                [
+                  ["light", "浅色", Sun],
+                  ["dark", "深色", Moon],
+                  ["system", "系统", Monitor],
+                ] as const
+              ).map(([value, label, Icon]) => (
+                <button
+                  key={value}
+                  type="button"
+                  title={label}
+                  aria-label={`外观：${label}`}
+                  aria-pressed={theme === value}
+                  onClick={() => setTheme(value)}
+                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors ${
+                    theme === value
+                      ? "bg-subtle text-ink"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  <Icon size={12} />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span
+                className="truncate text-[11px] text-muted"
+                title={`会话最晚到期 ${date(session.expires_at)}`}
+              >
+                会话至{" "}
+                {new Date(session.expires_at).toLocaleTimeString("zh-CN", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                })}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                loading={loggingOut}
+                onClick={async () => {
+                  if (logoutPending.current) return;
+                  logoutPending.current = true;
+                  try {
+                    if (!(await confirmDiscard())) return;
+                    setLoggingOut(true);
+                    await logout();
+                  } catch (error) {
+                    toast(
+                      "退出未完成，当前会话仍保留，请重试：" + formatError(error),
+                      true,
+                    );
+                  } finally {
+                    logoutPending.current = false;
+                    setLoggingOut(false);
+                  }
+                }}
+              >
+                <LogOut size={13} />
+                退出
+              </Button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Content */}
+        <div className="flex min-w-0 flex-col">
+          <header className="sticky top-0 z-20 flex h-14 items-center gap-2 border-b border-line bg-surface/80 px-3 backdrop-blur-xl md:h-16 md:px-6 lg:px-8">
+            <h1 className="min-w-0 flex-1 truncate text-xl font-semibold tracking-tight text-ink md:text-[22px]">
+              {resolved.nav === "storage" && resolved.sub === "files" ? (
+                <><a className="text-accent" href="#/storage/sources">网盘</a> / 文件管理</>
+              ) : destination?.label}
+            </h1>
+            <div className="flex shrink-0 items-center gap-1 md:gap-2">
+              <button type="button" aria-label="快捷命令" onClick={() => setCmdOpen(true)}
+                className="inline-flex min-h-10 min-w-10 cursor-pointer items-center justify-center gap-2 rounded-[10px] text-muted hover:bg-subtle md:min-h-9 md:border md:border-line md:bg-surface md:px-3 md:text-sm">
+                <Search size={16} />
+                <span className="hidden lg:inline">搜索影片或功能</span>
+                <kbd className="hidden text-xs md:inline">{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd>
+              </button>
+              <span className="hidden md:flex"><Button disabled={downloadBlocked}
+                title={downloadBlocked ? "维护或恢复保护中，暂不可添加下载" : undefined} onClick={addDownload}>
+                <Plus size={16} />添加下载
+              </Button></span>
+              <DropdownMenu label={`自动刷新设置，${refreshStatus}`}
+                trigger={<span className="inline-flex items-center gap-1" title={query.at ? `上次更新 ${date(query.at)}` : undefined}>
+                  <span className={`size-2 rounded-full ${query.error ? "bg-warn" : seconds > 0 ? "bg-good" : "bg-muted"}`} />
+                  <span className="sr-only">{refreshStatus}</span>
+                </span>}
+                items={pollSteps.map(value => ({
+                  label: (value === poll ? "✓ " : "") + (value === null ? "自动调整" : value ? `每 ${value} 秒` : "暂停自动刷新"),
+                  run: () => setPoll(value),
+                }))} />
+              <Button
+                variant="secondary"
+                size="icon"
+                aria-label="刷新数据"
+                onClick={() => dispatchEvent(new Event("vane:refresh"))}
+              >
+                <RefreshCw size={13} />
+              </Button>
+            </div>
+          </header>
+
+          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 pt-5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-20 md:px-6 lg:px-8 lg:pt-6">
+            {query.error && (
+              <p
+                className="mb-4 rounded-xl border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn wrap-anywhere"
+                role="alert"
+              >
+                {query.data ? "数据可能过期，保留上次快照" : "首页概况读取失败"} · {query.error}
+                <button className="ml-2 underline" disabled={query.loading} onClick={() => void query.reload()}>重新读取概况</button>
+              </p>
+            )}
+
+            <div
+              className="min-w-0"
+              key={
+                resolved.nav === "settings" || resolved.nav === "tasks"
+                  ? resolved.nav
+                  : `${resolved.nav}:${resolved.sub}:${resolved.itemId || ""}`
+              }
+            >
+              {destination?.id === "settings" ? (
+                <SettingsPage />
+              ) : destination?.id === "activity" ? (
+                <ActivityPage />
+              ) : resolved.nav === "tasks" ? (
+                <TasksPage />
+              ) : resolved.nav === "storage" ? (
+                <StoragePage />
+              ) : resolved.nav === "activity" ? (
+                <FilesPage key={route.key} />
+              ) : (
+                query.error && !query.data ? null : <OverviewPage />
+              )}
+            </div>
+          </main>
+          {!drawer && <nav aria-label="底部导航" className="fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
+            {([
+              ["overview", "首页", LayoutDashboard],
+              ["storage/sources", "网盘", FolderOpen],
+              ["add", "添加下载", Plus],
+              ["storage/downloads", "下载", DownloadCloud],
+              ["more", "更多", Ellipsis],
+            ] as const).map(([id, label, Icon]) => {
+              const active = id === destination?.id;
+              return <button key={id} type="button" aria-label={label}
+                aria-current={active ? "page" : undefined}
+                disabled={id === "add" && downloadBlocked}
+                aria-controls={id === "more" ? "console-navigation" : undefined}
+                onClick={() => id === "more" ? setDrawer(true) : id === "add" ? addDownload() : navigate(id)}
+                className={`flex h-16 min-w-0 flex-col items-center justify-center gap-1 text-xs font-medium disabled:opacity-50 ${active ? "text-accent" : "text-secondary"}`}>
+                {id === "add" ? <span className="rounded-full bg-primary-bg p-2.5 text-primary-fg"><Icon size={22}/></span>
+                  : <><Icon size={20}/>{label}</>}
+              </button>;
+            })}
+          </nav>}
+        </div>
+      </div>
+      <DownloadDialog requested={downloadAccount} onClose={() => openDownload(null)} />
+    </ConsoleContext.Provider>
+  );
+}

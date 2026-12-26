@@ -46,7 +46,7 @@ export function CommandPalette({
   const ref = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState<string>();
 
   const [matches, setMatches] = useState<{term: string; page?: ManagedFilePage}>();
   const term = open ? query.trim() : "";
@@ -75,18 +75,18 @@ export function CommandPalette({
       { id: "nav-tasks", group: "页面导航", label: "同步目录", hint: "入库、事件与 MediaInfo 预热", keywords: "媒体库 同步任务 tasks sync prewarm strm", icon: FolderSync, run: go("tasks") },
       { id: "nav-tasks-new", group: "快捷操作", label: "新建同步目录", hint: "选择网盘目录和本地输出位置", keywords: "new task create", icon: FolderSync, run: go("tasks/new") },
       { id: "nav-accounts", group: "页面导航", label: "网盘账号", hint: "添加账号、更新授权与调整限流", keywords: "storage accounts 115 driver 存储源", icon: Cloud, run: go("storage/sources") },
-      { id: "nav-files", group: "页面导航", label: "网盘", hint: "选择文件和文件夹应用整理策略", keywords: "网盘 文件 归档 files", icon: FolderSync, run: go("storage/files") },
+      { id: "nav-files", group: "页面导航", label: "网盘文件管理", hint: "选择文件和文件夹应用整理策略", keywords: "网盘 文件 归档 files", icon: FolderSync, run: go("storage/files") },
       { id: "nav-organizer", group: "页面导航", label: "整理", hint: "试跑规则、预演归档、设置 AI 命名", keywords: "整理 归档 规则 AI 命名 organizer", icon: FolderSync, run: go("storage/organizer") },
       { id: "nav-downloads", group: "快捷操作", label: "云下载", hint: "提交下载链接，查看下载进度", keywords: "storage downloads offline magnet 115", icon: DownloadCloud, run: go("storage/downloads") },
       { id: "nav-drivers", group: "快捷操作", label: "配置存储驱动（115 App ID）", hint: "管理驱动级全局凭据与能力", keywords: "storage drivers 115 app id", icon: HardDrive, run: go("storage/drivers") },
       { id: "nav-media", group: "页面导航", label: "媒体服务器", hint: "Emby / Jellyfin 连接与路由", keywords: "servers media emby jellyfin playback 302", icon: PlayCircle, run: go("media") },
       { id: "nav-playback-diag", group: "快捷操作", label: "播放诊断", hint: "播放监控、链路自检、播放规则", keywords: "playback failure diag", icon: PlayCircle, run: go("media/diagnostics") },
-      { id: "nav-managed", group: "页面导航", label: "媒体文件", hint: "查询与修复托管文件", keywords: "托管文件 STRM media files", icon: HardDrive, run: go("activity/files") },
       { id: "nav-activity", group: "页面导航", label: "活动记录", hint: "运行记录、播放诊断、删除审批、日志", keywords: "activity runs files approvals logs", icon: Activity, run: go("activity") },
       { id: "nav-approvals", group: "快捷操作", label: "处理删除审批", hint: "审核待删托管文件", keywords: "approvals delete", icon: ShieldCheck, run: go("activity/approvals") },
       { id: "nav-logs", group: "快捷操作", label: "实时服务与播放日志", hint: "搜索 302 与系统日志", keywords: "logs", icon: ScrollText, run: go("activity/logs") },
       { id: "nav-settings", group: "页面导航", label: "设置", hint: "NAS 地址、安全与密码、通知告警、内部取源", keywords: "settings system operations webhook", icon: Settings, run: go("settings") },
-      { id: "nav-security", group: "快捷操作", label: "安全与密码 / API 密钥", hint: "修改管理密码或管理分域 API 密钥", keywords: "security password api key token 密码 密钥 安全", icon: ShieldCheck, run: go("settings/security") },
+      { id: "nav-security", group: "快捷操作", label: "安全与密码", hint: "修改管理密码", keywords: "security password 密码 安全", icon: ShieldCheck, run: go("settings/security") },
+      { id: "nav-integration", group: "页面导航", label: "API 与集成", hint: "管理分域 API 密钥和 Webhook", keywords: "api key token 密钥 推送", icon: ShieldCheck, run: go("settings/webhook") },
       { id: "nav-diag", group: "快捷操作", label: "运行部署自检", hint: "检查写入、同步目录映射与 302 播放", keywords: "diagnostics check", icon: Stethoscope, run: go("settings/diagnostics") },
       ...extra,
       { id: "theme-light", group: "外观", label: "切换到浅色外观", keywords: "theme light", icon: Sun, run: () => { onTheme("light"); onClose(); } },
@@ -126,7 +126,7 @@ export function CommandPalette({
     if (open) {
       setQuery("");
       setMatches(undefined);
-      setActive(0);
+      setActive(undefined);
       if (!dialog.open) dialog.showModal();
       setTimeout(() => inputRef.current?.focus(), 0);
     } else if (dialog.open) {
@@ -135,7 +135,7 @@ export function CommandPalette({
   }, [open]);
 
   const listId = useId();
-  const bounded = items.length ? Math.min(active, items.length - 1) : 0;
+  const bounded = Math.max(0, items.findIndex(item => item.id === active));
   const selectedId = items.length ? listId + "-" + bounded : undefined;
   useEffect(() => {
     if (open && selectedId) document.getElementById(selectedId)?.scrollIntoView({ block: "nearest" });
@@ -170,16 +170,16 @@ export function CommandPalette({
           onChange={(e) => {
             setMatches(undefined);
             setQuery(e.target.value);
-            setActive(0);
+            setActive(undefined);
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
-              setActive((i) => (items.length ? (i + 1) % items.length : 0));
+              if (items.length) setActive(items[(bounded + 1) % items.length].id);
             } else if (e.key === "ArrowUp") {
               e.preventDefault();
-              setActive((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
+              if (items.length) setActive(items[(bounded + items.length - 1) % items.length].id);
             } else if (e.key === "Enter" && items[bounded]) {
               e.preventDefault();
               items[bounded].run();
@@ -215,7 +215,7 @@ export function CommandPalette({
                   tabIndex={-1}
                   id={listId + "-" + idx}
                   aria-selected={selected}
-                  onMouseMove={() => setActive(idx)}
+                  onMouseMove={() => setActive(item.id)}
                   onClick={item.run}
                   className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors ${
                     selected ? "bg-accent-soft text-ink" : "text-secondary hover:bg-subtle/60"

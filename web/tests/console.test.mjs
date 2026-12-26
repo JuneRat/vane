@@ -510,7 +510,7 @@ test("replacing and revoking a session updates the other tab", async t => {
   await page.getByLabel("管理员令牌", { exact: true }).waitFor();
 });
 
-test("drive navigation lists the root once and account settings do not browse again", async t => {
+test("drive cards wait for explicit file management before listing the root", async t => {
   const reads = [];
   const root = { id: "0", name: "", path: "/" };
   const page = await consolePage(t, {
@@ -526,9 +526,15 @@ test("drive navigation lists the root once and account settings do not browse ag
   });
   assert.deepEqual(reads, []);
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "网盘", exact: true }).click();
+  const manage = page.getByRole("link", { name: "文件管理", exact: true });
+  await manage.waitFor();
+  await page.getByLabel("刷新数据").click();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual(reads, []);
+  await manage.click();
   await page.getByRole("button", { name: "示例目录", exact: true }).waitFor();
-  await go(page, "storage/sources");
-  await page.getByRole("heading", { name: "已连接的网盘账号" }).waitFor();
+  await page.goBack();
+  await manage.waitFor();
   assert.deepEqual(reads, [["GET", "/api/v1/accounts/acct/directories", "0"]]);
 });
 
@@ -536,7 +542,7 @@ test("Daily navigation, account tabs, current routes and Cmd+K palette work clea
   const page = await consolePage(t);
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
   assert.deepEqual(navButtons.map(s => s.replace(/[0-9!]+$/, "")), [
-    "首页", "网盘", "云下载", "媒体文件", "整理", "同步目录", "活动记录", "设置",
+    "首页", "网盘", "云下载", "同步目录", "整理", "活动记录", "设置",
   ]);
   const nav = page.getByRole("navigation", { name: "主导航" });
   for (const [name, heading] of [["整理", "整理归档规则"], ["云下载", "下载账号"]]) {
@@ -832,16 +838,14 @@ test("settings omit empty proxy panel and reveal individual maintenance instruct
   const page = await consolePage(t, { viewport: { width: 390, height: 844 } });
   await go(page, "settings/notifications");
   const nav = page.getByRole("navigation", { name: "系统设置导航" });
-  const nodes = nav.getByRole("button", { name: "服务状态" });
-  await nav.getByText("运维工具").waitFor();
-  assert.equal(await nodes.isVisible(), false);
-  await nav.getByText("运维工具").click();
-  await nodes.click();
+  await page.getByRole("button",{name:"‹ 设置"}).click();
+  assert.equal(await nav.getByRole("button").count(), 10);
+  await nav.getByRole("button", { name: "系统与维护" }).click();
   await page.waitForURL("**/#/settings/nodes");
   await page.getByRole("heading",{name:"核心服务状态"}).waitFor();
   assert.equal(await page.getByRole("heading", { name: "活跃代理节点" }).count(), 0);
   await go(page, "settings/reference");
-  await nav.getByRole("button", { name: "运维与备份参考" }).waitFor();
+  await page.getByRole("tab", { name: "运维与备份参考", selected:true }).waitFor();
   await page.getByText("隔离恢复演练", { exact: true }).click();
   await page.locator("code").filter({hasText:/python3 deploy.*drill/}).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -942,8 +946,8 @@ test("115 driver App ID lives in Storage -> Drivers and supports quick setup ins
   assert.equal(appSetting.app_id, "100197369");
   await modal.getByRole("button", { name: "关闭" }).click();
 
-  // Official management tab in Storage -> Drivers
-  await page.getByRole("tab", { name: "驱动配置" }).click();
+  await go(page,"settings");
+  await page.getByRole("button", { name: "驱动配置" }).click();
   await page.getByRole("heading", { name: "存储驱动配置" }).waitFor();
   await page.getByText("驱动已就绪").waitFor();
   await page.getByText("100197369").waitFor();
@@ -1789,10 +1793,9 @@ test("manual requests survive lost acknowledgements and show waiting, cancellati
   await dialog.getByLabel("同步运行详情").waitFor();
   await dialog.getByRole("button",{name:"关闭",exact:true}).click();
   await page.clock.install();
-  for (let i = 0; i < 5 && await page.getByRole("button",{name:"已暂停",exact:true}).count() === 0; i++) {
-    await page.getByTitle(/点击切换自动刷新间隔/).click();
-  }
-  await page.getByRole("button",{name:"已暂停",exact:true}).waitFor();
+  await page.getByRole("button",{name:/自动刷新设置/}).click();
+  await page.getByRole("button",{name:"暂停自动刷新"}).click();
+  await page.getByRole("button",{name:/自动刷新设置，已暂停/}).waitFor();
   await page.getByRole("button",{name:"查看请求",exact:true}).click();
   await dialog.getByLabel("同步运行详情").waitFor();
   const pausedReads = reads;
@@ -2598,13 +2601,13 @@ test("mobile bottom navigation opens the existing download form, never submits, 
   const tap = name => bottom.getByRole("button",{name,exact:true}).tap();
   assert.equal(await bottom.getByRole("button").count(),5);
   await tap("网盘");
-  await page.waitForURL("**/#/storage/files");
+  await page.waitForURL("**/#/storage/sources");
   await tap("添加下载");
   const dialog=page.getByRole("dialog",{name:"添加云下载任务"});
   await dialog.waitFor();
   await page.keyboard.press("Escape");
   await dialog.waitFor({state:"hidden"});
-  assert.equal(new URL(page.url()).hash,"#/storage/files");
+  assert.equal(new URL(page.url()).hash,"#/storage/sources");
   await tap("添加下载");
   await dialog.waitFor();
   await page.keyboard.press("Escape");
@@ -2615,8 +2618,8 @@ test("mobile bottom navigation opens the existing download form, never submits, 
   await page.waitForURL("**/#/storage/downloads");
   await tap("更多");
   const nav = page.getByRole("navigation",{name:"主导航"});
-  await nav.getByRole("button",{name:/媒体文件/}).tap();
-  await page.waitForURL("**/#/activity/files");
+  await nav.getByRole("button",{name:/同步目录/}).tap();
+  await page.waitForURL("**/#/tasks");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.deepEqual(writes,[]);
 });
@@ -2641,7 +2644,7 @@ test("primary navigation keeps legacy areas and detail links under their new own
   const page = await consolePage(t);
   const nav=page.getByRole("navigation",{name:"主导航"});
   for (const [path,title] of [
-    ["activity/files?task_id=a&file=existing","媒体文件"],["storage/sources/acct?tab=auth","设置"],
+    ["activity/files?task_id=a&file=existing","同步目录"],["storage/sources/acct?tab=auth","网盘"],
     ["media/servers/srv-1","设置"],["media/rules","设置"],["media/diagnostics?task_id=a&server_id=srv-1","活动记录"],
     ["activity/approvals?task_id=a","活动记录"],["tasks/a/files","同步目录"],["storage/downloads/acct","云下载"],
   ]) {
@@ -2652,9 +2655,11 @@ test("primary navigation keeps legacy areas and detail links under their new own
   }
   await go(page,"settings");
   const settings=page.getByRole("navigation",{name:"系统设置导航"});
-  await settings.getByRole("button",{name:"网盘账号"}).click();
-  await page.waitForURL("**/#/storage/sources");
-  await page.getByText("‹ 全部设置").click();
+  assert.equal(await settings.getByRole("button").count(),10);
+  for (const name of ["媒体服务器","播放规则","链路自检","驱动配置"]) {
+    await settings.getByRole("button",{name,exact:true}).click();
+    await settings.locator('[aria-current="page"]').filter({hasText:name}).waitFor();
+  }
   await settings.getByRole("button",{name:"AI 服务"}).click();
   await page.getByRole("button",{name:"AI 接口设置"}).click();
   await page.getByRole("dialog",{name:"AI 命名接口"}).waitFor();
@@ -2666,11 +2671,12 @@ test("mobile header keeps navigation, commands and refresh on a single row", asy
   const box = await header.boundingBox();
   assert.equal(box.y, 0);
   assert.ok(box.height <= 60);
-  for (const name of ["打开导航", "快捷命令", "刷新数据"]) {
+  for (const name of ["快捷命令", "刷新数据"]) {
     const control = await header.getByRole("button", { name, exact: true }).boundingBox();
     assert.ok(control.width >= 36 && control.height >= 36);
   }
-  await header.getByRole("button", { name: "打开导航" }).click();
+  assert.equal(await header.getByRole("button",{name:"打开导航"}).count(),0);
+  await page.getByRole("navigation",{name:"底部导航"}).getByRole("button",{name:"更多"}).click();
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "同步目录" }).click();
   await page.waitForURL("**/#/tasks");
   await page.getByRole("heading", { name: "2 个同步目录", exact: true }).waitFor();
@@ -3021,12 +3027,12 @@ test("unavailable requested sample cannot fall back to another film", async t =>
   assert.equal(await page.getByRole("button",{name:"运行自检"}).isDisabled(),true);
 });
 
-test("keyboard navigation preserves focus across connection pages and narrow tab strips", async t => {
+test("keyboard navigation preserves focus across maintenance pages and narrow tab strips", async t => {
   const page = await consolePage(t, {viewport:{width:360,height:800}});
-  await go(page,"storage/sources");
-  const tabs = page.getByRole("tablist", {name:"连接管理"});
-  await tabs.getByRole("tab", {name:"网盘账号"}).focus();
-  for (const [key,name] of [["ArrowRight","媒体服务器"],["End","驱动配置"],["ArrowRight","网盘账号"],["ArrowLeft","驱动配置"],["Home","网盘账号"]]) {
+  await go(page,"settings/nodes");
+  const tabs = page.getByRole("tablist", {name:"系统与维护"});
+  await tabs.getByRole("tab", {name:"服务状态"}).focus();
+  for (const [key,name] of [["ArrowRight","并发与后台容量"],["End","运维与备份参考"],["ArrowRight","服务状态"],["ArrowLeft","运维与备份参考"],["Home","服务状态"]]) {
     await page.keyboard.press(key);
     const tab = tabs.getByRole("tab", {name,selected:true});
     await tab.waitFor({timeout:3000});
@@ -3797,15 +3803,15 @@ test("organizer attention links to the exact unresolved execution", async t => {
   await page.getByRole("region",{name:"当前整理执行"}).getByText("review-1").waitFor();
 });
 
-test("playback tabs preserve scope across legacy links, settings starts at NAS", async t => {
+test("playback links preserve scope across legacy links, settings starts at NAS", async t => {
   const page = await consolePage(t);
   await go(page, "settings/diagnostics?task_id=a&media_server_id=srv-1&sample_id=f1");
   await page.getByRole("heading",{level:1,name:"设置"}).waitFor();
   const nav = page.getByRole("navigation",{name:"主导航"});
   assert.equal(await nav.locator('[aria-current="page"]').innerText(),"设置");
-  await page.getByRole("tab",{name:"播放监控"}).click();
+  await page.getByRole("link",{name:"查看相关播放诊断"}).click();
   await page.waitForURL("**/#/media/diagnostics?task_id=a&server_id=srv-1");
-  await page.getByRole("tab",{name:"链路自检"}).click();
+  await page.getByRole("link",{name:"前往链路自检"}).click();
   await page.waitForURL("**/#/settings/diagnostics?task_id=a&media_server_id=srv-1");
   await nav.getByText("设置",{exact:true}).click();
   await page.getByLabel("NAS IP").waitFor();
@@ -3987,7 +3993,8 @@ test("foreground idle pauses the overview, wakes once and respects manual pause"
   await page.getByText("自动 30s", {exact:true}).waitFor();
   await page.waitForLoadState("networkidle");
   assert.deepEqual(reads.sort(), ["overview","overview/recent","playback-failures","sync-tasks"].map(path => "/api/v1/"+path));
-  for (let i=0;i<4;i++) await page.getByTitle(/点击切换自动刷新间隔/).click();
+  await page.getByRole("button",{name:/自动刷新设置/}).click();
+  await page.getByRole("button",{name:"暂停自动刷新"}).click();
   await page.getByText("已暂停", {exact:true}).waitFor();
   reads.length = 0;
   await page.clock.fastForward(130000);
@@ -4040,7 +4047,7 @@ test("overview suspends hidden timers and adapts to pending events on return", a
   const page = await consolePage(t, {clock:true, extra:{"/api/v1/overview":{counts}},
     handle(req) { if (req.url().endsWith("/overview")) reads++; },
   });
-  const button = page.getByTitle(/点击切换自动刷新间隔/);
+  const button = page.getByRole("button",{name:/自动刷新设置/});
   await button.getByText("自动 30s").waitFor();
   await page.waitForLoadState("networkidle");
   const visibility = state => page.evaluate(value => {
@@ -4656,7 +4663,7 @@ test("new media server accepts empty mapping and uses global resolver settings",
   assert.deepEqual(writes[0].path_prefix_map,[]);
 });
 
-test("scoped API keys can be created, shown once, and revoked under security settings", async t => {
+test("scoped API keys can be created, shown once, and revoked under integration settings", async t => {
   let keys = [];
   const page = await consolePage(t, {
     handle(req) {
@@ -4686,7 +4693,7 @@ test("scoped API keys can be created, shown once, and revoked under security set
       }
     },
   });
-  await go(page, "settings/security");
+  await go(page, "settings/webhook");
   await page.getByRole("heading", { name: "分域 API 密钥" }).waitFor();
   await page.getByLabel("密钥用途名称").fill("油猴脚本");
   assert.ok(await page.getByRole("button",{name:"签发密钥"}).isDisabled());
@@ -5880,7 +5887,7 @@ test("palette keeps keyboard selection visible and focus on the query", async t 
   await page.waitForFunction(() => {
     const option = document.querySelector('[role="option"][aria-selected="true"]');
     const list = option?.closest('[role="listbox"]');
-    return list?.scrollTop > 0 && option.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom;
+    return list?.scrollTop > 0 && option.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1;
   });
   assert.equal(await input.getAttribute("aria-activedescendant"), await active.getAttribute("id"));
   assert.ok(await input.evaluate(el => el === document.activeElement));

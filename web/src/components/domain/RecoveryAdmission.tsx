@@ -20,7 +20,7 @@ export function RecoveryAdmission({ mode }: { mode?: RecoveryHoldMode }) {
           <p>
             如维护期间更换过硬盘或挂载目录，请前往{" "}
             <a className="text-brand underline" href="#/settings/reference">
-              设置 → 运维工具 → 运维与备份参考
+              设置 → 系统与维护 → 运维与备份参考
             </a>{" "}
             执行备份恢复确认。
           </p>

@@ -3,13 +3,11 @@ import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useConsole } from "../../lib/console";
 import { Diagnostics } from "../Diagnostics";
 import { Button } from "../../components/ui/Button";
-import { Connections } from "../Connections";
-import { Tabs } from "../../components/ui/Tabs";
-import { navigate, useRoute } from "../../lib/router";
+import { href, useRoute } from "../../lib/router";
 import { resolveRoute } from "../../lib/navigation";
 import { ServersPage } from "../servers/ServersPage";
 import { PlaybackFailuresPage } from "../PlaybackFailuresPage";
-import { PlaybackPoliciesSection } from "../settings/PolicySettings";
+import { PlaybackPoliciesSection } from "../settings/PlaybackSettings";
 
 export function MediaPage() {
   const route = useRoute();
@@ -17,31 +15,19 @@ export function MediaPage() {
   const sub = resolved.sub;
   const serverId = resolved.itemId;
 
-  if (sub === "servers") return (
-    <div className="space-y-5">
-      {!serverId && <Connections section="media/servers" />}
-      <ServersPage serverId={serverId} />
-    </div>
-  );
-
+  if (sub === "servers") return <ServersPage serverId={serverId} />;
+  if (sub === "rules") return <PlaybackPoliciesSection />;
+  const checking = sub === "check";
+  const related = href(checking ? "media/diagnostics" : "settings/diagnostics", {
+    task_id: route.query.get("task_id") || "",
+    [checking ? "server_id" : "media_server_id"]: route.query.get(checking ? "media_server_id" : "server_id") || "",
+  });
   return (
-    <div className="space-y-5">
-      <Tabs label="播放与诊断" value={sub}
-        items={[["diagnostics", "播放监控"], ["check", "链路自检"], ["rules", "播放规则"]]}
-        onChange={next => {
-          if (next === sub) return;
-          if (next === "rules") return navigate("media/rules");
-          const checking = next === "check";
-          navigate(checking ? "settings/diagnostics" : "media/diagnostics", {
-            task_id: route.query.get("task_id") || "",
-            [checking ? "media_server_id" : "server_id"]:
-              route.query.get(checking ? "server_id" : "media_server_id") || "",
-          });
-        }}
-      />
-      {sub === "diagnostics" ? <PlaybackFailuresPage key={route.key} />
-        : sub === "check" ? <PlaybackCheck key={route.key} />
-        : <PlaybackPoliciesSection />}
+    <div className="space-y-4">
+      <a className="text-sm text-accent underline" href={related}>
+        {checking ? "查看相关播放诊断" : "前往链路自检"}
+      </a>
+      {checking ? <PlaybackCheck key={route.key} /> : <PlaybackFailuresPage key={route.key} />}
     </div>
   );
 }
