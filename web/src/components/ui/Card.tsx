@@ -23,7 +23,7 @@ export function Card({
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5 md:flex-nowrap md:items-center md:px-5">
           <div className="min-w-0">
             {title && (
-              <h2 className="text-lg leading-snug font-semibold tracking-[-0.01em] text-ink">
+              <h2 className="text-[15px] md:text-lg leading-snug font-semibold tracking-[-0.01em] text-ink">
                 {title}
               </h2>
             )}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Cloud,
@@ -134,9 +134,14 @@ export function CommandPalette({
     }
   }, [open]);
 
-  if (!open) return null;
+  const listId = useId();
   const bounded = items.length ? Math.min(active, items.length - 1) : 0;
+  const selectedId = items.length ? listId + "-" + bounded : undefined;
+  useEffect(() => {
+    if (open && selectedId) document.getElementById(selectedId)?.scrollIntoView({ block: "nearest" });
+  }, [open, selectedId]);
 
+  if (!open) return null;
   return (
     <dialog
       ref={ref}
@@ -155,6 +160,12 @@ export function CommandPalette({
         <input
           ref={inputRef}
           type="search"
+          role="combobox"
+          aria-label="搜索影片、同步目录、账号或功能"
+          aria-controls={listId}
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-activedescendant={selectedId}
           value={query}
           onChange={(e) => {
             setMatches(undefined);
@@ -181,7 +192,7 @@ export function CommandPalette({
           ESC
         </kbd>
       </div>
-      <div className="max-h-[55vh] overflow-y-auto p-2">
+      <div id={listId} role="listbox" aria-label="搜索结果" className="max-h-[55vh] overflow-y-auto p-2">
         {items.length === 0 ? (
           <p className="px-3 py-8 text-center text-xs text-muted">
             {term && matches?.term !== term ? "正在查找已入库影片…" : term && !matches?.page ? "本地影片查询失败，请重试" : "没有匹配的影片、账号、目录或操作"}
@@ -200,10 +211,14 @@ export function CommandPalette({
                 )}
                 <button
                   type="button"
-                  onMouseEnter={() => setActive(idx)}
+                  role="option"
+                  tabIndex={-1}
+                  id={listId + "-" + idx}
+                  aria-selected={selected}
+                  onMouseMove={() => setActive(idx)}
                   onClick={item.run}
                   className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors ${
-                    selected ? "bg-subtle text-ink" : "text-secondary hover:bg-subtle/60"
+                    selected ? "bg-accent-soft text-ink" : "text-secondary hover:bg-subtle/60"
                   }`}
                 >
                   <Icon size={15} className={selected ? "text-accent" : "text-muted"} />

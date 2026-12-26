@@ -11,14 +11,14 @@ const variants = {
   ghost:
     "border-transparent bg-transparent text-muted hover:bg-subtle hover:text-ink",
   danger:
-    "border-danger-line bg-danger-soft text-danger hover:border-danger hover:bg-danger hover:text-white",
+    "border-danger-line bg-danger-soft text-danger hover:border-danger hover:bg-danger-solid hover:text-white",
 } as const;
 
 const sizes = {
-  sm: "min-h-10 md:min-h-8 px-2.5 py-1 text-xs gap-1.5 rounded-lg",
-  md: "min-h-11 md:min-h-9 px-3 py-1.5 text-[13px] gap-1.5 rounded-lg",
-  lg: "min-h-10 px-4 py-1.5 text-sm gap-2 rounded-lg",
-  icon: "size-11 md:size-9 p-0 rounded-lg",
+  sm: "min-h-10 md:min-h-8 px-2.5 py-1 text-xs gap-1.5 rounded-[10px]",
+  md: "min-h-11 md:min-h-9 px-3 py-1.5 text-[13px] gap-1.5 rounded-[10px]",
+  lg: "min-h-12 md:min-h-10 px-4 py-1.5 text-sm gap-2 rounded-[10px]",
+  icon: "size-11 md:size-9 p-0 rounded-[10px]",
 } as const;
 
 export type Variant = keyof typeof variants;

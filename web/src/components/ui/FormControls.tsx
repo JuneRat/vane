@@ -1,4 +1,5 @@
-import { useId, useState } from "react";
+import { Popover } from "./Popover";
+import { useState } from "react";
 import type {
   ComponentPropsWithRef,
   LabelHTMLAttributes,
@@ -10,7 +11,7 @@ import type {
 import { CircleHelp, Eye, EyeOff } from "lucide-react";
 
 const control =
-  "w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-base md:text-[13px] text-ink placeholder:text-muted/85 outline-none transition-colors hover:border-muted focus:border-accent focus:ring-2 focus:ring-accent-soft disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-60";
+  "w-full min-w-0 rounded-[10px] border border-line-strong bg-surface px-3 py-1.5 text-base md:text-[13px] text-ink placeholder:text-muted outline-none transition-colors hover:border-muted focus:border-accent focus:ring-2 focus:ring-accent-soft disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-60";
 
 export function Input({
   className = "",
@@ -158,28 +159,5 @@ export function Switch({
 }
 
 export function HelpTip({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  return (
-    <span className="inline-flex items-center">
-      <button type="button" aria-label="说明" aria-expanded={open} aria-controls={id}
-        aria-describedby={open ? id : undefined}
-        className="inline-flex size-6 cursor-help items-center justify-center rounded-full text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
-        onClick={event => { event.preventDefault(); setOpen(!open); }}
-        onBlur={() => setOpen(false)}
-        onKeyDown={event => {
-          if (event.key === "Escape" && open) {
-            event.preventDefault();
-            event.stopPropagation();
-            setOpen(false);
-          }
-        }}>
-        <CircleHelp size={15} />
-      </button>
-      <span id={id} hidden={!open} role="tooltip"
-        className="fixed inset-x-4 bottom-5 z-50 mx-auto max-w-sm rounded-xl border border-line bg-surface p-4 text-sm leading-relaxed font-normal text-secondary shadow-float">
-        {text}
-      </span>
-    </span>
-  );
+  return <Popover label="说明" tooltip trigger={<CircleHelp size={15} />}>{text}</Popover>;
 }

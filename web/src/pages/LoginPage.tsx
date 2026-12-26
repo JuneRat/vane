@@ -1,3 +1,4 @@
+import { Alert } from "../components/ui/Feedback";
 import { formatError } from "../lib/format";
 import { VaneMark } from "../components/ui/VaneMark";
 import { PasswordInput, Field } from "../components/ui/FormControls";
@@ -20,11 +21,11 @@ export function LoginPage({
     [busy, setBusy] = useState(false);
   const pending = useRef(false);
   return (
-    <main className="relative grid min-h-screen place-items-center bg-canvas p-6">
-      <div className="w-full max-w-[400px]">
+    <main className="relative grid min-h-dvh place-items-center bg-canvas bg-[radial-gradient(ellipse_at_45%_25%,var(--accent-soft),transparent_65%)] p-5">
+      <div className="w-full max-w-[420px]">
         <div className="mb-6 flex items-center gap-2.5">
           <VaneMark />
-          <span className="text-base font-semibold tracking-[-0.02em] text-ink">
+          <span className="text-xl font-semibold tracking-[-0.02em] text-ink">
             Vane
           </span>
           <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-muted">
@@ -32,11 +33,11 @@ export function LoginPage({
           </span>
         </div>
 
-        <div className="rounded-2xl border border-line bg-surface p-6 shadow-panel md:p-7">
-          <h1 className="text-xl font-semibold tracking-[-0.02em] text-ink">
+        <div className="rounded-2xl border border-line bg-surface p-6 shadow-float md:p-8">
+          <h1 className="text-xl md:text-[22px] font-semibold tracking-[-0.02em] text-ink">
             {setup ? "首次登录并修改密码" : "登录控制台"}
           </h1>
-          <p className="mt-1 text-xs text-muted">
+          <p className="mt-2 text-sm text-secondary">
             {setup ? `输入容器首次启动时显示的临时密码，并设置至少 ${MIN_PASSWORD_CHARS} 个字符的新密码。` : legacy ? "输入管理员令牌以管理网盘、入库和播放。" : "使用管理密码登录 Vane。"}
           </p>
 
@@ -110,12 +111,7 @@ export function LoginPage({
               </Field>
             )}
             {error && (
-              <p
-                role="alert"
-                className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger wrap-anywhere"
-              >
-                {error}
-              </p>
+              <Alert>{error}</Alert>
             )}
 
             <Button className="w-full" size="lg" loading={busy}>
@@ -124,7 +120,7 @@ export function LoginPage({
             </Button>
           </form>
 
-          <div className="mt-5 space-y-2 border-t border-line pt-4 text-[11px] leading-relaxed text-muted">
+          <div className="mt-5 space-y-2 border-t border-line pt-4 text-xs leading-relaxed text-muted">
             <div className="flex items-start gap-2">
               <ShieldCheck size={14} className="mt-0.5 shrink-0 text-good" />
               <span>

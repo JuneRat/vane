@@ -5,15 +5,17 @@ React、TypeScript、Tailwind CSS v4 和 Vite，产物嵌入 `vane-server`。页
 ## 样式约定
 
 - 登录页和侧栏共用 `VaneMark`。手机顶栏保持单行，菜单、快捷命令与刷新按钮的点击区域至少为 36 × 36px。
-- 主按钮和选中开关配对使用主色背景与前景，键盘焦点保持可见。动效遵循系统的减少动态效果偏好。
+- 主按钮和选中开关配对使用主色背景与前景，危险按钮白字搭配独立的 `danger-solid`。浅深色常用文字与底色组合由离线测试校验 4.5:1 对比度。键盘焦点保持可见。动效遵循系统的减少动态效果偏好。
 
 - 统一在 JSX 中写 Tailwind 工具类。`src/style.css` 仅存放 Tailwind 入口、`@theme`、浅深色变量和页面基础设置。不增加 `.card`、`.fields` 等全局组件皮肤，也不通过 `@apply` 复刻旧样式表。扫描来源显式限定为 `src/` 和入口 HTML，避免测试、文档或本机构建目录影响产物。
 - 颜色用语义令牌：`bg-canvas`、`bg-surface`、`bg-subtle`、`text-ink`、`text-secondary`、`text-muted`、`border-line`、`bg-primary-bg`/`text-primary-fg`、`text-accent`，以及 `good/warn/danger/info` 状态色与低透明 tint 变量。主题切换通过变量完成，同一组件无需重复浅深色配色。
-- 重复控件优先使用 `components/ui` 的 `Button/ButtonLink`、`Input/Select/Textarea/Switch/HelpTip`、`Field/FieldGrid`、`Card`、`Badge`、`DataList`、`Progress`、`Tabs/SegmentedControl`、`Modal`、`Drawer`、`EmptyState`、`StickySaveBar` 和 `CommandPalette`。布局工具类写在拥有布局的组件内。
+- 重复控件优先使用 `components/ui` 的 `Alert/Skeleton`、`Popover/DropdownMenu`、`Button/ButtonLink`、`Input/Select/Textarea/Switch/HelpTip`、`Field/FieldGrid`、`Card`、`Badge`、`DataList`、`Progress`、`Tabs/SegmentedControl`、`Modal`、`Drawer`、`EmptyState`、`StickySaveBar` 和 `CommandPalette`。布局工具类写在拥有布局的组件内。
 - `md` 为 768px，`lg` 为 1120px。先写移动端布局，再扩展桌面列数。长路径用 `min-w-0` 与 `wrap-anywhere`。键值对使用 `DataList`，每对键值属于同一个网格单元。长路径详情选 `layout="wide"`。
 - 状态样式必须使用完整、静态可发现的类名映射。例如 `danger: "text-danger"`。禁止拼接 `"text-" + tone`，避免构建漏掉样式。颜色与状态映射保持单一事实源。
 - 共享控件的 `className` 用于补充布局。需要改变控件颜色或尺寸时添加明确的变体，避免传入冲突工具类并依赖字符串顺序覆盖。
 - 保持 CSP：禁止 React `style`、运行时 CSS-in-JS 或内联脚本。动态比例使用原生 `Progress`，不写内联宽度。二维码在本地画布绘制。
+
+- 帮助说明用原生 Popover 与局部 CSS 锚点定位，支持轻触、键盘和 Esc 关闭。不支持锚点定位时在视口内居中。快捷搜索使用组合框和列表框，方向键滚动选项时焦点保留在输入框。
 
 ## 状态与模块
 

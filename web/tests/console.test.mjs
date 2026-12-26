@@ -3768,6 +3768,10 @@ test("touch and keyboard reveal and dismiss log constraints", async t => {
   const tip = page.getByRole("tooltip").filter({ hasText: "本机最多保留 7 天" });
   await help.tap();
   await tip.waitFor();
+  const box = await tip.boundingBox();
+  const anchor = await help.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844);
+  assert.ok(Math.min(Math.abs(box.y - anchor.y - anchor.height), Math.abs(anchor.y - box.y - box.height)) <= 12);
   await help.tap();
   await tip.waitFor({ state: "hidden" });
   await help.press("Enter");
@@ -5817,10 +5821,10 @@ test("command palette debounces local film search and opens the selected output"
     }});
   await page.keyboard.press("Control+k");
   const palette=page.getByRole("dialog",{name:"快捷命令面板"});
-  const input=palette.getByRole("searchbox");
+  const input=palette.getByRole("combobox");
   await input.fill("测试");
   await input.fill("测试影片");
-  const hits = palette.getByRole("button",{name:/测试影片/});
+  const hits = palette.getByRole("option",{name:/测试影片/});
   await hits.nth(1).waitFor();
   assert.equal(await hits.count(), 2);
   await hits.filter({hasText:"f1.strm"}).click();
@@ -5865,4 +5869,48 @@ test("home distinguishes an incomplete initial scan from a successful root scan"
   await page.getByRole("link",{name:/failed.*扫描未完成/}).waitFor();
   await page.getByRole("link",{name:/cancelled.*扫描已取消/}).waitFor();
   assert.equal(await page.getByRole("link",{name:/^complete/}).count(),0);
+});
+
+test("palette keeps keyboard selection visible and focus on the query", async t => {
+  const page = await consolePage(t, { viewport: { width: 390, height: 640 } });
+  await page.keyboard.press("Control+k");
+  const input = page.getByRole("combobox", { name: /搜索影片/ });
+  await input.press("ArrowUp");
+  const active = page.getByRole("option", { selected: true });
+  await page.waitForFunction(() => {
+    const option = document.querySelector('[role="option"][aria-selected="true"]');
+    const list = option?.closest('[role="listbox"]');
+    return list?.scrollTop > 0 && option.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom;
+  });
+  assert.equal(await input.getAttribute("aria-activedescendant"), await active.getAttribute("id"));
+  assert.ok(await input.evaluate(el => el === document.activeElement));
+  await input.press("ArrowDown");
+  assert.equal(await active.innerText().then(text => text.trim()), "首页");
+});
+
+test("both themes keep normal text legible on panels and solid buttons", async t => {
+  const page = await consolePage(t, { autoLogin: false });
+  for (const theme of ["light", "dark"]) {
+    const colors = await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme;
+      const css = getComputedStyle(document.documentElement);
+      return Object.fromEntries(Array.from(css).filter(k => k.startsWith("--")).map(k =>
+        [k.slice(2), css.getPropertyValue(k).trim()]));
+    }, theme);
+    const luminance = hex => (hex.length === 4 ? hex.slice(1).replace(/./g, "$&$&") : hex.slice(1)).match(/../g).reduce((sum, pair, i) => {
+      const channel = parseInt(pair, 16) / 255;
+      return sum + [0.2126, 0.7152, 0.0722][i] *
+        (channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4);
+    }, 0);
+    const check = (fg, bg) => {
+      const a = luminance(fg), b = luminance(bg);
+      assert.ok((Math.max(a,b) + .05) / (Math.min(a,b) + .05) >= 4.5, theme + " " + fg + " on " + bg);
+    };
+    for (const bg of ["bg", "surface", "surface-subtle", "sidebar"])
+      for (const fg of ["text", "text-secondary", "muted", "accent", "brand"]) check(colors[fg], colors[bg]);
+    check(colors["primary-fg"], colors["primary-bg"]);
+    check(colors["primary-fg"], colors["primary-hover"]);
+    check("#ffffff", colors["danger-solid"]);
+    check(colors.accent, colors["accent-soft"]);
+  }
 });

@@ -1,3 +1,4 @@
+import { Skeleton } from "../components/ui/Feedback";
 import { initialScanLabel } from "../lib/initialScan";
 import { useState } from "react";
 import { FileDrawer, type FileTarget } from "../components/domain/FileDrawer";
@@ -148,7 +149,7 @@ export function OverviewPage() {
   const recent = usePollingQuery<Recent>(call, showRecent ? "/api/v1/overview/recent" : null,
     data => seconds || (idlePaused && data?.organizing.some(organizingNow) ? 10 : 0));
   const { act } = usePageAction(tasks.reload);
-  if (!overview) return <p className="py-6 text-xs text-muted">正在加载首页…</p>;
+  if (!overview) return <Skeleton label="正在加载首页…" />;
   if (overview.recovery?.held) return <RecoveryAdmission mode={overview.recovery.mode} />;
   const first = list.filter(t => initialScanLabel(t) && t.enabled &&
     !overview.alerts.some(a => a.kind === "reauth_required" && a.entity_id === t.account_id));
