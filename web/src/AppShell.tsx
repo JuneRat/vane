@@ -2,6 +2,7 @@ import { formatError } from "./lib/format";
 import { VaneMark } from "./components/ui/VaneMark";
 import { Button } from "./components/ui/Button";
 import { Badge, type Tone } from "./components/ui/Badge";
+import { FileDrawer, type FileTarget } from "./components/domain/FileDrawer";
 import { CommandPalette, type CommandItem } from "./components/ui/CommandPalette";
 import { DownloadDialog } from "./pages/downloads/DownloadDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -129,6 +130,9 @@ export function AppShell({
   const [poll, setPoll] = useState<(typeof pollSteps)[number]>(null);
   const [theme, setTheme] = useState<Theme>(savedTheme);
   const [drawer, setDrawer] = useState(false);
+  const [searchFile, openSearchFile] = useState<FileTarget>();
+  const taskSource = useRef<import("./lib/console").TaskSource | null>(null);
+  const {spaces} = useMemo(() => ({session, spaces:new Map<string,import("./lib/console").SpaceSnapshot>()}), [session]);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const logoutPending = useRef(false);
@@ -292,6 +296,7 @@ export function AppShell({
       session,
       updateSession,
       openDownload,
+      spaces, taskSource,
       downloadReceipt,
       signal: controller.signal,
       seconds,
@@ -299,7 +304,7 @@ export function AppShell({
       overview: query.data,
       refresh: query.reload,
     }),
-    [call, session, updateSession, controller, seconds, idlePaused, query.data, query.reload],
+    [call, session, spaces, updateSession, controller, seconds, idlePaused, query.data, query.reload],
   );
 
   const downloadBlocked = query.data?.recovery?.held;
@@ -321,7 +326,9 @@ export function AppShell({
         onClose={() => setCmdOpen(false)}
         onTheme={setTheme}
         extra={extraCommands}
+        openFile={openSearchFile}
       />
+      {searchFile && <FileDrawer target={searchFile} onClose={()=>openSearchFile(undefined)} />}
 
       <div className="min-h-screen md:grid md:grid-cols-[224px_minmax(0,1fr)]">
         {drawer && (

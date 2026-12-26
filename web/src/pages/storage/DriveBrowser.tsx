@@ -1,6 +1,6 @@
 import { toast } from "../../components/ui/Toast";
 import { DropdownMenu } from "../../components/ui/Popover";
-import { supportsOfflineDownload } from "../../lib/drivers";
+import { supportsOfflineDownload, supportsOrganizer } from "../../lib/drivers";
 import { NewDriveFolder } from "../../components/domain/NewDriveFolder";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, File, Folder, RefreshCw } from "lucide-react";
@@ -12,7 +12,7 @@ import { Input, Select } from "../../components/ui/FormControls";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { useConsole } from "../../lib/console";
 import { bytes, formatError } from "../../lib/format";
-import { useRoute } from "../../lib/router";
+import { navigate, useRoute } from "../../lib/router";
 import { AddonOrder } from "./OrganizerAddons";
 import { archiveSummary, renameSummary, type OrganizerRule } from "./organizer";
 
@@ -22,7 +22,7 @@ type Props = {
   tasks?: Task[];
   rules: OrganizerRule[];
   busy: boolean;
-  create: (account: string) => void;
+  create: (account: string, inbox?:Directory) => void;
   preview: (rule: OrganizerRule, page: Listing, ids: string[], order?: string[], target?: Directory, review?: Review, renameOnly?: boolean) => void;
 };
 
@@ -31,24 +31,26 @@ export function DriveBrowser(props: Props) {
   const accounts = props.accounts.filter(a => a.status === "ACTIVE");
   const [choice, choose] = useState(route.query.get("account_id"));
   const account = choice ? accounts.find(a => a.id === choice) : accounts[0];
-  return <Card title="网盘管理" flush description="在同一目录勾选文件和文件夹，按策略预演改名与移动。"
+  return <Card title="网盘管理" flush description="双击打开文件夹，触屏轻点打开。右键或点行尾菜单查看更多操作。"
     actions={account && <Select aria-label="管理网盘账号" value={account.id} disabled={props.busy}
       onChange={e => choose(e.target.value)}>
       {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
     </Select>}>
     {account ? <DirectoryContents {...props} account={account} key={account.id + ":" + account.token_version + ":" + route.query.get("parent_id")} />
-      : <div className="p-4"><ButtonLink href="#/storage/sources">连接支持整理的网盘账号</ButtonLink></div>}
+      : <div className="p-4"><ButtonLink href="#/storage/sources">连接支持文件管理的网盘账号</ButtonLink></div>}
   </Card>;
 }
 
 function DirectoryContents({account, tasks, rules, busy, create, preview}: Props & {account: Account}) {
-  const {call, openDownload, overview} = useConsole();
+  const {call, openDownload, overview, taskSource} = useConsole();
   const route = useRoute();
   const [parent, setParent] = useState(() => route.query.get("account_id") === account.id ? route.query.get("parent_id") || "0" : "0");
   const anchor = useRef("");
   const [recent, remember] = useState<Directory[]>([]);
   const policySelect = useRef<HTMLDivElement>(null);
   const download = (directory: Directory) => openDownload({accountId:account.id, directory});
+  const organizing = supportsOrganizer(account);
+  const [renameIntent,setRenameIntent] = useState(false);
   const canDownload = supportsOfflineDownload(account) && !overview?.recovery?.held;
   const [revision, refresh] = useState(0);
   const [page, setPage] = useState<Listing>();
@@ -62,7 +64,7 @@ function DirectoryContents({account, tasks, rules, busy, create, preview}: Props
   const rule = choices.find(r => r.id === policy);
   const [override, setOverride] = useState<{key:string; order:string[]}>();
   const key = JSON.stringify([rule?.id, rule?.rule_hash]);
-  const renameOnly = mode?.key === key ? mode.rename : !!rule && !rule.target_dir_id;
+  const renameOnly = mode?.key === key ? mode.rename : renameIntent || (!!rule && !rule.target_dir_id);
   const [picking, setPicking] = useState(false);
   const [destination, setDestination] = useState<{key: string; dir: Directory}>();
   const target = destination?.key === key ? destination.dir : undefined;
@@ -98,7 +100,7 @@ function DirectoryContents({account, tasks, rules, busy, create, preview}: Props
     if (picked.length && !(doubleClick && picked.length === 1 && picked[0] === id) && !await confirmAction("切换或刷新目录会清空已选项目，是否继续？")) return;
     anchor.current = "";
     if (page && parent !== "0" && id !== parent) remember(old => [page.current, ...old.filter(d => d.id !== parent)].slice(0,5));
-    setOverride(undefined); setDestination(undefined); setPicking(false); setPicked([]); setSearch(""); setPage(undefined);
+    setRenameIntent(false); setOverride(undefined); setDestination(undefined); setPicking(false); setPicked([]); setSearch(""); setPage(undefined);
     setParent(id); refresh(v => v+1);
   }
   const rows = [...(page?.directories ?? []).map(d => ({...d, size_bytes:null})), ...(page?.files ?? [])]
@@ -106,6 +108,18 @@ function DirectoryContents({account, tasks, rules, busy, create, preview}: Props
   const selected = new Set(picked);
   const all = rows.length > 0 && rows.every(row => selected.has(row.id));
   const atRoot = parent === "0";
+  const selectable = organizing && !atRoot;
+  function startTask(directory: Directory) {
+    const key = String(Date.now());
+    taskSource.current={accountId:account.id,version:account.token_version,directory,key};
+    navigate("tasks/new",{account_id:account.id,from:key});
+  }
+  function applyPolicy(id:string, rename:boolean) {
+    if (!selected.has(id)) setPicked([id]);
+    setRenameIntent(rename);
+    setMode(undefined);
+    requestAnimationFrame(()=>policySelect.current?.querySelector("select")?.focus());
+  }
   function toggle(ids: string[], add: boolean) {
     const next = new Set(picked);
     for (const id of ids) { if (add) next.add(id); else next.delete(id); }
@@ -113,7 +127,7 @@ function DirectoryContents({account, tasks, rules, busy, create, preview}: Props
     setPicked([...next]);
   }
   function selectRow(id: string, event: React.MouseEvent) {
-    if (atRoot || busy) return;
+    if (!selectable || busy) return;
     const start = rows.findIndex(r => r.id === anchor.current);
     const end = rows.findIndex(r => r.id === id);
     if (event.shiftKey && start >= 0) {
@@ -132,8 +146,8 @@ function DirectoryContents({account, tasks, rules, busy, create, preview}: Props
     ...recent.map(d => ({id:d.id,label:"最近 · " + d.path})),
   ].filter(d => d.id && d.id !== parent);
   return <div className="text-sm" onKeyDown={e => {
-    if (busy || atRoot || (e.target as HTMLElement).closest('dialog, input:not([type=checkbox]), select, textarea, [popover]')) return;
-    if (e.key === "Escape") {anchor.current = ""; setPicked([]);}
+    if (busy || !selectable || (e.target as HTMLElement).closest('dialog, input:not([type=checkbox]), select, textarea, [popover]')) return;
+    if (e.key === "Escape") {anchor.current = ""; setPicked([]); setRenameIntent(false);}
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
       e.preventDefault();
       toggle(rows.map(r=>r.id), true);
@@ -160,10 +174,10 @@ function DirectoryContents({account, tasks, rules, busy, create, preview}: Props
         <Button size="icon" variant="secondary" aria-label="刷新网盘目录" disabled={busy || loading} onClick={() => void open(parent)}><RefreshCw size={15}/></Button>
       </div>
     </div>
-    <div ref={policySelect} hidden={atRoot} className="space-y-2 border-b border-line bg-subtle/25 p-4">
+    <div ref={policySelect} hidden={!selectable || !picked.length} className="space-y-2 border-b border-line bg-subtle/25 p-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-secondary">已选 {picked.length} / 200 项</span>
-        <Button variant="ghost" size="sm" disabled={busy || !picked.length} onClick={() => {anchor.current=""; setPicked([]);}}>清空选择</Button>
+        <Button variant="ghost" size="sm" disabled={busy || !picked.length} onClick={() => {anchor.current=""; setPicked([]); setRenameIntent(false);}}>清空选择</Button>
         <div className="min-w-0 grow">
           <Select aria-label="整理策略" value={rule?.id ?? ""} disabled={busy} onChange={e => {setDestination(undefined); setPicking(false); setOverride(undefined); setMode(undefined); setPolicy(e.target.value);}}>
             <option value="">选择整理策略</option>
@@ -197,7 +211,7 @@ function DirectoryContents({account, tasks, rules, busy, create, preview}: Props
       <p className="text-xs text-muted">{renameOnly ? "只改名勾选的文件和文件夹，不移动、不清理。配套字幕需同时勾选。文件夹内的名称保持不变。" : "文件夹会递归整理。单选视频时请同时勾选需要的同级字幕。搜索不会取消已有勾选。"}</p>
     </div>
     {error && <p role="alert" className="p-4 text-danger">{error}</p>}
-    {page && !atRoot && <label className="flex items-center gap-3 border-b border-line px-4 py-2 text-xs text-secondary">
+    {page && selectable && <label className="flex items-center gap-3 border-b border-line px-4 py-2 text-xs text-secondary">
       <Input type="checkbox" checked={all} disabled={busy || !rows.length || (!all && selected.size + rows.filter(r => !selected.has(r.id)).length > 200)}
         onChange={e => toggle(rows.map(r => r.id), e.target.checked)} />
       全选当前结果（{rows.length}）
@@ -219,27 +233,32 @@ function DirectoryContents({account, tasks, rules, busy, create, preview}: Props
         if (!busy && row.size_bytes === null && !(e.target as HTMLElement).closest("button,input,[popover]")) void open(row.id,true);
       }}
       className={"flex min-w-0 select-none items-center gap-3 border-b border-line px-4 py-3 hover:bg-subtle " + (selected.has(row.id) ? "bg-accent/10" : "")}>
-      {!atRoot && <Input type="checkbox" aria-label={"选择 " + row.name} checked={selected.has(row.id)}
+      {selectable && <Input type="checkbox" aria-label={"选择 " + row.name} checked={selected.has(row.id)}
         disabled={busy || (!selected.has(row.id) && picked.length >= 200)} onChange={e => {anchor.current=row.id; toggle([row.id], e.target.checked);}}/>}
       {row.size_bytes === null
-        ? <><Folder size={17} className="shrink-0 text-accent"/><button className="min-w-0 text-left font-medium text-accent wrap-anywhere" disabled={busy} onClick={e => !atRoot && (e.shiftKey || e.ctrlKey || e.metaKey) ? selectRow(row.id,e) : void open(row.id)}>{row.name}</button></>
+        ? <><Folder size={17} className="shrink-0 text-accent"/><button className="min-w-0 text-left font-medium text-accent wrap-anywhere" disabled={busy} onClick={e => {
+            if (e.detail===0 || (e.nativeEvent as PointerEvent).pointerType==="touch") void open(row.id,true);
+            else if (e.detail===1) selectRow(row.id,e);
+          }} onDoubleClick={()=>void open(row.id,true)}>{row.name}</button></>
         : <><File size={17} className="shrink-0 text-muted"/><span className="min-w-0 grow wrap-anywhere">{row.name}</span><span className="shrink-0 text-xs text-muted">{bytes(row.size_bytes)}</span></>}
       <span className="ml-auto"><DropdownMenu label={"更多操作 " + row.name} trigger="⋯" items={[
         ...(row.size_bytes === null ? [
           {label:"打开",run:()=>void open(row.id),disabled:busy},
+          {label:"设为同步目录",run:()=>startTask(row),disabled:busy},
+          ...(organizing ? [{label:"设为收件箱",run:()=>create(account.id,row),disabled:busy}] : []),
           ...(canDownload ? [{label:"下载到此处",run:()=>download(row),disabled:busy}] : []),
         ] : []),
-        ...(!atRoot ? [{label:"应用策略整理",disabled:busy,run:()=>{
-          if (!selected.has(row.id)) setPicked([row.id]);
-          policySelect.current?.querySelector("select")?.focus();
-        }}] : []),
+        ...(selectable ? [
+          {label:"应用策略整理",disabled:busy,run:()=>applyPolicy(row.id,false)},
+          {label:"原地改名",disabled:busy,run:()=>applyPolicy(row.id,true)},
+        ] : []),
         {label:"刷新目录",run:()=>void open(parent),disabled:busy || loading},
       ]}/></span>
     </div>)}
     {!!picked.length && <div className="sticky bottom-2 mx-auto flex w-fit items-center gap-3 rounded-xl border border-line bg-surface px-4 py-2 shadow-float">
       <span>已选 {picked.length} 项</span>
       <Button size="sm" disabled={busy} onClick={()=>policySelect.current?.querySelector("select")?.focus()}>应用策略整理</Button>
-      <Button size="sm" variant="ghost" disabled={busy} onClick={() => {anchor.current=""; setPicked([]);}}>取消选择</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => {anchor.current=""; setPicked([]); setRenameIntent(false);}}>取消选择</Button>
     </div>}
     {loading && <p role="status" className="p-4 text-center text-muted">正在读取目录…</p>}
     {!loading && !error && !rows.length && <p className="p-4 text-center text-muted">{search ? "已加载内容中没有匹配项" : "目录为空"}</p>}

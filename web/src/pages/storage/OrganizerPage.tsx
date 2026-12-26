@@ -1,4 +1,4 @@
-import { supportsOrganizer } from "../../lib/drivers";
+import { supportsOrganizer, supportsSync } from "../../lib/drivers";
 import { OrganizerLivePreview, type Review } from "./OrganizerLivePreview";
 import { DriveBrowser } from "./DriveBrowser";
 import { OrganizerInbox, initialFilters } from "./OrganizerInbox";
@@ -29,6 +29,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
   const selectionRequest = useRef<object | undefined>(undefined);
   const retryDraft = useRef<{ids:string[];edits:NamingEdit[]}>({ids:[],edits:[]});
   const [editor, setEditor] = useState<OrganizerRule | "new" | "manual" | null>(null);
+  const [inboxFolder,setInboxFolder] = useState<import("../../api").Directory>();
   const [preferred, setPreferred] = useState("");
   const existing = typeof editor === "object" ? editor : null;
   const manual = editor === "manual" || !!existing?.manual;
@@ -114,8 +115,8 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
     </ol>}
     {browser ? <>
       <div hidden={!!plan}>
-        <DriveBrowser tasks={destinations} accounts={available} rules={rules.data?.rules ?? []} busy={!!busy}
-          create={id => { setPreferred(id); setEditor("manual"); }}
+        <DriveBrowser tasks={destinations} accounts={(accounts.data ?? []).filter(supportsSync)} rules={rules.data?.rules ?? []} busy={!!busy}
+          create={(id,folder) => { setPreferred(id); setInboxFolder(folder); setEditor(folder ? "new" : "manual"); }}
           preview={(rule, page, ids, addon_order, target, review, rename_only) => void work(rule.id, async signal => {
             const request = {
               account_id: rule.account_id, rule_hash: rule.rule_hash, parent_id: page.current.id,
@@ -154,11 +155,11 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         }}/>
       {overview?.recovery?.held && <p role="alert">维护或恢复保护中，暂不可执行整理。</p>}
       {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
-      {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}
+      {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理配置…</p>}
       {accounts.error && <p role="alert" className="text-sm text-danger">无法读取网盘账号，请刷新重试。{accounts.error}</p>}
       {!!accounts.data?.length && !available.length && <p>当前账号不支持整理。</p>}
       {!accounts.error && accounts.data?.length === 0 && !showRetired && (
-        <p className="text-sm text-secondary">创建规则前请先<a href="#/storage/sources?add=organizer" className="font-medium text-accent">添加网盘账号</a>。</p>
+        <p className="text-sm text-secondary">请先<a href="#/storage/sources?add=organizer" className="font-medium text-accent">添加网盘账号</a>。</p>
       )}
       {rules.data && !rules.data.rules.some(r => !!r.manual===policies) && (showRetired || available.length > 0) && (
         <p className="text-sm text-muted">{showRetired ? "没有已退役的规则。" : policies ? "暂无整理策略" : "暂无收件箱"}</p>
@@ -167,7 +168,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
         <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : !rule.manual && rule.config.cleanup_mode === "DELETE" ? "云端删除（仅预演）" : cleanupLabels[rule.config.cleanup_mode]}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.manual ? "手动选择" : rule.source_dir_path}</code> → <code>{rule.target_dir_path || "原地改名或临时选目标"}</code></p>
         {rule.manual && <p className="mt-1 text-xs text-secondary">
-          {rule.config.ai_fallback_enabled ? "AI 兜底已启用" : "本地命名"} · 关联收件箱 {rules.data?.rules.filter(r=>r.policy_id===rule.id).map(r=>r.name).join("、") || "无"}
+          {rule.config.layout==="SEASONS" ? "剧集分季" : rule.config.layout==="PRESERVE" ? "保留原目录" : "按作品归档"} · {rule.config.ai_fallback_enabled ? "AI 兜底已启用" : "本地命名"} · 关联收件箱 {rules.data?.rules.filter(r=>r.policy_id===rule.id).map(r=>r.name).join("、") || "无"}
         </p>}
         {!rule.manual && !rule.retired_at && rule.config.auto_execute && (() => {
           const account = available.find(a=>a.id===rule.account_id);
@@ -197,12 +198,12 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
           {rule.latest_run && !rule.manual && !showRetired && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => void loadPlan(rule, false, true)}>待处理中心{rule.config.isolated_sources?.length ? ` · 已隔离 ${rule.config.isolated_sources.length}` : ""}</Button>}
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setHistoryRule(rule.id)}>执行记录</Button>
           {!rule.retired_at && <details className="w-full text-xs text-secondary">
-            <summary className="cursor-pointer py-2">管理规则</summary>
+            <summary className="cursor-pointer py-2">管理{rule.manual ? "策略" : "收件箱"}</summary>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="ghost" disabled={!!busy} onClick={async () => {
                 if (rule.enabled === false && rule.config.auto_execute && !await confirmAction(`核对存量并自动归档新增资源至 ${rule.target_dir_path}？${archiveSummary(destinations,rule)}`)) return;
-                void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled: rule.enabled === false, expected_updated_at:rule.updated_at}, signal); await rules.reload(); }); }}>{rule.enabled === false ? "启用规则" : "停用规则"}</Button>
-              <Button size="sm" variant="ghost" disabled={!!busy || !!rule.retired_at} onClick={async () => { if (!await confirmAction(`永久退役规则“${rule.name}”？保留所有计划、执行与占用依据，不能重新启用。`)) return; void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "DELETE", undefined, signal); setPlan(null); await rules.reload(); }); }}>退役规则</Button>
+                void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled: rule.enabled === false, expected_updated_at:rule.updated_at}, signal); await rules.reload(); }); }}>{rule.enabled === false ? "启用" : "停用"}{rule.manual ? "策略" : "收件箱"}</Button>
+              <Button size="sm" variant="ghost" disabled={!!busy || !!rule.retired_at} onClick={async () => { if (!await confirmAction(`永久退役${rule.manual ? "策略" : "收件箱"}“${rule.name}”？保留所有计划、执行与占用依据，不能重新启用。`)) return; void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "DELETE", undefined, signal); setPlan(null); await rules.reload(); }); }}>退役{rule.manual ? "策略" : "收件箱"}</Button>
             </div>
           </details>}
         </div>
@@ -294,7 +295,7 @@ export function OrganizerPage({browser = false}: {browser?: boolean}) {
       <OrganizerExecutionView key={executionId} id={executionId} call={call} busy={!!busy} work={work} />
     </div>}
     {editor && <OrganizerEditor tasks={destinations} rules={rules.data?.rules ?? []} key={existing?.id ?? String(editor)} manual={manual} rule={existing ?? undefined}
-      accounts={manual && browser ? available.filter(a => a.id === preferred) : available}
+      inboxFolder={browser ? inboxFolder : undefined} accounts={browser ? available.filter(a => a.id === preferred) : available}
       call={call} onClose={() => setEditor(null)} save={async draft => {
         await call("/api/v1/organizer/rules" + (existing ? "/" + existing.id : ""), existing ? "PATCH" : "POST",
           existing ? {...draft,expected_updated_at:existing.updated_at} : manual ? {...draft, manual:true} : draft);

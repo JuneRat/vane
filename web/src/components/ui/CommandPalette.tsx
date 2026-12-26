@@ -36,12 +36,14 @@ export function CommandPalette({
   onTheme,
   call,
   extra = [],
+  openFile,
 }: {
   open: boolean;
   onClose: () => void;
   onTheme: (t: "light" | "dark" | "system") => void;
   call: Call;
   extra?: CommandItem[];
+  openFile: (file:{id:string;taskId:string}) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -74,7 +76,7 @@ export function CommandPalette({
       { id: "nav-overview", group: "页面导航", label: "首页", hint: "最近影片、待办与进度", keywords: "overview home dashboard", icon: LayoutDashboard, run: go("overview") },
       { id: "nav-tasks", group: "页面导航", label: "同步目录", hint: "入库、事件与 MediaInfo 预热", keywords: "媒体库 同步任务 tasks sync prewarm strm", icon: FolderSync, run: go("tasks") },
       { id: "nav-tasks-new", group: "快捷操作", label: "新建同步目录", hint: "选择网盘目录和本地输出位置", keywords: "new task create", icon: FolderSync, run: go("tasks/new") },
-      { id: "nav-accounts", group: "页面导航", label: "网盘账号", hint: "添加账号、更新授权与调整限流", keywords: "storage accounts 115 driver 存储源", icon: Cloud, run: go("storage/sources") },
+      { id: "nav-accounts", group: "页面导航", label: "网盘账号", hint: "添加账号、更新授权与文件管理", keywords: "storage accounts 115 driver 存储源", icon: Cloud, run: go("storage/sources") },
       { id: "nav-files", group: "页面导航", label: "网盘文件管理", hint: "选择文件和文件夹应用整理策略", keywords: "网盘 文件 归档 files", icon: FolderSync, run: go("storage/files") },
       { id: "nav-organizer", group: "页面导航", label: "整理", hint: "试跑规则、预演归档、设置 AI 命名", keywords: "整理 归档 规则 AI 命名 organizer", icon: FolderSync, run: go("storage/organizer") },
       { id: "nav-downloads", group: "快捷操作", label: "云下载", hint: "提交下载链接，查看下载进度", keywords: "storage downloads offline magnet 115", icon: DownloadCloud, run: go("storage/downloads") },
@@ -112,12 +114,12 @@ export function CommandPalette({
           id: `film-${file.id}`, group: "已入库影片", icon: PlayCircle,
           label: file.remote_rel_path.split("/").pop() || file.remote_rel_path,
           hint: [task?.label, file.local_rel_path || file.remote_rel_path].filter(Boolean).join(" · "),
-          run: () => { onClose(); navigate("activity/files", {file: file.id, task_id: file.task_id}); },
+          run: () => { onClose(); openFile({id:file.id,taskId:file.task_id}); },
         });
       }
     }
     return commands;
-  }, [extra, onClose, onTheme, query, matches, term]);
+  }, [extra, openFile, onClose, onTheme, query, matches, term]);
 
   useEffect(() => {
     const dialog = ref.current;

@@ -2,6 +2,8 @@ import { formatError } from "./format";
 import { createContext, useContext, useCallback, useState } from "react";
 import type { Call, Overview, Action, BrowserSession } from "../api";
 import { toast } from "../components/ui/Toast";
+export type TaskSource = {accountId:string; version:number; directory:import("../api").Directory; key:string};
+export type SpaceSnapshot = {version:number; total:string; used:string; at:string|null};
 export type DownloadTarget = string | { accountId: string; directory: import("../api").Directory };
 export type DownloadReceipt = {
   accountId: string;
@@ -10,6 +12,8 @@ export type DownloadReceipt = {
   notice: string;
 };
 export const ConsoleContext = createContext<{
+  spaces: Map<string,SpaceSnapshot>;
+  taskSource: React.RefObject<TaskSource|null>;
   openDownload: (target: DownloadTarget) => void;
   downloadReceipt: React.RefObject<((receipt: DownloadReceipt) => boolean) | null>;
   call: Call;

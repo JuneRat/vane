@@ -1,3 +1,4 @@
+import { useConsole } from "../../lib/console";
 import { EventReadiness, useTaskTabs } from "./TaskTabs";
 import { WebhookClients } from "../../components/domain/WebhookClients";
 import { useRef, useState } from "react";
@@ -53,6 +54,8 @@ type TaskDraft = Pick<
   | "incremental_cron_expr"
 > &
   TaskSettingsDraft;
+
+function safeOutputName(leaf:string) { return leaf && !/^(\.|\.\.)$|[\\\x00-\x1f]/.test(leaf) && leaf.trim() === leaf; }
 
 function taskDraft(task: Task | undefined, accounts: Account[]): TaskDraft {
   return {
@@ -137,7 +140,17 @@ function TaskCreateForm({
   addServer?: React.ReactNode;
   onCreated?: (task: Task, bindingFailed: boolean, check?: DiagnosticCheck) => void;
 }) {
-  const draft = useDraftForm(taskDraft(undefined, accounts));
+  const {taskSource} = useConsole();
+  const [source] = useState(()=>taskSource.current?.key === parseRoute().query.get("from") ? taskSource.current : null);
+  const initial = taskDraft(undefined, accounts);
+  if (source && accounts.some(a=>a.id===source.accountId && a.token_version===source.version && a.status==="ACTIVE")) {
+    initial.account_id=source.accountId;
+    initial.remote_root_id=source.directory.id;
+    initial.remote_root_path=source.directory.path;
+    initial.name=source.directory.name.slice(0,128);
+    if (safeOutputName(source.directory.name)) initial.local_root="/media/"+source.directory.name;
+  }
+  const draft = useDraftForm(initial);
   const v = draft.value;
   const named = useRef(false);
   const [outputEdited, setOutputEdited] = useState(false);
@@ -294,7 +307,7 @@ function TaskCreateForm({
               call={call}
               onChange={(fields) => {
                 const leaf = fields.remote_root_path.split("/").filter(Boolean).at(-1) || "";
-                const safeLeaf = leaf && !/^(\.|\.\.)$|[\\\x00-\x1f]/.test(leaf) && leaf.trim() === leaf;
+                const safeLeaf = safeOutputName(leaf);
                 draft.set({
                   ...v, ...fields,
                   local_root: outputEdited ? v.local_root : safeLeaf ? "/media/" + leaf : "",

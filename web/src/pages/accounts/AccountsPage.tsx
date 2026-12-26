@@ -9,7 +9,7 @@ import { expiry, expiryTone } from "../../lib/format";
 import { accountStatuses, accountTones } from "../../lib/labels";
 import {
   driverOf, eventLogin, loginDrivers,
-  supportsOfflineDownload, supportsOrganizer,
+  supportsOfflineDownload,
 } from "../../lib/drivers";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { AccountEditor } from "./AccountEditor";
@@ -345,7 +345,7 @@ export function AccountsPage() {
                     {tasks.data && <p className="text-sm text-secondary">{tasks.data.filter(t => t.account_id === a.id).length} 个同步目录</p>}
                     {drv.capabilities.profile && <AccountSpace key={a.token_version} account={a} />}
                     <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
-                      {a.status === "ACTIVE" && supportsOrganizer(a) && drv.capabilities.sync && <ButtonLink size="sm" variant="primary" href={href("storage/files", {account_id:a.id})}>文件管理</ButtonLink>}
+                      {a.status === "ACTIVE" && drv.capabilities.sync && <ButtonLink size="sm" variant="primary" href={href("storage/files", {account_id:a.id})}>文件管理</ButtonLink>}
                       {supportsOfflineDownload(a) && (
                         <ButtonLink
                           variant="ghost"

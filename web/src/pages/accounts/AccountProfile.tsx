@@ -125,8 +125,11 @@ export function AccountProfile({ account }: { account: Account }) {
 }
 
 export function AccountSpace({ account }: { account: Account }) {
-  const { call } = useConsole();
-  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const { call, spaces } = useConsole();
+  const [result, setSnapshot] = useState<Snapshot>();
+  const cached = spaces.get(account.id);
+  const snapshot = result ?? (cached?.version === account.token_version && account.status === "ACTIVE"
+    ? {user:{used_bytes:cached.used,total_bytes:cached.total},updated_at:cached.at} : undefined);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const user = snapshot?.user;
@@ -144,6 +147,9 @@ export function AccountSpace({ account }: { account: Account }) {
           setError("");
           try {
             const result = await call<Snapshot>(`/api/v1/accounts/${account.id}/profile`, "POST");
+            if (result.user?.used_bytes && result.user.total_bytes) {
+              spaces.set(account.id,{version:account.token_version,used:result.user.used_bytes,total:result.user.total_bytes,at:result.updated_at});
+            }
             setSnapshot(result);
             if (result.error || !result.user?.total_bytes) setError(result.error || "暂无空间信息");
           } catch (e) {

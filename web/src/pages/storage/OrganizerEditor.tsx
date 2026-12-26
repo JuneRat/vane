@@ -34,12 +34,12 @@ const sizeChoices = [0, 50, 100, 500, 1024].map((mib) => ({
   bytes: mib * 1024 * 1024, label: mib ? `${mib} MiB` : "不限大小",
 }));
 
-export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, call, save, onClose }: { tasks?: Task[]; manual?: boolean; rules: OrganizerRule[]; rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
+export function OrganizerEditor({ inboxFolder,tasks, manual = false, rules, rule, accounts, call, save, onClose }: { inboxFolder?:import("../../api").Directory; tasks?: Task[]; manual?: boolean; rules: OrganizerRule[]; rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
   const initial: OrganizerDraft = rule ? {
     policy_id: rule.policy_id, name: rule.name, account_id: rule.account_id, source_dir_id: rule.source_dir_id, source_dir_path: rule.source_dir_path,
     target_dir_id: rule.target_dir_id, target_dir_path: rule.target_dir_path, trash_dir_id: rule.trash_dir_id, trash_dir_path: rule.trash_dir_path,
     config: rule.policy_id ? rule.config : { ...rule.config, preserve_sidecars: true }, auto_trigger_sync: rule.auto_trigger_sync,
-  } : { name: "", account_id: accounts[0]?.id || "", source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultConfig, auto_trigger_sync: true };
+  } : { name: inboxFolder?.name.slice(0,128) ?? "", account_id: accounts[0]?.id || "", source_dir_id: inboxFolder?.id ?? "", source_dir_path: inboxFolder?.path ?? "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultConfig, auto_trigger_sync: true };
   const [draft, setDraft] = useState(initial);
   const [editingAi, setEditingAi] = useState(false);
   const [editingAddon, setEditingAddon] = useState(false);
@@ -92,7 +92,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
   const [tab, setTab] = useState("base");
   const section = (key: string) => ({hidden:manual && tab !== key, "data-section":key, className:"space-y-4"});
-  return <Drawer title={manual ? (rule ? "编辑整理策略" : "新增整理策略") : rule ? "编辑收件箱规则" : "新增收件箱规则"} size="lg" onClose={() => void close()}>
+  return <Drawer title={manual ? (rule ? "编辑整理策略" : "新增整理策略") : rule ? "编辑收件箱" : "新增收件箱"} size="lg" onClose={() => void close()}>
     <form className="space-y-4" onInvalidCapture={e=>{
       if (!manual || e.currentTarget.querySelector("input:invalid,select:invalid,textarea:invalid") !== e.target) return;
       const target = e.target as HTMLElement;
@@ -126,7 +126,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
         <p className="text-xs text-warn">保存后将保留未跟随的图片、NFO 和字幕。已确认的执行仍按原清单处理。</p>}
       {linked.length > 0 && <p className="text-sm text-warn">引用此策略的收件箱 · {linked.map(r => r.name).join("、")}。修改处理规则后需重新开启自动归档。</p>}
       <FieldGrid>
-        <Field><span>{manual ? "策略名称" : "规则名称"}</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
+        <Field><span>{manual ? "策略名称" : "收件箱名称"}</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
         <Field><span>网盘账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, policy_id: null, config: { ...draft.config, auto_execute: false, append_folder: undefined }, name: named ? draft.name : "", account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
       </FieldGrid>
       {!manual && (policies.length > 0 || draft.policy_id) && <Field><span>整理策略</span>
@@ -278,7 +278,7 @@ export function OrganizerEditor({ tasks, manual = false, rules, rule, accounts, 
       {error && <p role="alert" className="text-xs text-danger wrap-anywhere">{error}</p>}
       <div className="sticky bottom-0 space-y-2 rounded-lg border border-line bg-surface p-3">
       <p className="text-xs text-secondary wrap-anywhere">{manual ? "手动选择" : draft.source_dir_path || "未选收件箱"} → {draft.target_dir_path || (manual ? "原地改名或临时选目标" : "未选归档目录")} · {draft.config.auto_execute ? "自动归档" : "手动确认"}</p>
-      <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" disabled={!!directoryIssue || editingAddon} loading={busy}>{manual ? "保存策略" : "保存规则"}</Button></div></div>
+      <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" disabled={!!directoryIssue || editingAddon} loading={busy}>{manual ? "保存策略" : "保存收件箱"}</Button></div></div>
     </form>
     {editingAi && <OrganizerAiSettings call={call} onClose={() => setEditingAi(false)} />}
   </Drawer>;

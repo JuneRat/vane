@@ -1230,7 +1230,7 @@ test("inbox shares a policy without inheriting its target or automatic permissio
   const page = await consolePage(t, {extra:{"/api/v1/organizer/rules": {rules:[policy],write_enabled:false}}});
   await go(page,"storage/organizer");
   await page.getByRole("button",{name:"新增收件箱",exact:true}).click();
-  const editor=page.getByRole("dialog",{name:"新增收件箱规则"});
+  const editor=page.getByRole("dialog",{name:"新增收件箱"});
   await editor.getByLabel("收件箱整理策略").selectOption("policy");
   assert.equal(await editor.getByLabel("归档目标目录路径").inputValue(),"");
   assert.equal(await editor.getByRole("switch",{name:/自动归档/}).isChecked(),false);
@@ -1245,13 +1245,13 @@ test("new organizer rules summarize defaults and keep management separate", asyn
     extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false } },
   });
   await go(page, "storage/organizer");
-  await page.getByText("管理规则", { exact: true }).waitFor();
-  const retire = page.getByRole("button", { name: "退役规则", exact: true });
+  await page.getByText("管理收件箱", { exact: true }).waitFor();
+  const retire = page.getByRole("button", { name: "退役收件箱", exact: true });
   assert.equal(await retire.isVisible(), false);
-  await page.getByText("管理规则", { exact: true }).click();
+  await page.getByText("管理收件箱", { exact: true }).click();
   await retire.waitFor();
   await page.getByRole("button", { name: "新增收件箱", exact: true }).click();
-  const editor = page.getByRole("dialog", { name: "新增收件箱规则" });
+  const editor = page.getByRole("dialog", { name: "新增收件箱" });
   const movie = editor.getByRole("button", { name: "电影多版本" });
   assert.equal(await movie.getAttribute("aria-pressed"), "true");
   assert.equal(await editor.getByRole("button", { name: "按编号整理" }).count(), 0);
@@ -1293,7 +1293,7 @@ test("organizer draft preview is local, invalidates stale results, saves validat
   await go(page, "storage/organizer");
   await page.getByRole("heading", { name: "收件箱与整理策略" }).waitFor();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  const editor = page.getByRole("dialog", { name: "编辑收件箱" });
   await editor.waitFor();
   await editor.locator("summary").filter({ hasText: "用样本测试" }).click();
   await editor.getByLabel("样本文件列表").fill("SSIS-001/SSIS-001-ch-cd1.mp4|9007199254740993\nSSIS-001/SSIS-001-ch-cd2.mp4|4294967296\nSSIS-001/SSIS-001-ch-cd1.chs.srt|100");
@@ -1313,9 +1313,9 @@ test("organizer draft preview is local, invalidates stale results, saves validat
   await editor.getByLabel("视频名管道步骤 2替换内容", { exact: true }).fill("-字幕");
   assert.equal(await editor.getByText("ABP-123-C.mp4", { exact: true }).count(), 0);
   await editor.getByLabel("最小主视频大小").selectOption({ label: "50 MiB" });
-  await editor.getByLabel("规则名称", { exact: true }).fill("新的收件箱");
+  await editor.getByLabel("收件箱名称", { exact: true }).fill("新的收件箱");
   await editor.getByLabel("杂项清理方式", { exact: true }).selectOption("KEEP");
-  await editor.getByRole("button", { name: "保存规则" }).click();
+  await editor.getByRole("button", { name: "保存收件箱" }).click();
   await editor.waitFor({ state: "hidden" });
   const saved = requests.find(r => r.method === "PATCH");
   assert.equal(saved.path, "/api/v1/organizer/rules/org1");
@@ -1377,7 +1377,7 @@ test("organizer editor and populated plan fit mobile and desktop themes under CS
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-${width}-${theme}.png`, import.meta.url).pathname, fullPage: false, animations: "disabled" });
       await page.getByRole("button", { name: "编辑", exact: true }).click();
-      const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+      const editor = page.getByRole("dialog", { name: "编辑收件箱" });
       await editor.waitFor();
       assert.equal(await editor.evaluate((el) => el.scrollWidth > el.clientWidth), false);
       await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-editor-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
@@ -1411,7 +1411,7 @@ test("organizer pipeline steps can be added reordered disabled deleted and reset
   });
   await go(page, "storage/organizer");
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  const editor = page.getByRole("dialog", { name: "编辑收件箱" });
   await editor.locator("summary").filter({ hasText: "自定义改名规则" }).click();
   await editor.locator("summary").filter({ hasText: "用样本测试" }).click();
   await editor.getByRole("button", { name: "添加视频名管道步骤", exact: true }).click();
@@ -1660,8 +1660,8 @@ test("retired rule history keeps execution access and disables editing planning 
   await page.getByText("已退役",{exact:true}).waitFor();
   assert.equal(await page.getByRole("button",{name:"编辑",exact:true}).isDisabled(),true);
   assert.equal(await page.getByRole("button",{name:"直接核对执行计划",exact:true}).isDisabled(),true);
-  assert.equal(await page.getByRole("button",{name:"退役规则",exact:true}).count(),0);
-  assert.equal(await page.getByRole("button",{name:"启用规则",exact:true}).count(),0);
+  assert.equal(await page.getByRole("button",{name:"退役收件箱",exact:true}).count(),0);
+  assert.equal(await page.getByRole("button",{name:"启用收件箱",exact:true}).count(),0);
   assert.equal(await page.getByRole("button",{name:"执行记录",exact:true}).isEnabled(),true);
   await page.screenshot({path:new URL("../../target/web-console-review/lifecycle-retired-rule.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});
 });
@@ -2233,17 +2233,17 @@ test("changing organizer accounts clears all directory bindings and prevents inc
   });
   await go(page, "storage/organizer");
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  const editor = page.getByRole("dialog", { name: "编辑收件箱" });
   const source = editor.getByLabel("收件箱目录路径", { exact: true });
   assert.equal(await source.inputValue(), "/Inbox");
   assert.equal(await source.isEditable(), false);
   await editor.getByLabel("杂项清理方式").selectOption("MOVE_TO_TRASH_DIR");
-  await editor.getByRole("button", { name: "保存规则" }).click();
+  await editor.getByRole("button", { name: "保存收件箱" }).click();
   await editor.getByText("请选择杂项回收目录", { exact: true }).waitFor();
   await editor.getByRole("combobox", {name:"网盘账号", exact:true}).selectOption("other");
   assert.equal(await source.inputValue(), "");
   assert.equal(await editor.getByLabel("归档目标目录路径").inputValue(), "");
-  await editor.getByRole("button", { name: "保存规则" }).click();
+  await editor.getByRole("button", { name: "保存收件箱" }).click();
   await editor.getByText("请选择收件箱目录", { exact: true }).waitFor();
   assert.deepEqual(writes, []);
 });
@@ -2292,7 +2292,7 @@ test("organizer naming profile accepts multiple required fields typed with a com
   const page = await consolePage(t, { extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false } } });
   await go(page, "storage/organizer");
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  const editor = page.getByRole("dialog", { name: "编辑收件箱" });
   await editor.locator("summary").filter({ hasText: "命名验收 ·" }).click();
   await editor.getByRole("button", { name: "载入番号方案", exact: true }).click();
   await editor.locator("summary").filter({ hasText: "自定义命名方案" }).click();
@@ -2775,7 +2775,7 @@ test("organizer restricts AI selection to local providers until explicitly autho
   }});
   await go(page, "storage/organizer");
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  const editor = page.getByRole("dialog", { name: "编辑收件箱" });
   await editor.locator("summary").filter({ hasText: "命名验收 ·" }).click();
   await editor.getByRole("button", { name: "载入番号方案", exact: true }).click();
   await editor.getByRole("switch", { name: /正则命名失败时调用 AI/ }).check();
@@ -3270,12 +3270,12 @@ test("organizer suggests a rule name and catches overlapping directories before 
     await click("选择当前目录");
   };
   await pick("收件箱目录",inbox.name);
-  const field=page.getByLabel("规则名称",{exact:true});
+  const field=page.getByLabel("收件箱名称",{exact:true});
   assert.equal(await field.inputValue(),inbox.name);
   await field.fill("我的电影");
   await pick("归档目标目录",inbox.name);
   await page.getByText(/不能相同或互相包含/).waitFor();
-  const save=page.getByRole("button",{name:"保存规则"});
+  const save=page.getByRole("button",{name:"保存收件箱"});
   assert.equal(await save.isDisabled(),true);
   await pick("归档目标目录",archive.name);
   assert.equal(await save.isEnabled(),true);
@@ -3706,7 +3706,7 @@ test("collapsed regex validation reveals and focuses the first missing field", a
   });
   await go(page, "storage/organizer");
   await page.getByRole("button", { name: "编辑", exact: true }).click();
-  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  const editor = page.getByRole("dialog", { name: "编辑收件箱" });
   const outer = editor.locator("summary").filter({hasText:"自定义改名规则"});
   await outer.click();
   const step = editor.getByLabel("编辑视频名管道步骤 2", {exact:true});
@@ -3715,7 +3715,7 @@ test("collapsed regex validation reveals and focuses the first missing field", a
   await field.fill("");
   await step.click();
   await outer.click();
-  await editor.getByRole("button", {name:"保存规则"}).click();
+  await editor.getByRole("button", {name:"保存收件箱"}).click();
   await field.waitFor();
   assert.equal(await field.evaluate(el => el === document.activeElement), true);
 });
@@ -4513,8 +4513,8 @@ test("organizer editor enables append_folder for SEASONS layout and forwards exi
     page.waitForResponse(r => new URL(r.url()).pathname === "/api/v1/previews/organizer-rule" && r.request().method() === "POST"),
     page.getByRole("button", { name: "试跑" }).click(),
   ]);
-  await page.getByRole("button", { name: "保存规则" }).click();
-  await page.getByRole("heading", { name: "编辑收件箱规则" }).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "保存收件箱" }).click();
+  await page.getByRole("heading", { name: "编辑收件箱" }).waitFor({ state: "detached" });
   assert.equal(previewPayloads[0].config.layout, "SEASONS");
   assert.equal(previewPayloads[0].config.append_folder, "Show (2024)");
   assert.deepEqual(previewPayloads[0].existing_target_names, ["Season 01/Show - S01E01.mkv"]);
@@ -4642,8 +4642,8 @@ test("organizer editor enables merge_existing_folders for library-root SEASONS r
     page.waitForResponse(r => r.url().endsWith("/api/v1/previews/organizer-rule") && r.ok()),
     page.getByRole("button", { name: "试跑" }).click(),
   ]);
-  await page.getByRole("button", { name: "保存规则" }).click();
-  await page.getByRole("heading", { name: "编辑收件箱规则" }).waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "保存收件箱" }).click();
+  await page.getByRole("heading", { name: "编辑收件箱" }).waitFor({ state: "detached" });
   assert.equal(previewPayloads[0].config.merge_existing_folders, true);
   assert.equal(previewPayloads[0].config.append_folder, undefined);
   assert.deepEqual(previewPayloads[0].existing_target_names, ["Show (2024)/Season 01/Show - S01E01.mkv"]);
@@ -5157,14 +5157,14 @@ test("drive browser previews a targetless policy and confirms rename without arc
   }});
   await go(page,"storage/files");
   const button=name=>page.getByRole("button",{name,exact:true});
-  await button("视频").click();
+  await button("视频").dblclick();
+  await page.getByLabel("选择 旧片名.mkv",{exact:true}).check();
   await page.getByLabel("整理策略",{exact:true}).selectOption("org1");
   const mode=page.getByLabel("原地改名",{exact:true});
   assert.equal(await mode.isChecked(),true);
   await mode.uncheck();
   await button("选择本次归档目标").waitFor();
   await mode.check();
-  await page.getByLabel("选择 旧片名.mkv",{exact:true}).check();
   await button("核对执行计划").click();
   await page.getByRole("region",{name:"预演结果"}).waitFor();
   assert.equal(selection.rename_only,true);
@@ -5225,7 +5225,7 @@ test("drive browser creates a manual strategy, selects mixed entries across page
   }});
   await go(page,"storage/files");
   const button=name=>page.getByRole("button",{name,exact:true});
-  await button("下载目录").click();
+  await button("下载目录").dblclick();
   await page.getByLabel("选择 影片目录").check();
   await button("加载更多").click();
   await page.getByLabel("搜索当前目录").fill("独立");
@@ -5675,7 +5675,7 @@ test("inline AI setup updates choices without saving the policy or authorizing a
   }});
   await go(page,"storage/organizer");
   await page.getByRole("button",{name:"编辑",exact:true}).click();
-  const editor = page.getByRole("dialog",{name:"编辑收件箱规则"});
+  const editor = page.getByRole("dialog",{name:"编辑收件箱"});
   await editor.locator("summary").filter({hasText:"命名验收 ·"}).click();
   await editor.getByRole("button",{name:"载入番号方案"}).click();
   await editor.getByRole("switch",{name:/正则命名失败时调用 AI/}).check();
@@ -5847,8 +5847,10 @@ test("command palette debounces local film search and opens the selected output"
   await hits.nth(1).waitFor();
   assert.equal(await hits.count(), 2);
   await hits.filter({hasText:"f1.strm"}).click();
-  await page.waitForURL(/activity\/files\?file=f1&task_id=a/);
+  assert.ok(!page.url().includes("activity/files"));
   await page.getByRole("dialog",{name:"文件详情与进度"}).getByRole("heading",{name:"测试影片.mkv"}).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("heading",{name:"最近影片",exact:true}).waitFor();
   assert.deepEqual(searches,[{category:"VIDEO",status:"ACTIVE",limit:"8",q:"测试影片"}]);
   assert.deepEqual(remote,[]);
 });
@@ -5954,6 +5956,10 @@ test("multiple drive cards never probe the cloud until one space query is reques
   assert.deepEqual(calls, []);
   await card.getByRole("button",{name:"查询空间"}).click();
   await card.getByText(/已用/).waitFor();
+  await go(page,"overview");
+  await page.getByRole("heading",{name:"最近影片"}).waitFor();
+  await go(page,"storage/sources");
+  await card.getByText(/已用/).waitFor();
   assert.deepEqual(calls, [["POST","/api/v1/accounts/two/profile"]]);
 });
 
@@ -6041,7 +6047,7 @@ test("completed download opens its exact directory and drive selection stays loc
   await page.keyboard.press("Control+a");
   await count(4);
   await page.keyboard.press("Escape");
-  await count(0);
+  assert.equal(await page.getByLabel("整理策略",{exact:true}).isVisible(),false);
   await row("乙").click({button:"right"});
   await page.getByRole("group",{name:"更多操作 乙"}).getByText("应用策略整理").click();
   await count(1);
@@ -6246,4 +6252,31 @@ test("task retry keeps saved NAS and created output across partial failures",asy
     if(i)await page.getByText(/已新建输出目录/).waitFor();
   }
   assert.deepEqual(writes.map(path=>path.split("/").pop()),["nas","output-directories","output-directories","sync-tasks","sync-tasks"]);
+});
+
+test("drive actions prefill inbox and task without writing or probing another directory",async t=>{
+  const root={id:"0",path:"/",name:""};
+  const folder={id:"9007199254740998",path:"/日常",name:"日常"};
+  const reads=[],writes=[];
+  const page=await consolePage(t,{handle(req){
+    const url=new URL(req.url());
+    if(req.method()!=="GET")writes.push(url.pathname);
+    if(url.pathname.endsWith("/directories")){
+      reads.push(url.searchParams.get("parent_id"));
+      return {json:{current:root,breadcrumbs:[root],directories:[folder],files:[],next_offset:null}};
+    }
+  }});
+  await go(page,"storage/files");
+  const entry=page.getByRole("button",{name:"日常",exact:true});
+  await entry.click();
+  await entry.click({button:"right"});
+  await page.getByRole("button",{name:"设为收件箱"}).click();
+  assert.equal(await page.getByLabel("收件箱目录路径").inputValue(),folder.path);
+  await page.getByRole("dialog").getByRole("button",{name:"取消",exact:true}).click();
+  await entry.click({button:"right"});
+  await page.getByRole("button",{name:"设为同步目录"}).click();
+  assert.equal(await page.getByLabel("远端根路径").inputValue(),folder.path);
+  assert.equal(await page.getByLabel("本地输出目录（容器内路径）").inputValue(),"/media/日常");
+  assert.deepEqual(reads,["0"]);
+  assert.deepEqual(writes,[]);
 });
